@@ -1,0 +1,545 @@
+{
+  "entities": {
+    "AthleteProfile": {
+      "title": "AthleteProfile",
+      "description": "Public athlete profile card for a Team JLSN member (contains no PII).",
+      "type": "object",
+      "properties": {
+        "team": { "type": "string" },
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "handle": { "type": "string" },
+        "bio": { "type": "string" },
+        "specialty": { "type": "string" },
+        "avatarPreset": { "type": "string" },
+        "avatarBase64": { "type": "string", "description": "High-quality compressed square JPEG avatar in Base64." },
+        "best100m": { "type": "string" },
+        "best200m": { "type": "string" },
+        "best400m": { "type": "string" },
+        "bestLongJump": { "type": "string" },
+        "postsCount": { "type": "integer" },
+        "gender": { "type": "string", "enum": ["MALE", "FEMALE"], "description": "Self-selected athlete gender." },
+        "identityConfirmed": { "type": "boolean", "description": "Whether the athlete completed one-tap identity confirmation." },
+        "identityConfirmedAt": { "type": "string", "format": "date-time" },
+        "accountStatus": { "type": "string", "enum": ["ACTIVE", "SUSPENDED", "REMOVED"] },
+        "verifiedBadge": { "type": "boolean" },
+        "warningsCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["team", "userId", "displayName", "handle", "bio", "specialty", "avatarPreset", "postsCount", "createdAt", "updatedAt"]
+    },
+    "CoachVerification": {
+      "title": "CoachVerification",
+      "description": "One-time verified Team JLSN coach record (contains no PII).",
+      "type": "object",
+      "properties": {
+        "team": { "type": "string" },
+        "userId": { "type": "string" },
+        "coachTitle": { "type": "string" },
+        "licenseId": { "type": "string" },
+        "certifiedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["team", "userId", "coachTitle", "licenseId", "certifiedAt"]
+    },
+    "CoachPrivateVerification": {
+      "title": "CoachPrivateVerification",
+      "description": "Strictly owner-only private verification media (coach portrait photo and national ID card photo). Never readable by other users.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "coachPhotoBase64": { "type": "string", "description": "Compressed square JPEG portrait photo of the coach (<= 340,000 chars)." },
+        "nationalIdPhotoBase64": { "type": "string", "description": "Compressed landscape JPEG photo of the national ID card (<= 460,000 chars)." },
+        "submittedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "coachPhotoBase64", "nationalIdPhotoBase64", "submittedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Owner-only private account data (email and preferences).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "email": { "type": "string" },
+        "language": { "type": "string", "enum": ["AR", "EN", "FR"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "language", "updatedAt"]
+    },
+    "PostInteractionRef": {
+      "title": "PostInteractionRef",
+      "description": "Owner-scoped reference to a liked or bookmarked post.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "postId": { "type": "string" },
+        "folderId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "postId", "createdAt"]
+    },
+    "SavedFolder": {
+      "title": "SavedFolder",
+      "description": "Owner-scoped collection folder for organizing saved posts.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "createdAt"]
+    },
+    "FollowRef": {
+      "title": "FollowRef",
+      "description": "Owner-scoped follow edge pointing to a teammate UID.",
+      "type": "object",
+      "properties": {
+        "followerUid": { "type": "string" },
+        "targetUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["followerUid", "targetUid", "createdAt"]
+    },
+    "Post": {
+      "title": "Post",
+      "description": "An Instagram-style track and field photo post shared inside Team JLSN.",
+      "type": "object",
+      "properties": {
+        "team": { "type": "string" },
+        "authorUid": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorHandle": { "type": "string" },
+        "authorAvatarPreset": { "type": "string" },
+        "authorSpecialty": { "type": "string" },
+        "caption": { "type": "string" },
+        "discipline": { "type": "string", "enum": ["SPRINT", "HURDLES", "RELAY", "DISTANCE", "JUMPS", "THROWS", "TRAINING"] },
+        "location": { "type": "string" },
+        "statLabel": { "type": "string" },
+        "mediaPreset": { "type": "string" },
+        "photoBase64": { "type": "string" },
+        "likesCount": { "type": "integer" },
+        "commentsCount": { "type": "integer" },
+        "hidden": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["team", "authorUid", "authorName", "authorHandle", "authorAvatarPreset", "authorSpecialty", "caption", "discipline", "location", "mediaPreset", "likesCount", "commentsCount", "createdAt", "updatedAt"]
+    },
+    "Comment": {
+      "title": "Comment",
+      "description": "A comment on a JLSN post.",
+      "type": "object",
+      "properties": {
+        "team": { "type": "string" },
+        "postId": { "type": "string" },
+        "authorUid": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorHandle": { "type": "string" },
+        "text": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["team", "postId", "authorUid", "authorName", "authorHandle", "text", "createdAt"]
+    },
+    "Story": {
+      "title": "Story",
+      "description": "A short visual track story from a JLSN teammate.",
+      "type": "object",
+      "properties": {
+        "team": { "type": "string" },
+        "authorUid": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorAvatarPreset": { "type": "string" },
+        "caption": { "type": "string" },
+        "discipline": { "type": "string", "enum": ["SPRINT", "HURDLES", "RELAY", "DISTANCE", "JUMPS", "THROWS", "TRAINING"] },
+        "mediaPreset": { "type": "string" },
+        "photoBase64": { "type": "string" },
+        "likesCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["team", "authorUid", "authorName", "authorAvatarPreset", "caption", "discipline", "mediaPreset", "likesCount", "createdAt"]
+    },
+    "ClubEvent": {
+      "title": "ClubEvent",
+      "description": "A scheduled Team JLSN training session, time trial, or athletics meet.",
+      "type": "object",
+      "properties": {
+        "team": { "type": "string" },
+        "creatorUid": { "type": "string" },
+        "creatorName": { "type": "string" },
+        "title": { "type": "string" },
+        "discipline": { "type": "string", "enum": ["SPRINT", "HURDLES", "RELAY", "DISTANCE", "JUMPS", "THROWS", "TRAINING"] },
+        "location": { "type": "string" },
+        "dateLabel": { "type": "string" },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["team", "creatorUid", "creatorName", "title", "discipline", "location", "dateLabel", "notes", "createdAt"]
+    },
+    "CoachAnnouncement": {
+      "title": "CoachAnnouncement",
+      "description": "Official team announcement published exclusively by verified JLSN coaches.",
+      "type": "object",
+      "properties": {
+        "team": { "type": "string" },
+        "authorUid": { "type": "string" },
+        "authorName": { "type": "string" },
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "priority": { "type": "string", "enum": ["NORMAL", "URGENT"] },
+        "pinned": { "type": "boolean" },
+        "isOfficial": { "type": "boolean" },
+        "readCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["team", "authorUid", "authorName", "title", "body", "priority", "createdAt"]
+    },
+    "TrainingPlan": {
+      "title": "TrainingPlan",
+      "description": "Workout assignment published exclusively by verified JLSN coaches.",
+      "type": "object",
+      "properties": {
+        "team": { "type": "string" },
+        "coachUid": { "type": "string" },
+        "coachName": { "type": "string" },
+        "title": { "type": "string" },
+        "discipline": { "type": "string", "enum": ["SPRINT", "HURDLES", "RELAY", "DISTANCE", "JUMPS", "THROWS", "TRAINING"] },
+        "targetLabel": { "type": "string" },
+        "workoutDetails": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["team", "coachUid", "coachName", "title", "discipline", "targetLabel", "workoutDetails", "createdAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Private 1-on-1 direct message thread between two JLSN profiles.",
+      "type": "object",
+      "properties": {
+        "team": { "type": "string" },
+        "participantUids": { "type": "array" },
+        "participantNames": { "type": "object" },
+        "lastMessage": { "type": "string" },
+        "lastSenderUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["team", "participantUids", "participantNames", "lastMessage", "lastSenderUid", "createdAt", "updatedAt"]
+    },
+    "DirectMessage": {
+      "title": "DirectMessage",
+      "description": "Single message inside a private 1-on-1 JLSN conversation.",
+      "type": "object",
+      "properties": {
+        "conversationId": { "type": "string" },
+        "participantUids": { "type": "array" },
+        "senderUid": { "type": "string" },
+        "senderName": { "type": "string" },
+        "text": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["conversationId", "participantUids", "senderUid", "senderName", "text", "createdAt"]
+    },
+    "TeamChatMessage": {
+      "title": "TeamChatMessage",
+      "description": "Shared quick-chat message visible to Team JLSN members.",
+      "type": "object",
+      "properties": {
+        "team": { "type": "string" },
+        "senderUid": { "type": "string" },
+        "senderName": { "type": "string" },
+        "senderAvatarPreset": { "type": "string" },
+        "text": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["team", "senderUid", "senderName", "senderAvatarPreset", "text", "createdAt"]
+    },
+    "JoinRequest": {
+      "title": "JoinRequest",
+      "description": "Member join request reviewed by verified Team JLSN coaches.",
+      "type": "object",
+      "properties": {
+        "team": { "type": "string" },
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "specialty": { "type": "string" },
+        "note": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED", "REVIEW"] },
+        "reviewReason": { "type": "string" },
+        "reviewedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["team", "userId", "displayName", "specialty", "note", "status", "createdAt", "updatedAt"]
+    },
+    "RoleAssignment": {
+      "title": "RoleAssignment",
+      "description": "Assigned administrative role for a Team JLSN user.",
+      "type": "object",
+      "properties": {
+        "team": { "type": "string" },
+        "userId": { "type": "string" },
+        "role": { "type": "string", "enum": ["ADMIN", "COACH", "MODERATOR", "MEMBER"] },
+        "assignedByUid": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["team", "userId", "role", "assignedByUid", "updatedAt"]
+    },
+    "VerificationRequest": {
+      "title": "VerificationRequest",
+      "description": "Coach or athlete verification request reviewed in the admin center.",
+      "type": "object",
+      "properties": {
+        "team": { "type": "string" },
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "requestedRole": { "type": "string", "enum": ["COACH", "ATHLETE"] },
+        "licenseId": { "type": "string" },
+        "note": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED", "REVIEW"] },
+        "reviewReason": { "type": "string" },
+        "reviewedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["team", "userId", "displayName", "requestedRole", "note", "status", "createdAt", "updatedAt"]
+    },
+    "ModerationReport": {
+      "title": "ModerationReport",
+      "description": "Content report submitted on a post or comment for admin moderation.",
+      "type": "object",
+      "properties": {
+        "team": { "type": "string" },
+        "targetType": { "type": "string", "enum": ["POST", "COMMENT"] },
+        "targetId": { "type": "string" },
+        "parentPostId": { "type": "string" },
+        "targetAuthorUid": { "type": "string" },
+        "targetAuthorName": { "type": "string" },
+        "targetPreview": { "type": "string" },
+        "reporterUid": { "type": "string" },
+        "reporterName": { "type": "string" },
+        "reason": { "type": "string" },
+        "status": { "type": "string", "enum": ["OPEN", "DISMISSED", "HIDDEN", "DELETED", "WARNED"] },
+        "moderatorNote": { "type": "string" },
+        "handledByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["team", "targetType", "targetId", "targetAuthorUid", "targetAuthorName", "targetPreview", "reporterUid", "reporterName", "reason", "status", "createdAt", "updatedAt"]
+    },
+    "AuditLogEntry": {
+      "title": "AuditLogEntry",
+      "description": "Immutable chronological record of sensitive admin actions.",
+      "type": "object",
+      "properties": {
+        "team": { "type": "string" },
+        "actorUid": { "type": "string" },
+        "actorName": { "type": "string" },
+        "actorRole": { "type": "string" },
+        "actionType": { "type": "string" },
+        "targetLabel": { "type": "string" },
+        "details": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["team", "actorUid", "actorName", "actorRole", "actionType", "targetLabel", "createdAt"]
+    },
+    "AnnouncementRead": {
+      "title": "AnnouncementRead",
+      "description": "Per-user read receipt for an official team announcement.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "readAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "readAt"]
+    },
+    "EquipmentItem": {
+      "title": "EquipmentItem",
+      "description": "Shared Team JLSN gear and supplies record.",
+      "type": "object",
+      "properties": {
+        "team": { "type": "string" },
+        "name": { "type": "string" },
+        "quantity": { "type": "integer" },
+        "status": { "type": "string", "enum": ["READY", "MAINTENANCE", "LOW"] },
+        "notes": { "type": "string" },
+        "updatedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["team", "name", "quantity", "status", "updatedByUid", "createdAt", "updatedAt"]
+    },
+    "TeamScheduleEntry": {
+      "title": "TeamScheduleEntry",
+      "description": "Daily training session schedule, location, and meeting/transport point.",
+      "type": "object",
+      "properties": {
+        "team": { "type": "string" },
+        "creatorUid": { "type": "string" },
+        "title": { "type": "string" },
+        "dateKey": { "type": "string" },
+        "timeLabel": { "type": "string" },
+        "location": { "type": "string" },
+        "meetingPoint": { "type": "string" },
+        "transportNote": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["team", "creatorUid", "title", "dateKey", "timeLabel", "location", "meetingPoint", "createdAt"]
+    },
+    "DailyAttendance": {
+      "title": "DailyAttendance",
+      "description": "Coach-managed daily attendance sheet for Team JLSN.",
+      "type": "object",
+      "properties": {
+        "team": { "type": "string" },
+        "dateKey": { "type": "string" },
+        "records": { "type": "object" },
+        "markedByUid": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["team", "dateKey", "records", "markedByUid", "updatedAt"]
+    },
+    "TeamNote": {
+      "title": "TeamNote",
+      "description": "Shared quick task note or reminder for Team JLSN.",
+      "type": "object",
+      "properties": {
+        "team": { "type": "string" },
+        "authorUid": { "type": "string" },
+        "authorName": { "type": "string" },
+        "text": { "type": "string" },
+        "done": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["team", "authorUid", "authorName", "text", "done", "createdAt", "updatedAt"]
+    },
+    "EmergencyContact": {
+      "title": "EmergencyContact",
+      "description": "Quick emergency or service contact card for Team JLSN.",
+      "type": "object",
+      "properties": {
+        "team": { "type": "string" },
+        "creatorUid": { "type": "string" },
+        "name": { "type": "string" },
+        "roleLabel": { "type": "string" },
+        "phone": { "type": "string" },
+        "category": { "type": "string", "enum": ["MEDICAL", "COACH", "STADIUM", "TRANSPORT"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["team", "creatorUid", "name", "roleLabel", "phone", "category", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/AthleteProfile" },
+      "description": "Public athlete profile cards inside Team JLSN (no PII)."
+    },
+    "/coaches/{coachUid}": {
+      "schema": { "$ref": "#/entities/CoachVerification" },
+      "description": "Verified Team JLSN coaches (one-time verification, public metadata only, no PII)."
+    },
+    "/coaches/{coachUid}/private/{docId}": {
+      "schema": { "$ref": "#/entities/CoachPrivateVerification" },
+      "description": "Owner-only private coach identity verification documents (portrait and national ID photo)."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Private owner-only account settings and email."
+    },
+    "/users/{userId}/likes/{postId}": {
+      "schema": { "$ref": "#/entities/PostInteractionRef" },
+      "description": "Owner-only set of liked post IDs."
+    },
+    "/users/{userId}/saved/{postId}": {
+      "schema": { "$ref": "#/entities/PostInteractionRef" },
+      "description": "Owner-only bookmarked post IDs with optional folderId."
+    },
+    "/users/{userId}/saved_folders/{folderId}": {
+      "schema": { "$ref": "#/entities/SavedFolder" },
+      "description": "Owner-only saved post folders."
+    },
+    "/users/{userId}/following/{targetUid}": {
+      "schema": { "$ref": "#/entities/FollowRef" },
+      "description": "Owner-only list of followed teammate UIDs."
+    },
+    "/posts/{postId}": {
+      "schema": { "$ref": "#/entities/Post" },
+      "description": "Team JLSN athletics photo feed posts."
+    },
+    "/posts/{postId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/Comment" },
+      "description": "Comments attached to a Team JLSN post."
+    },
+    "/stories/{storyId}": {
+      "schema": { "$ref": "#/entities/Story" },
+      "description": "Short Team JLSN stories displayed in the horizontal tray."
+    },
+    "/events/{eventId}": {
+      "schema": { "$ref": "#/entities/ClubEvent" },
+      "description": "Team JLSN training sessions and track meets."
+    },
+    "/announcements/{announcementId}": {
+      "schema": { "$ref": "#/entities/CoachAnnouncement" },
+      "description": "Official coach announcements visible to all athletes."
+    },
+    "/training_plans/{planId}": {
+      "schema": { "$ref": "#/entities/TrainingPlan" },
+      "description": "Coach-assigned workout plans visible to team athletes."
+    },
+    "/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "Private 1-on-1 DM threads between JLSN profiles."
+    },
+    "/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/DirectMessage" },
+      "description": "Individual messages inside private 1-on-1 DM threads."
+    },
+    "/team_chat/{messageId}": {
+      "schema": { "$ref": "#/entities/TeamChatMessage" },
+      "description": "Quick team chat messages for Team JLSN members."
+    },
+    "/join_requests/{requestUid}": {
+      "schema": { "$ref": "#/entities/JoinRequest" },
+      "description": "Team join requests reviewed by verified coaches and admins."
+    },
+    "/roles/{userId}": {
+      "schema": { "$ref": "#/entities/RoleAssignment" },
+      "description": "Admin-assigned role records for Team JLSN."
+    },
+    "/verification_requests/{requestUid}": {
+      "schema": { "$ref": "#/entities/VerificationRequest" },
+      "description": "Coach and athlete verification requests reviewed in the admin center."
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/ModerationReport" },
+      "description": "Content moderation reports on posts and comments."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLogEntry" },
+      "description": "Immutable chronological audit trail of admin actions."
+    },
+    "/announcements/{announcementId}/reads/{userId}": {
+      "schema": { "$ref": "#/entities/AnnouncementRead" },
+      "description": "Per-user read receipt for official announcements."
+    },
+    "/equipment/{itemId}": {
+      "schema": { "$ref": "#/entities/EquipmentItem" },
+      "description": "Team JLSN equipment and supplies tracker."
+    },
+    "/team_schedules/{scheduleId}": {
+      "schema": { "$ref": "#/entities/TeamScheduleEntry" },
+      "description": "Team JLSN simplified schedule and transport coordination."
+    },
+    "/attendance/{dateKey}": {
+      "schema": { "$ref": "#/entities/DailyAttendance" },
+      "description": "Coach-only editable daily team attendance sheet."
+    },
+    "/team_notes/{noteId}": {
+      "schema": { "$ref": "#/entities/TeamNote" },
+      "description": "Shared quick daily task notes and reminders."
+    },
+    "/emergency_contacts/{contactId}": {
+      "schema": { "$ref": "#/entities/EmergencyContact" },
+      "description": "Quick emergency and services contact directory."
+    }
+  }
+}

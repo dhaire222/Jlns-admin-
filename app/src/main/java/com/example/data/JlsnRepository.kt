@@ -1,0 +1,1537 @@
+package com.example.data
+
+import android.content.Context
+import com.example.R
+import com.example.localization.AppLanguage
+import com.google.firebase.Firebase
+import com.google.firebase.Timestamp
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.snapshots
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.tasks.await
+
+class JlsnRepository(
+    private val db: FirebaseFirestore,
+    private val auth: FirebaseAuth = Firebase.auth
+) {
+    constructor(context: Context) : this(
+        FirebaseFirestore.getInstance(
+            context.applicationContext.getString(R.string.firestore_database_id)
+        )
+    )
+
+    private fun requireUserId(): String =
+        auth.currentUser?.uid
+            ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
+
+    private fun <T> Flow<T>.logAndRethrow(
+        uid: String,
+        operation: OperationType,
+        path: String
+    ): Flow<T> = catch { error ->
+        val firestoreError = generateSequence(error) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        if (firestoreError == null && error is CancellationException) throw error
+        val exceptionToLog = firestoreError ?: (error as? Exception)
+        if (exceptionToLog != null && auth.currentUser?.uid == uid) {
+            handleFirestoreError(exceptionToLog, operation, path)
+        }
+        throw error
+    }
+
+    fun observePosts(): Flow<List<Post>> = flow {
+        val uid = requireUserId()
+        emitAll(
+            db.collection("posts")
+                .whereEqualTo("team", TEAM_JLSN)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(Post::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .logAndRethrow(uid, OperationType.LIST, "posts")
+        )
+    }
+
+    fun observeStories(): Flow<List<Story>> = flow {
+        val uid = requireUserId()
+        emitAll(
+            db.collection("stories")
+                .whereEqualTo("team", TEAM_JLSN)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(Story::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .logAndRethrow(uid, OperationType.LIST, "stories")
+        )
+    }
+
+    fun observeAthletes(): Flow<List<AthleteProfile>> = flow {
+        val uid = requireUserId()
+        emitAll(
+            db.collection("users")
+                .whereEqualTo("team", TEAM_JLSN)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(AthleteProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedBy { it.displayName.lowercase() }
+                }
+                .logAndRethrow(uid, OperationType.LIST, "users")
+        )
+    }
+
+    fun observeEvents(): Flow<List<ClubEvent>> = flow {
+        val uid = requireUserId()
+        emitAll(
+            db.collection("events")
+                .whereEqualTo("team", TEAM_JLSN)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(ClubEvent::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .logAndRethrow(uid, OperationType.LIST, "events")
+        )
+    }
+
+    fun observeComments(postId: String): Flow<List<Comment>> = flow {
+        val uid = requireUserId()
+        val path = "posts/$postId/comments"
+        emitAll(
+            db.collection("posts").document(postId).collection("comments")
+                .whereEqualTo("team", TEAM_JLSN)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(Comment::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedBy { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .logAndRethrow(uid, OperationType.LIST, path)
+        )
+    }
+
+    fun observeLikedPostIds(userId: String): Flow<Set<String>> = flow {
+        val path = "users/$userId/likes"
+        emitAll(
+            db.collection("users").document(userId).collection("likes")
+                .snapshots()
+                .map { snap -> snap.documents.map { it.id }.toSet() }
+                .logAndRethrow(userId, OperationType.LIST, path)
+        )
+    }
+
+    fun observeSavedPostIds(userId: String): Flow<Set<String>> = flow {
+        val path = "users/$userId/saved"
+        emitAll(
+            db.collection("users").document(userId).collection("saved")
+                .snapshots()
+                .map { snap -> snap.documents.map { it.id }.toSet() }
+                .logAndRethrow(userId, OperationType.LIST, path)
+        )
+    }
+
+    fun observeFollowingIds(userId: String): Flow<Set<String>> = flow {
+        val path = "users/$userId/following"
+        emitAll(
+            db.collection("users").document(userId).collection("following")
+                .snapshots()
+                .map { snap -> snap.documents.map { it.id }.toSet() }
+                .logAndRethrow(userId, OperationType.LIST, path)
+        )
+    }
+
+    fun isEligibleCoachEmail(): Boolean {
+        val user = auth.currentUser ?: return false
+        return user.isEmailVerified &&
+            user.email.equals(OFFICIAL_COACH_EMAIL, ignoreCase = true)
+    }
+
+    fun observeCoaches(): Flow<List<CoachVerification>> = flow {
+        val uid = requireUserId()
+        emitAll(
+            db.collection("coaches")
+                .whereEqualTo("team", TEAM_JLSN)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(CoachVerification::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                .logAndRethrow(uid, OperationType.LIST, "coaches")
+        )
+    }
+
+    fun observeMyCoachPrivateVerification(userId: String): Flow<CoachPrivateVerification?> = flow {
+        val path = "coaches/$userId/private/verification"
+        emitAll(
+            db.collection("coaches").document(userId)
+                .collection("private").document("verification")
+                .snapshots()
+                .map { snap ->
+                    if (snap.exists()) {
+                        snap.toObject(CoachPrivateVerification::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    } else {
+                        null
+                    }
+                }
+                .logAndRethrow(userId, OperationType.GET, path)
+        )
+    }
+
+    fun observeAnnouncements(): Flow<List<CoachAnnouncement>> = flow {
+        val uid = requireUserId()
+        emitAll(
+            db.collection("announcements")
+                .whereEqualTo("team", TEAM_JLSN)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(CoachAnnouncement::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedWith(
+                            compareByDescending<CoachAnnouncement> { it.pinned }
+                                .thenByDescending { it.createdAt ?: Timestamp(0, 0) }
+                        )
+                }
+                .logAndRethrow(uid, OperationType.LIST, "announcements")
+        )
+    }
+
+    fun observeSavedFolders(userId: String): Flow<List<SavedFolder>> = flow {
+        val path = "users/$userId/saved_folders"
+        emitAll(
+            db.collection("users").document(userId).collection("saved_folders")
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(SavedFolder::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedBy { it.name.lowercase() }
+                }
+                .logAndRethrow(userId, OperationType.LIST, path)
+        )
+    }
+
+    fun observeSavedFolderMap(userId: String): Flow<Map<String, String>> = flow {
+        val path = "users/$userId/saved"
+        emitAll(
+            db.collection("users").document(userId).collection("saved")
+                .snapshots()
+                .map { snap ->
+                    snap.documents.mapNotNull { doc ->
+                        val folderId = doc.getString("folderId")
+                        if (!folderId.isNullOrBlank()) doc.id to folderId else null
+                    }.toMap()
+                }
+                .logAndRethrow(userId, OperationType.LIST, path)
+        )
+    }
+
+    fun observeTeamChat(): Flow<List<TeamChatMessage>> = flow {
+        val uid = requireUserId()
+        emitAll(
+            db.collection("team_chat")
+                .whereEqualTo("team", TEAM_JLSN)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(TeamChatMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedBy { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .logAndRethrow(uid, OperationType.LIST, "team_chat")
+        )
+    }
+
+    fun observeMyJoinRequest(userId: String): Flow<JoinRequest?> = flow {
+        val path = "join_requests/$userId"
+        emitAll(
+            db.collection("join_requests").document(userId)
+                .snapshots()
+                .map { snap ->
+                    if (snap.exists()) {
+                        snap.toObject(JoinRequest::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    } else {
+                        null
+                    }
+                }
+                .logAndRethrow(userId, OperationType.GET, path)
+        )
+    }
+
+    fun observeJoinRequests(): Flow<List<JoinRequest>> = flow {
+        val uid = requireUserId()
+        emitAll(
+            db.collection("join_requests")
+                .whereEqualTo("team", TEAM_JLSN)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(JoinRequest::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedWith(
+                            compareBy<JoinRequest> { if (it.status == "PENDING") 0 else 1 }
+                                .thenByDescending { it.updatedAt ?: it.createdAt ?: Timestamp(0, 0) }
+                        )
+                }
+                .logAndRethrow(uid, OperationType.LIST, "join_requests")
+        )
+    }
+
+    fun observeTrainingPlans(): Flow<List<TrainingPlan>> = flow {
+        val uid = requireUserId()
+        emitAll(
+            db.collection("training_plans")
+                .whereEqualTo("team", TEAM_JLSN)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(TrainingPlan::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .logAndRethrow(uid, OperationType.LIST, "training_plans")
+        )
+    }
+
+    fun observeConversations(userId: String): Flow<List<Conversation>> = flow {
+        emitAll(
+            db.collection("conversations")
+                .whereArrayContains("participantUids", userId)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(Conversation::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.updatedAt ?: it.createdAt ?: Timestamp(0, 0) }
+                }
+                .logAndRethrow(userId, OperationType.LIST, "conversations")
+        )
+    }
+
+    fun observeMessages(conversationId: String, userId: String): Flow<List<DirectMessage>> = flow {
+        val path = "conversations/$conversationId/messages"
+        emitAll(
+            db.collection("conversations").document(conversationId).collection("messages")
+                .whereArrayContains("participantUids", userId)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(DirectMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedBy { it.createdAt ?: Timestamp(0, 0) }
+                }
+                .logAndRethrow(userId, OperationType.LIST, path)
+        )
+    }
+
+    suspend fun ensureAthleteProfile(language: AppLanguage): Result<Unit> {
+        val user = auth.currentUser ?: return Result.failure(IllegalStateException("Not signed in"))
+        val uid = user.uid
+        val docRef = db.collection("users").document(uid)
+        val privateRef = docRef.collection("private").document("info")
+        return try {
+            val snap = docRef.get().await()
+            if (!snap.exists()) {
+                val rawName = user.displayName?.trim().takeUnless { it.isNullOrBlank() } ?: "JLSN Athlete"
+                val cleanName = rawName.take(60)
+                val baseHandle = cleanName.lowercase()
+                    .replace(Regex("[^a-z0-9_]+"), "_")
+                    .trim('_')
+                    .ifBlank { "jlsn_${uid.take(6)}" }
+                    .take(28)
+
+                val profilePayload = mapOf(
+                    "team" to TEAM_JLSN,
+                    "userId" to uid,
+                    "displayName" to cleanName,
+                    "handle" to baseHandle,
+                    "bio" to "Team JLSN Athletics",
+                    "specialty" to TrackDiscipline.SPRINT.key,
+                    "avatarPreset" to "flame",
+                    "postsCount" to 0L,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                docRef.set(profilePayload).await()
+            }
+
+            val privatePayload = mutableMapOf<String, Any>(
+                "userId" to uid,
+                "language" to language.code,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            user.email?.trim()?.takeIf { it.isNotBlank() && it.length <= 120 }?.let {
+                privatePayload["email"] = it
+            }
+            val privSnap = privateRef.get().await()
+            if (!privSnap.exists()) {
+                privateRef.set(privatePayload).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun syncLanguagePreference(language: AppLanguage): Result<Unit> {
+        return try {
+            val uid = requireUserId()
+            val privateRef = db.collection("users").document(uid).collection("private").document("info")
+            val snap = privateRef.get().await()
+            if (snap.exists()) {
+                privateRef.update(
+                    mapOf(
+                        "language" to language.code,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                privateRef.set(
+                    mapOf(
+                        "userId" to uid,
+                        "language" to language.code,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, "users/private/info")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateProfile(
+        displayName: String,
+        handle: String,
+        bio: String,
+        specialty: String,
+        avatarPreset: String,
+        avatarBase64: String?,
+        best100m: String,
+        best200m: String,
+        best400m: String,
+        bestLongJump: String,
+        gender: AthleteGender? = null
+    ): Result<Unit> {
+        var path = "users/profile"
+        return try {
+            val uid = requireUserId()
+            val docRef = db.collection("users").document(uid)
+            path = docRef.path
+            val safeName = displayName.trim().ifBlank { "JLSN Athlete" }.take(60)
+            val safeHandle = handle.trim().removePrefix("@").ifBlank { "jlsn_athlete" }.take(32)
+            val payload = mutableMapOf<String, Any>(
+                "displayName" to safeName,
+                "handle" to safeHandle,
+                "bio" to bio.trim().take(220),
+                "specialty" to specialty.trim().ifBlank { TrackDiscipline.SPRINT.key }.take(40),
+                "avatarPreset" to avatarPreset.take(30),
+                "best100m" to best100m.trim().take(20),
+                "best200m" to best200m.trim().take(20),
+                "best400m" to best400m.trim().take(20),
+                "bestLongJump" to bestLongJump.trim().take(20),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            if (gender != null) {
+                payload["gender"] = gender.key
+            }
+            if (!avatarBase64.isNullOrBlank() && avatarBase64.length <= 420_000) {
+                payload["avatarBase64"] = avatarBase64
+            }
+            docRef.update(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun confirmIdentity(gender: AthleteGender): Result<Unit> {
+        var path = "users/identity"
+        return try {
+            val uid = requireUserId()
+            val docRef = db.collection("users").document(uid)
+            path = docRef.path
+            docRef.update(
+                mapOf(
+                    "gender" to gender.key,
+                    "identityConfirmed" to true,
+                    "identityConfirmedAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateAvatar(avatarBase64: String): Result<Unit> {
+        var path = "users/avatar"
+        return try {
+            val uid = requireUserId()
+            require(avatarBase64.isNotBlank() && avatarBase64.length <= 420_000) {
+                "Avatar image exceeds size limit"
+            }
+            val docRef = db.collection("users").document(uid)
+            path = docRef.path
+            docRef.update(
+                mapOf(
+                    "avatarBase64" to avatarBase64,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun createPost(
+        author: AthleteProfile,
+        caption: String,
+        discipline: TrackDiscipline,
+        location: String,
+        statLabel: String,
+        mediaPreset: String,
+        photoBase64: String?
+    ): Result<Unit> {
+        var path = "posts"
+        return try {
+            val uid = requireUserId()
+            val postRef = db.collection("posts").document()
+            path = postRef.path
+            val payload = mutableMapOf<String, Any>(
+                "team" to TEAM_JLSN,
+                "authorUid" to uid,
+                "authorName" to author.displayName.ifBlank { "JLSN Athlete" }.take(60),
+                "authorHandle" to author.handle.ifBlank { "jlsn_athlete" }.take(32),
+                "authorAvatarPreset" to author.avatarPreset.ifBlank { "flame" }.take(30),
+                "authorSpecialty" to author.specialty.ifBlank { TrackDiscipline.SPRINT.key }.take(40),
+                "caption" to caption.trim().take(600),
+                "discipline" to discipline.key,
+                "location" to location.trim().take(80),
+                "mediaPreset" to mediaPreset.ifBlank { ImageUtils.PRESET_SPRINT }.take(30),
+                "likesCount" to 0L,
+                "commentsCount" to 0L,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            val cleanStat = statLabel.trim().take(40)
+            if (cleanStat.isNotBlank()) {
+                payload["statLabel"] = cleanStat
+            }
+            if (!photoBase64.isNullOrBlank() && photoBase64.length <= 450_000) {
+                payload["photoBase64"] = photoBase64
+            }
+
+            val userRef = db.collection("users").document(uid)
+            val batch = db.batch()
+            batch.set(postRef, payload)
+            batch.update(
+                userRef,
+                mapOf(
+                    "postsCount" to FieldValue.increment(1L),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deletePost(post: Post, currentPostsCount: Long): Result<Unit> {
+        val path = "posts/${post.id}"
+        return try {
+            val uid = requireUserId()
+            require(post.id.isNotBlank()) { "Post ID required" }
+            val postRef = db.collection("posts").document(post.id)
+            val userRef = db.collection("users").document(uid)
+            val batch = db.batch()
+            batch.delete(postRef)
+            if (post.authorUid == uid && currentPostsCount > 0L) {
+                batch.update(
+                    userRef,
+                    mapOf(
+                        "postsCount" to FieldValue.increment(-1L),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleLike(post: Post, currentlyLiked: Boolean): Result<Unit> {
+        val path = "posts/${post.id}"
+        return try {
+            val uid = requireUserId()
+            require(post.id.isNotBlank()) { "Post ID required" }
+            val likeRef = db.collection("users").document(uid).collection("likes").document(post.id)
+            val postRef = db.collection("posts").document(post.id)
+            val batch = db.batch()
+            if (currentlyLiked) {
+                batch.delete(likeRef)
+                if (post.likesCount > 0L) {
+                    batch.update(
+                        postRef,
+                        mapOf(
+                            "likesCount" to FieldValue.increment(-1L),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+            } else {
+                batch.set(
+                    likeRef,
+                    mapOf(
+                        "userId" to uid,
+                        "postId" to post.id,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                batch.update(
+                    postRef,
+                    mapOf(
+                        "likesCount" to FieldValue.increment(1L),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleSave(postId: String, currentlySaved: Boolean): Result<Unit> {
+        var path = "users/saved/$postId"
+        return try {
+            val uid = requireUserId()
+            require(postId.isNotBlank()) { "Post ID required" }
+            val ref = db.collection("users").document(uid).collection("saved").document(postId)
+            path = ref.path
+            if (currentlySaved) {
+                ref.delete().await()
+            } else {
+                ref.set(
+                    mapOf(
+                        "userId" to uid,
+                        "postId" to postId,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun addComment(postId: String, author: AthleteProfile, text: String): Result<Unit> {
+        val path = "posts/$postId/comments"
+        return try {
+            val uid = requireUserId()
+            val cleanText = text.trim().take(300)
+            require(cleanText.isNotBlank()) { "Comment cannot be empty" }
+            val commentRef = db.collection("posts").document(postId).collection("comments").document()
+            val postRef = db.collection("posts").document(postId)
+            val batch = db.batch()
+            batch.set(
+                commentRef,
+                mapOf(
+                    "team" to TEAM_JLSN,
+                    "postId" to postId,
+                    "authorUid" to uid,
+                    "authorName" to author.displayName.ifBlank { "JLSN Athlete" }.take(60),
+                    "authorHandle" to author.handle.ifBlank { "jlsn_athlete" }.take(32),
+                    "text" to cleanText,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.update(
+                postRef,
+                mapOf(
+                    "commentsCount" to FieldValue.increment(1L),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteComment(post: Post, comment: Comment): Result<Unit> {
+        val path = "posts/${post.id}/comments/${comment.id}"
+        return try {
+            requireUserId()
+            val commentRef = db.collection("posts").document(post.id).collection("comments").document(comment.id)
+            val postRef = db.collection("posts").document(post.id)
+            val batch = db.batch()
+            batch.delete(commentRef)
+            if (post.commentsCount > 0L) {
+                batch.update(
+                    postRef,
+                    mapOf(
+                        "commentsCount" to FieldValue.increment(-1L),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun createStory(
+        author: AthleteProfile,
+        caption: String,
+        discipline: TrackDiscipline,
+        mediaPreset: String,
+        photoBase64: String?
+    ): Result<Unit> {
+        var path = "stories"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("stories").document()
+            path = ref.path
+            val payload = mutableMapOf<String, Any>(
+                "team" to TEAM_JLSN,
+                "authorUid" to uid,
+                "authorName" to author.displayName.ifBlank { "JLSN Athlete" }.take(60),
+                "authorAvatarPreset" to author.avatarPreset.ifBlank { "flame" }.take(30),
+                "caption" to caption.trim().take(180),
+                "discipline" to discipline.key,
+                "mediaPreset" to mediaPreset.ifBlank { ImageUtils.PRESET_SPRINT }.take(30),
+                "likesCount" to 0L,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            if (!photoBase64.isNullOrBlank() && photoBase64.length <= 450_000) {
+                payload["photoBase64"] = photoBase64
+            }
+            ref.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun likeStory(storyId: String): Result<Unit> {
+        val path = "stories/$storyId"
+        return try {
+            requireUserId()
+            db.collection("stories").document(storyId)
+                .update(mapOf("likesCount" to FieldValue.increment(1L)))
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteStory(storyId: String): Result<Unit> {
+        val path = "stories/$storyId"
+        return try {
+            requireUserId()
+            db.collection("stories").document(storyId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun toggleFollow(targetUid: String, currentlyFollowing: Boolean): Result<Unit> {
+        var path = "users/following/$targetUid"
+        return try {
+            val uid = requireUserId()
+            require(targetUid.isNotBlank() && targetUid != uid) { "Cannot follow yourself" }
+            val ref = db.collection("users").document(uid).collection("following").document(targetUid)
+            path = ref.path
+            if (currentlyFollowing) {
+                ref.delete().await()
+            } else {
+                ref.set(
+                    mapOf(
+                        "followerUid" to uid,
+                        "targetUid" to targetUid,
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun createEvent(
+        creator: AthleteProfile,
+        title: String,
+        discipline: TrackDiscipline,
+        location: String,
+        dateLabel: String,
+        notes: String
+    ): Result<Unit> {
+        var path = "events"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("events").document()
+            path = ref.path
+            ref.set(
+                mapOf(
+                    "team" to TEAM_JLSN,
+                    "creatorUid" to uid,
+                    "creatorName" to creator.displayName.ifBlank { "JLSN Coach" }.take(60),
+                    "title" to title.trim().take(80),
+                    "discipline" to discipline.key,
+                    "location" to location.trim().take(80),
+                    "dateLabel" to dateLabel.trim().take(40),
+                    "notes" to notes.trim().take(260),
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteEvent(eventId: String): Result<Unit> {
+        val path = "events/$eventId"
+        return try {
+            requireUserId()
+            db.collection("events").document(eventId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun seedStarterMoments(author: AthleteProfile, language: AppLanguage): Result<Unit> {
+        return try {
+            val uid = requireUserId()
+            ensureAthleteProfile(language)
+            val batch = db.batch()
+            val userRef = db.collection("users").document(uid)
+
+            val starterPosts = when (language) {
+                AppLanguage.AR -> listOf(
+                    Triple(
+                        "انطلاقات صباحية نارية مع فريق JLSN! تركيز كامل على ردّة الفعل.",
+                        TrackDiscipline.SPRINT,
+                        Triple("ملعب JLSN الرئيسي", "100م • 10.84ث", ImageUtils.PRESET_SPRINT)
+                    ),
+                    Triple(
+                        "إيقاع الحواجز الثلاثية في الحصة المسائية. ثبات وانسجام عالٍ!",
+                        TrackDiscipline.HURDLES,
+                        Triple("مضمار الجري الشرقي", "110م ح • 14.12ث", ImageUtils.PRESET_HURDLES)
+                    ),
+                    Triple(
+                        "تسليم العصا المثالي في تمرين التتابع 4×100م — روح واحدة، فريق واحد!",
+                        TrackDiscipline.RELAY,
+                        Triple("مضمار التتابع", "4×100م • 41.20ث", ImageUtils.PRESET_RELAY)
+                    )
+                )
+                AppLanguage.FR -> listOf(
+                    Triple(
+                        "Départs explosifs ce matin avec la team JLSN ! Focus réaction.",
+                        TrackDiscipline.SPRINT,
+                        Triple("Stade Principal JLSN", "100m • 10.84s", ImageUtils.PRESET_SPRINT)
+                    ),
+                    Triple(
+                        "Travail de rythme sur les haies en séance du soir. Belle fluidité !",
+                        TrackDiscipline.HURDLES,
+                        Triple("Piste Est", "110m H • 14.12s", ImageUtils.PRESET_HURDLES)
+                    ),
+                    Triple(
+                        "Passage de témoin parfait au relais 4×100m — une seule équipe !",
+                        TrackDiscipline.RELAY,
+                        Triple("Zone de Relais", "4×100m • 41.20s", ImageUtils.PRESET_RELAY)
+                    )
+                )
+                AppLanguage.EN -> listOf(
+                    Triple(
+                        "Explosive morning block starts with Team JLSN! All focus on drive phase.",
+                        TrackDiscipline.SPRINT,
+                        Triple("JLSN Main Stadium", "100m • 10.84s", ImageUtils.PRESET_SPRINT)
+                    ),
+                    Triple(
+                        "Evening hurdle rhythm session on lane 4. Crisp clearance all round!",
+                        TrackDiscipline.HURDLES,
+                        Triple("East Track", "110mH • 14.12s", ImageUtils.PRESET_HURDLES)
+                    ),
+                    Triple(
+                        "Clean golden baton exchange in 4×100m relay prep. One club, one pace!",
+                        TrackDiscipline.RELAY,
+                        Triple("Relay Zone", "4×100m • 41.20s", ImageUtils.PRESET_RELAY)
+                    )
+                )
+            }
+
+            starterPosts.forEach { (caption, discipline, meta) ->
+                val ref = db.collection("posts").document()
+                batch.set(
+                    ref,
+                    mapOf(
+                        "team" to TEAM_JLSN,
+                        "authorUid" to uid,
+                        "authorName" to author.displayName.ifBlank { "JLSN Athlete" }.take(60),
+                        "authorHandle" to author.handle.ifBlank { "jlsn_athlete" }.take(32),
+                        "authorAvatarPreset" to author.avatarPreset.ifBlank { "flame" }.take(30),
+                        "authorSpecialty" to author.specialty.ifBlank { TrackDiscipline.SPRINT.key }.take(40),
+                        "caption" to caption,
+                        "discipline" to discipline.key,
+                        "location" to meta.first,
+                        "statLabel" to meta.second,
+                        "mediaPreset" to meta.third,
+                        "likesCount" to 0L,
+                        "commentsCount" to 0L,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }
+
+            val storyRef = db.collection("stories").document()
+            batch.set(
+                storyRef,
+                mapOf(
+                    "team" to TEAM_JLSN,
+                    "authorUid" to uid,
+                    "authorName" to author.displayName.ifBlank { "JLSN" }.take(60),
+                    "authorAvatarPreset" to author.avatarPreset.ifBlank { "flame" }.take(30),
+                    "caption" to when (language) {
+                        AppLanguage.AR -> "أجواء المساء في مضمار JLSN"
+                        AppLanguage.FR -> "Soirée sous les projecteurs JLSN"
+                        AppLanguage.EN -> "Dusk lights over the JLSN track"
+                    },
+                    "discipline" to TrackDiscipline.TRAINING.key,
+                    "mediaPreset" to ImageUtils.PRESET_STADIUM,
+                    "likesCount" to 0L,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+
+            val eventRef = db.collection("events").document()
+            batch.set(
+                eventRef,
+                mapOf(
+                    "team" to TEAM_JLSN,
+                    "creatorUid" to uid,
+                    "creatorName" to author.displayName.ifBlank { "JLSN Coach" }.take(60),
+                    "title" to when (language) {
+                        AppLanguage.AR -> "حصة السرعة والتتابع الجماعية"
+                        AppLanguage.FR -> "Séance Vitesse & Relais 4×100m"
+                        AppLanguage.EN -> "Team Speed & 4×100m Relay Session"
+                    },
+                    "discipline" to TrackDiscipline.RELAY.key,
+                    "location" to when (language) {
+                        AppLanguage.AR -> "ملعب JLSN الرئيسي"
+                        else -> "JLSN Main Track"
+                    },
+                    "dateLabel" to when (language) {
+                        AppLanguage.AR -> "السبت 17:30"
+                        AppLanguage.FR -> "Sam 17:30"
+                        AppLanguage.EN -> "Sat 17:30"
+                    },
+                    "notes" to when (language) {
+                        AppLanguage.AR -> "إحضار أحذية المسامير وكمية كافية من الماء."
+                        AppLanguage.FR -> "Apportez vos pointes et de l'eau."
+                        AppLanguage.EN -> "Bring spikes, water, and warm-up gear."
+                    },
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+
+            batch.update(
+                userRef,
+                mapOf(
+                    "postsCount" to FieldValue.increment(starterPosts.size.toLong()),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, "posts")
+            Result.failure(e)
+        }
+    }
+
+    // --- Coach One-Time Verification & Coach-Only Features ---
+
+    suspend fun verifyAsCoach(
+        coachTitle: String,
+        licenseId: String,
+        coachPhotoBase64: String,
+        nationalIdPhotoBase64: String
+    ): Result<Unit> {
+        var path = "coaches"
+        return try {
+            val uid = requireUserId()
+            val cleanTitle = coachTitle.trim().take(60)
+            val cleanLicense = licenseId.trim().take(40)
+            require(cleanTitle.length >= 2) { "Coach title required" }
+            require(cleanLicense.isNotBlank()) { "License ID required" }
+            require(coachPhotoBase64.length in 16..340_000) { "Valid coach portrait photo required" }
+            require(nationalIdPhotoBase64.length in 16..460_000) { "Valid national ID card photo required" }
+
+            val coachRef = db.collection("coaches").document(uid)
+            val privateRef = coachRef.collection("private").document("verification")
+            path = coachRef.path
+
+            // TODO(backend-storage): For production hardening, upload portrait and national ID
+            // images directly to an encrypted private Cloud Storage bucket
+            // (`coach_verifications/{uid}/portrait.jpg` and `national_id.jpg`) instead of
+            // Firestore Base64 fields, enforcing Storage Security Rules / server-side RBAC
+            // (request.auth.uid == uid for write; custom-claim admin reviewer only for read).
+            // Schedule a server-side Cloud Function or Storage lifecycle rule to purge raw
+            // ID files automatically after verification review concludes while retaining only
+            // the public coach certification status metadata.
+            val batch = db.batch()
+            batch.set(
+                coachRef,
+                mapOf(
+                    "team" to TEAM_JLSN,
+                    "userId" to uid,
+                    "coachTitle" to cleanTitle,
+                    "licenseId" to cleanLicense,
+                    "certifiedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.set(
+                privateRef,
+                mapOf(
+                    "userId" to uid,
+                    "coachPhotoBase64" to coachPhotoBase64,
+                    "nationalIdPhotoBase64" to nationalIdPhotoBase64,
+                    "submittedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.commit().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun saveCoachPrivateVerification(
+        coachPhotoBase64: String,
+        nationalIdPhotoBase64: String
+    ): Result<Unit> {
+        var path = "coaches/private/verification"
+        return try {
+            val uid = requireUserId()
+            require(coachPhotoBase64.length in 16..340_000) { "Valid coach portrait photo required" }
+            require(nationalIdPhotoBase64.length in 16..460_000) { "Valid national ID card photo required" }
+            val privateRef = db.collection("coaches").document(uid)
+                .collection("private").document("verification")
+            path = privateRef.path
+            privateRef.set(
+                mapOf(
+                    "userId" to uid,
+                    "coachPhotoBase64" to coachPhotoBase64,
+                    "nationalIdPhotoBase64" to nationalIdPhotoBase64,
+                    "submittedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun createAnnouncement(
+        coach: AthleteProfile,
+        title: String,
+        body: String,
+        priority: String
+    ): Result<Unit> {
+        var path = "announcements"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("announcements").document()
+            path = ref.path
+            val safePriority = if (priority == "URGENT") "URGENT" else "NORMAL"
+            ref.set(
+                mapOf(
+                    "team" to TEAM_JLSN,
+                    "authorUid" to uid,
+                    "authorName" to coach.displayName.ifBlank { "JLSN Coach" }.take(60),
+                    "title" to title.trim().take(80),
+                    "body" to body.trim().take(500),
+                    "priority" to safePriority,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteAnnouncement(announcementId: String): Result<Unit> {
+        val path = "announcements/$announcementId"
+        return try {
+            requireUserId()
+            db.collection("announcements").document(announcementId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun createTrainingPlan(
+        coach: AthleteProfile,
+        title: String,
+        discipline: TrackDiscipline,
+        targetLabel: String,
+        workoutDetails: String
+    ): Result<Unit> {
+        var path = "training_plans"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("training_plans").document()
+            path = ref.path
+            ref.set(
+                mapOf(
+                    "team" to TEAM_JLSN,
+                    "coachUid" to uid,
+                    "coachName" to coach.displayName.ifBlank { "JLSN Coach" }.take(60),
+                    "title" to title.trim().take(80),
+                    "discipline" to discipline.key,
+                    "targetLabel" to targetLabel.trim().take(60),
+                    "workoutDetails" to workoutDetails.trim().take(600),
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteTrainingPlan(planId: String): Result<Unit> {
+        val path = "training_plans/$planId"
+        return try {
+            requireUserId()
+            db.collection("training_plans").document(planId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun coachUpdateAthletePb(
+        targetUid: String,
+        best100m: String,
+        best200m: String,
+        best400m: String,
+        bestLongJump: String
+    ): Result<Unit> {
+        val path = "users/$targetUid"
+        return try {
+            requireUserId()
+            db.collection("users").document(targetUid).update(
+                mapOf(
+                    "best100m" to best100m.trim().take(20),
+                    "best200m" to best200m.trim().take(20),
+                    "best400m" to best400m.trim().take(20),
+                    "bestLongJump" to bestLongJump.trim().take(20),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- Direct Messages (1-on-1 Participant-Isolated) ---
+
+    suspend fun sendDirectMessage(
+        otherUid: String,
+        otherName: String,
+        myProfile: AthleteProfile,
+        text: String,
+        conversationKnownToExist: Boolean
+    ): Result<Unit> {
+        var path = "conversations"
+        return try {
+            val uid = requireUserId()
+            require(otherUid.isNotBlank() && otherUid != uid) { "Invalid recipient" }
+            val cleanText = text.trim().take(600)
+            require(cleanText.isNotBlank()) { "Message cannot be empty" }
+
+            val conversationId = conversationIdFor(uid, otherUid)
+            val sortedUids = listOf(uid, otherUid).sorted()
+            val convRef = db.collection("conversations").document(conversationId)
+            val msgRef = convRef.collection("messages").document()
+            path = msgRef.path
+
+            val myName = myProfile.displayName.ifBlank { "JLSN Athlete" }.take(60)
+            val safeOtherName = otherName.ifBlank { "JLSN Athlete" }.take(60)
+            val participantNames = mapOf(uid to myName, otherUid to safeOtherName)
+            val messagePayload = mapOf(
+                "conversationId" to conversationId,
+                "participantUids" to sortedUids,
+                "senderUid" to uid,
+                "senderName" to myName,
+                "text" to cleanText,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            val lastMsgPreview = cleanText.take(300)
+
+            suspend fun writeCreateBatch() {
+                val batch = db.batch()
+                batch.set(
+                    convRef,
+                    mapOf(
+                        "team" to TEAM_JLSN,
+                        "participantUids" to sortedUids,
+                        "participantNames" to participantNames,
+                        "lastMessage" to lastMsgPreview,
+                        "lastSenderUid" to uid,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                batch.set(msgRef, messagePayload)
+                batch.commit().await()
+            }
+
+            suspend fun writeUpdateBatch() {
+                val batch = db.batch()
+                batch.update(
+                    convRef,
+                    mapOf(
+                        "lastMessage" to lastMsgPreview,
+                        "lastSenderUid" to uid,
+                        "participantNames" to participantNames,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                batch.set(msgRef, messagePayload)
+                batch.commit().await()
+            }
+
+            if (conversationKnownToExist) {
+                try {
+                    writeUpdateBatch()
+                } catch (e: FirebaseFirestoreException) {
+                    if (e.code == FirebaseFirestoreException.Code.NOT_FOUND) {
+                        writeCreateBatch()
+                    } else {
+                        throw e
+                    }
+                }
+            } else {
+                writeCreateBatch()
+            }
+
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteDirectMessage(conversationId: String, messageId: String): Result<Unit> {
+        val path = "conversations/$conversationId/messages/$messageId"
+        return try {
+            requireUserId()
+            db.collection("conversations").document(conversationId)
+                .collection("messages").document(messageId)
+                .delete()
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- Saved Folders ---
+
+    suspend fun createSavedFolder(name: String): Result<Unit> {
+        var path = "users/saved_folders"
+        return try {
+            val uid = requireUserId()
+            val clean = name.trim().take(40)
+            require(clean.isNotBlank()) { "Folder name required" }
+            val ref = db.collection("users").document(uid).collection("saved_folders").document()
+            path = ref.path
+            ref.set(
+                mapOf(
+                    "userId" to uid,
+                    "name" to clean,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteSavedFolder(folderId: String): Result<Unit> {
+        var path = "users/saved_folders/$folderId"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("users").document(uid).collection("saved_folders").document(folderId)
+            path = ref.path
+            ref.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun assignSavedPostFolder(postId: String, folderId: String): Result<Unit> {
+        var path = "users/saved/$postId"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("users").document(uid).collection("saved").document(postId)
+            path = ref.path
+            ref.update(mapOf("folderId" to folderId.take(128))).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- Coach Announcement Pinning ---
+
+    suspend fun toggleAnnouncementPin(announcementId: String, pinned: Boolean): Result<Unit> {
+        val path = "announcements/$announcementId"
+        return try {
+            requireUserId()
+            db.collection("announcements").document(announcementId)
+                .update(mapOf("pinned" to pinned))
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- Shared Team Quick Chat ---
+
+    suspend fun sendTeamChatMessage(sender: AthleteProfile, text: String): Result<Unit> {
+        var path = "team_chat"
+        return try {
+            val uid = requireUserId()
+            val cleanText = text.trim().take(300)
+            require(cleanText.isNotBlank()) { "Message cannot be empty" }
+            val ref = db.collection("team_chat").document()
+            path = ref.path
+            ref.set(
+                mapOf(
+                    "team" to TEAM_JLSN,
+                    "senderUid" to uid,
+                    "senderName" to sender.displayName.ifBlank { "JLSN Athlete" }.take(60),
+                    "senderAvatarPreset" to sender.avatarPreset.ifBlank { "flame" }.take(30),
+                    "text" to cleanText,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteTeamChatMessage(messageId: String): Result<Unit> {
+        val path = "team_chat/$messageId"
+        return try {
+            requireUserId()
+            db.collection("team_chat").document(messageId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    // --- Join Requests & Coach Inbox ---
+
+    suspend fun submitJoinRequest(
+        profile: AthleteProfile,
+        specialty: TrackDiscipline,
+        note: String
+    ): Result<Unit> {
+        var path = "join_requests"
+        return try {
+            val uid = requireUserId()
+            val ref = db.collection("join_requests").document(uid)
+            path = ref.path
+            ref.set(
+                mapOf(
+                    "team" to TEAM_JLSN,
+                    "userId" to uid,
+                    "displayName" to profile.displayName.ifBlank { "JLSN Athlete" }.take(60),
+                    "specialty" to specialty.key,
+                    "note" to note.trim().take(220),
+                    "status" to "PENDING",
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun reviewJoinRequest(requestUid: String, status: String): Result<Unit> {
+        val path = "join_requests/$requestUid"
+        return try {
+            val coachUid = requireUserId()
+            val safeStatus = when (status) {
+                "APPROVED", "REJECTED" -> status
+                else -> "PENDING"
+            }
+            db.collection("join_requests").document(requestUid)
+                .update(
+                    mapOf(
+                        "status" to safeStatus,
+                        "reviewedByUid" to coachUid,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteJoinRequest(requestUid: String): Result<Unit> {
+        val path = "join_requests/$requestUid"
+        return try {
+            requireUserId()
+            db.collection("join_requests").document(requestUid).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
+            Result.failure(e)
+        }
+    }
+
+    companion object {
+        const val TEAM_JLSN = "JLSN"
+        const val OFFICIAL_COACH_EMAIL = "daiaareziouk86@gmail.com"
+
+        fun conversationIdFor(uidA: String, uidB: String): String =
+            listOf(uidA, uidB).sorted().joinToString("_")
+    }
+}
+

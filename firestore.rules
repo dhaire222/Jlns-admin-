@@ -1,0 +1,1009 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(value) {
+      return value is timestamp && value <= request.time;
+    }
+
+    function isValidDiscipline(value) {
+      return value in ['SPRINT', 'HURDLES', 'RELAY', 'DISTANCE', 'JUMPS', 'THROWS', 'TRAINING'];
+    }
+
+    function isValidOptString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    // Coach verification: verified Google email OR existing verified /coaches/{uid} doc
+    function isVerifiedCoachEmail() {
+      return isSignedIn() &&
+             'email_verified' in request.auth.token &&
+             request.auth.token.email_verified == true &&
+             'email' in request.auth.token &&
+             request.auth.token.email == 'daiaareziouk86@gmail.com';
+    }
+
+    function isRootAdmin() {
+      return isSignedIn() && (
+        isVerifiedCoachEmail() ||
+        exists(/databases/$(database)/documents/coaches/$(request.auth.uid))
+      );
+    }
+
+    function hasRole(roleName) {
+      return isSignedIn() &&
+             exists(/databases/$(database)/documents/roles/$(request.auth.uid)) &&
+             get(/databases/$(database)/documents/roles/$(request.auth.uid)).data.role == roleName;
+    }
+
+    function isAdmin() {
+      return isRootAdmin() || hasRole('ADMIN');
+    }
+
+    function isModerator() {
+      return isAdmin() || hasRole('MODERATOR');
+    }
+
+    function isCoach() {
+      return isAdmin() || hasRole('COACH');
+    }
+
+    // --- Entity Validation Helpers ---
+    function isValidAthleteProfile(data) {
+      return data.team == 'JLSN' &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+             data.handle is string && data.handle.size() >= 1 && data.handle.size() <= 32 &&
+             data.bio is string && data.bio.size() <= 220 &&
+             data.specialty is string && data.specialty.size() <= 40 &&
+             data.avatarPreset is string && data.avatarPreset.size() <= 30 &&
+             isValidOptString(data, 'avatarBase64', 420000) &&
+             isValidOptString(data, 'best100m', 20) &&
+             isValidOptString(data, 'best200m', 20) &&
+             isValidOptString(data, 'best400m', 20) &&
+             isValidOptString(data, 'bestLongJump', 20) &&
+             (!('gender' in data) || data.gender in ['MALE', 'FEMALE']) &&
+             (!('identityConfirmed' in data) || data.identityConfirmed is bool) &&
+             (!('identityConfirmedAt' in data) || isValidTimestamp(data.identityConfirmedAt)) &&
+             (!('identityConfirmed' in data) || data.identityConfirmed == false || ('gender' in data && data.gender in ['MALE', 'FEMALE'])) &&
+             (!('accountStatus' in data) || data.accountStatus in ['ACTIVE', 'SUSPENDED', 'REMOVED']) &&
+             (!('verifiedBadge' in data) || data.verifiedBadge is bool) &&
+             (!('warningsCount' in data) || (data.warningsCount is int && data.warningsCount >= 0 && data.warningsCount <= 1000)) &&
+             data.postsCount is int && data.postsCount >= 0 && data.postsCount <= 100000 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCoachDoc(data, coachUid) {
+      return data.team == 'JLSN' &&
+             data.userId == coachUid &&
+             data.coachTitle is string && data.coachTitle.size() >= 2 && data.coachTitle.size() <= 60 &&
+             data.licenseId is string && data.licenseId.size() >= 1 && data.licenseId.size() <= 40 &&
+             isValidTimestamp(data.certifiedAt);
+    }
+
+    function isValidCoachPrivateVerification(data, coachUid) {
+      return data.userId == coachUid &&
+             data.coachPhotoBase64 is string && data.coachPhotoBase64.size() >= 16 && data.coachPhotoBase64.size() <= 340000 &&
+             data.nationalIdPhotoBase64 is string && data.nationalIdPhotoBase64.size() >= 16 && data.nationalIdPhotoBase64.size() <= 460000 &&
+             isValidTimestamp(data.submittedAt);
+    }
+
+    function isValidPrivateInfo(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             isValidOptString(data, 'email', 120) &&
+             data.language in ['AR', 'EN', 'FR'] &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidPostInteractionRef(data, userId, postId) {
+      return data.userId == userId &&
+             data.postId == postId &&
+             isValidOptString(data, 'folderId', 128) &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidSavedFolder(data, userId) {
+      return data.userId == userId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 40 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidFollowRef(data, followerUid, targetUid) {
+      return data.followerUid == followerUid &&
+             data.targetUid == targetUid &&
+             followerUid != targetUid &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidPost(data) {
+      return data.team == 'JLSN' &&
+             data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
+             data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60 &&
+             data.authorHandle is string && data.authorHandle.size() >= 1 && data.authorHandle.size() <= 32 &&
+             data.authorAvatarPreset is string && data.authorAvatarPreset.size() <= 30 &&
+             data.authorSpecialty is string && data.authorSpecialty.size() <= 40 &&
+             data.caption is string && data.caption.size() <= 600 &&
+             isValidDiscipline(data.discipline) &&
+             data.location is string && data.location.size() <= 80 &&
+             isValidOptString(data, 'statLabel', 40) &&
+             data.mediaPreset is string && data.mediaPreset.size() >= 1 && data.mediaPreset.size() <= 30 &&
+             isValidOptString(data, 'photoBase64', 450000) &&
+             data.likesCount is int && data.likesCount >= 0 && data.likesCount <= 1000000 &&
+             data.commentsCount is int && data.commentsCount >= 0 && data.commentsCount <= 1000000 &&
+             (!('hidden' in data) || data.hidden is bool) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidComment(data, postId) {
+      return data.team == 'JLSN' &&
+             data.postId == postId &&
+             data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
+             data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60 &&
+             data.authorHandle is string && data.authorHandle.size() >= 1 && data.authorHandle.size() <= 32 &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 300 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidStory(data) {
+      return data.team == 'JLSN' &&
+             data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
+             data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60 &&
+             data.authorAvatarPreset is string && data.authorAvatarPreset.size() <= 30 &&
+             data.caption is string && data.caption.size() <= 180 &&
+             isValidDiscipline(data.discipline) &&
+             data.mediaPreset is string && data.mediaPreset.size() >= 1 && data.mediaPreset.size() <= 30 &&
+             isValidOptString(data, 'photoBase64', 450000) &&
+             data.likesCount is int && data.likesCount >= 0 && data.likesCount <= 1000000 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidClubEvent(data) {
+      return data.team == 'JLSN' &&
+             data.creatorUid is string && data.creatorUid.size() >= 1 && data.creatorUid.size() <= 128 &&
+             data.creatorName is string && data.creatorName.size() >= 1 && data.creatorName.size() <= 60 &&
+             data.title is string && data.title.size() >= 2 && data.title.size() <= 80 &&
+             isValidDiscipline(data.discipline) &&
+             data.location is string && data.location.size() >= 1 && data.location.size() <= 80 &&
+             data.dateLabel is string && data.dateLabel.size() >= 1 && data.dateLabel.size() <= 40 &&
+             data.notes is string && data.notes.size() <= 260 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidAnnouncement(data) {
+      return data.team == 'JLSN' &&
+             data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
+             data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60 &&
+             data.title is string && data.title.size() >= 2 && data.title.size() <= 80 &&
+             data.body is string && data.body.size() >= 2 && data.body.size() <= 500 &&
+             data.priority in ['NORMAL', 'URGENT'] &&
+             (!('pinned' in data) || data.pinned is bool) &&
+             (!('isOfficial' in data) || data.isOfficial is bool) &&
+             (!('readCount' in data) || (data.readCount is int && data.readCount >= 0 && data.readCount <= 1000000)) &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidTeamChatMessage(data) {
+      return data.team == 'JLSN' &&
+             data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128 &&
+             data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 60 &&
+             data.senderAvatarPreset is string && data.senderAvatarPreset.size() <= 30 &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 300 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidJoinRequest(data, requestUid) {
+      return data.team == 'JLSN' &&
+             data.userId == requestUid &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+             isValidDiscipline(data.specialty) &&
+             data.note is string && data.note.size() <= 220 &&
+             data.status in ['PENDING', 'APPROVED', 'REJECTED', 'REVIEW'] &&
+             isValidOptString(data, 'reviewReason', 220) &&
+             isValidOptString(data, 'reviewedByUid', 128) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidRoleAssignment(data, targetUid) {
+      return data.team == 'JLSN' &&
+             data.userId == targetUid &&
+             data.role in ['ADMIN', 'COACH', 'MODERATOR', 'MEMBER'] &&
+             data.assignedByUid is string && data.assignedByUid.size() >= 1 && data.assignedByUid.size() <= 128 &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidVerificationRequest(data, requestUid) {
+      return data.team == 'JLSN' &&
+             data.userId == requestUid &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+             data.requestedRole in ['COACH', 'ATHLETE'] &&
+             isValidOptString(data, 'licenseId', 40) &&
+             data.note is string && data.note.size() <= 220 &&
+             data.status in ['PENDING', 'APPROVED', 'REJECTED', 'REVIEW'] &&
+             isValidOptString(data, 'reviewReason', 220) &&
+             isValidOptString(data, 'reviewedByUid', 128) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidModerationReport(data) {
+      return data.team == 'JLSN' &&
+             data.targetType in ['POST', 'COMMENT'] &&
+             data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128 &&
+             isValidOptString(data, 'parentPostId', 128) &&
+             data.targetAuthorUid is string && data.targetAuthorUid.size() >= 1 && data.targetAuthorUid.size() <= 128 &&
+             data.targetAuthorName is string && data.targetAuthorName.size() >= 1 && data.targetAuthorName.size() <= 60 &&
+             data.targetPreview is string && data.targetPreview.size() <= 300 &&
+             data.reporterUid is string && data.reporterUid.size() >= 1 && data.reporterUid.size() <= 128 &&
+             data.reporterName is string && data.reporterName.size() >= 1 && data.reporterName.size() <= 60 &&
+             data.reason is string && data.reason.size() >= 2 && data.reason.size() <= 220 &&
+             data.status in ['OPEN', 'DISMISSED', 'HIDDEN', 'DELETED', 'WARNED'] &&
+             isValidOptString(data, 'moderatorNote', 220) &&
+             isValidOptString(data, 'handledByUid', 128) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidAuditLog(data) {
+      return data.team == 'JLSN' &&
+             data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128 &&
+             data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 60 &&
+             data.actorRole is string && data.actorRole.size() >= 1 && data.actorRole.size() <= 30 &&
+             data.actionType is string && data.actionType.size() >= 1 && data.actionType.size() <= 50 &&
+             data.targetLabel is string && data.targetLabel.size() >= 1 && data.targetLabel.size() <= 120 &&
+             isValidOptString(data, 'details', 300) &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidEquipmentItem(data) {
+      return data.team == 'JLSN' &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             data.quantity is int && data.quantity >= 0 && data.quantity <= 9999 &&
+             data.status in ['READY', 'MAINTENANCE', 'LOW'] &&
+             isValidOptString(data, 'notes', 160) &&
+             data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidTeamSchedule(data) {
+      return data.team == 'JLSN' &&
+             data.creatorUid is string && data.creatorUid.size() >= 1 && data.creatorUid.size() <= 128 &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 80 &&
+             data.dateKey is string && data.dateKey.size() >= 1 && data.dateKey.size() <= 20 &&
+             data.timeLabel is string && data.timeLabel.size() >= 1 && data.timeLabel.size() <= 24 &&
+             data.location is string && data.location.size() >= 1 && data.location.size() <= 80 &&
+             data.meetingPoint is string && data.meetingPoint.size() >= 1 && data.meetingPoint.size() <= 100 &&
+             isValidOptString(data, 'transportNote', 160) &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidDailyAttendance(data, dateKey) {
+      return data.team == 'JLSN' &&
+             data.dateKey == dateKey &&
+             data.dateKey is string && data.dateKey.size() >= 8 && data.dateKey.size() <= 20 &&
+             data.records is map && data.records.size() <= 200 &&
+             data.markedByUid is string && data.markedByUid.size() >= 1 && data.markedByUid.size() <= 128 &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidTeamNote(data) {
+      return data.team == 'JLSN' &&
+             data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
+             data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 60 &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 240 &&
+             data.done is bool &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidEmergencyContact(data) {
+      return data.team == 'JLSN' &&
+             data.creatorUid is string && data.creatorUid.size() >= 1 && data.creatorUid.size() <= 128 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 60 &&
+             data.roleLabel is string && data.roleLabel.size() >= 1 && data.roleLabel.size() <= 50 &&
+             data.phone is string && data.phone.size() >= 2 && data.phone.size() <= 30 &&
+             data.category in ['MEDICAL', 'COACH', 'STADIUM', 'TRANSPORT'] &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidTrainingPlan(data) {
+      return data.team == 'JLSN' &&
+             data.coachUid is string && data.coachUid.size() >= 1 && data.coachUid.size() <= 128 &&
+             data.coachName is string && data.coachName.size() >= 1 && data.coachName.size() <= 60 &&
+             data.title is string && data.title.size() >= 2 && data.title.size() <= 80 &&
+             isValidDiscipline(data.discipline) &&
+             data.targetLabel is string && data.targetLabel.size() >= 1 && data.targetLabel.size() <= 60 &&
+             data.workoutDetails is string && data.workoutDetails.size() >= 2 && data.workoutDetails.size() <= 600 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidConversation(data) {
+      return data.team == 'JLSN' &&
+             data.participantUids is list &&
+             data.participantUids.size() == 2 &&
+             data.participantUids[0] is string &&
+             data.participantUids[1] is string &&
+             data.participantUids[0] != data.participantUids[1] &&
+             data.participantNames is map &&
+             data.participantNames.size() == 2 &&
+             data.lastMessage is string && data.lastMessage.size() <= 300 &&
+             data.lastSenderUid is string && data.lastSenderUid.size() <= 128 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidMessage(data, conversationId) {
+      return data.conversationId == conversationId &&
+             data.participantUids is list &&
+             data.participantUids.size() == 2 &&
+             data.participantUids[0] is string &&
+             data.participantUids[1] is string &&
+             data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128 &&
+             data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 60 &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 600 &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    // --- /coaches/{coachUid} (One-Time Verified Coach Identity — NO PII) ---
+    match /coaches/{coachUid} {
+      allow get: if isSignedIn() && isValidId(coachUid);
+      allow list: if isSignedIn() && resource.data.team == 'JLSN';
+
+      allow create: if isSignedIn() &&
+                       isValidId(coachUid) &&
+                       request.auth.uid == coachUid &&
+                       isVerifiedCoachEmail() &&
+                       incoming().keys().hasAll(['team', 'userId', 'coachTitle', 'licenseId', 'certifiedAt']) &&
+                       incoming().keys().hasOnly(['team', 'userId', 'coachTitle', 'licenseId', 'certifiedAt']) &&
+                       isValidCoachDoc(incoming(), coachUid);
+
+      allow update: if isSignedIn() &&
+                       isValidId(coachUid) &&
+                       isCoach() &&
+                       request.auth.uid == coachUid &&
+                       isValidCoachDoc(incoming(), coachUid) &&
+                       incoming().userId == existing().userId &&
+                       incoming().team == existing().team &&
+                       incoming().certifiedAt == existing().certifiedAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['coachTitle', 'licenseId']);
+
+      allow delete: if false;
+
+      // Owner-only private identity documents (coach portrait + national ID card photo)
+      match /private/{docId} {
+        allow get, list: if isSignedIn() && isValidId(docId) && request.auth.uid == coachUid;
+
+        allow create: if isSignedIn() &&
+                         isValidId(coachUid) &&
+                         isValidId(docId) &&
+                         request.auth.uid == coachUid &&
+                         isVerifiedCoachEmail() &&
+                         incoming().keys().hasAll(['userId', 'coachPhotoBase64', 'nationalIdPhotoBase64', 'submittedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'coachPhotoBase64', 'nationalIdPhotoBase64', 'submittedAt']) &&
+                         isValidCoachPrivateVerification(incoming(), coachUid);
+
+        allow update: if false;
+        allow delete: if false;
+      }
+    }
+
+    // --- /users/{userId} (Public Athlete Profiles — NO PII) ---
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId);
+      allow list: if isSignedIn() && resource.data.team == 'JLSN';
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().postsCount == 0 &&
+                       incoming().keys().hasAll(['team', 'userId', 'displayName', 'handle', 'bio', 'specialty', 'avatarPreset', 'postsCount', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['team', 'userId', 'displayName', 'handle', 'bio', 'specialty', 'avatarPreset', 'avatarBase64', 'best100m', 'best200m', 'best400m', 'bestLongJump', 'gender', 'identityConfirmed', 'identityConfirmedAt', 'postsCount', 'createdAt', 'updatedAt']) &&
+                       isValidAthleteProfile(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isValidAthleteProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().team == existing().team &&
+                       incoming().createdAt == existing().createdAt && (
+                         // Action: Athlete edits own profile (including high-res avatarBase64, gender, and simple identity confirmation)
+                         (
+                           request.auth.uid == userId &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'handle', 'bio', 'specialty', 'avatarPreset', 'avatarBase64', 'best100m', 'best200m', 'best400m', 'bestLongJump', 'gender', 'identityConfirmed', 'identityConfirmedAt', 'updatedAt'])
+                         ) ||
+                         // Action: Athlete updates own postsCount safely
+                         (
+                           request.auth.uid == userId &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['postsCount', 'updatedAt']) &&
+                           incoming().postsCount >= existing().postsCount - 1 &&
+                           incoming().postsCount <= existing().postsCount + 10
+                         ) ||
+                         // Action: Verified Coach logs official Personal Bests for an athlete
+                         (
+                           isCoach() &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['best100m', 'best200m', 'best400m', 'bestLongJump', 'updatedAt'])
+                         ) ||
+                         // Action: Admin updates account status, verification badge, or warnings count
+                         (
+                           isAdmin() &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['accountStatus', 'verifiedBadge', 'warningsCount', 'updatedAt'])
+                         ) ||
+                         // Action: Moderator increments warningsCount safely
+                         (
+                           isModerator() &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['warningsCount', 'updatedAt']) &&
+                           incoming().warningsCount == ( ('warningsCount' in existing() ? existing().warningsCount : 0) + 1 )
+                         )
+                       );
+
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+
+      match /private/{docId} {
+        allow get, list: if isSignedIn() && request.auth.uid == userId;
+        allow create: if isSignedIn() &&
+                         isValidId(docId) &&
+                         request.auth.uid == userId &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().keys().hasAll(['userId', 'language', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'email', 'language', 'updatedAt']) &&
+                         isValidPrivateInfo(incoming());
+        allow update: if isSignedIn() &&
+                         isValidId(docId) &&
+                         isValidPrivateInfo(incoming()) &&
+                         request.auth.uid == userId &&
+                         incoming().userId == existing().userId &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['email', 'language', 'updatedAt']);
+        allow delete: if isSignedIn() && isValidId(docId) && request.auth.uid == userId;
+      }
+
+      match /likes/{postId} {
+        allow get, list: if isSignedIn() && request.auth.uid == userId;
+        allow create: if isSignedIn() &&
+                         isValidId(postId) &&
+                         request.auth.uid == userId &&
+                         incoming().keys().hasAll(['userId', 'postId', 'createdAt']) &&
+                         incoming().keys().hasOnly(['userId', 'postId', 'createdAt']) &&
+                         isValidPostInteractionRef(incoming(), userId, postId);
+        allow delete: if isSignedIn() && isValidId(postId) && request.auth.uid == userId;
+      }
+
+      match /saved/{postId} {
+        allow get, list: if isSignedIn() && request.auth.uid == userId;
+        allow create: if isSignedIn() &&
+                         isValidId(postId) &&
+                         request.auth.uid == userId &&
+                         incoming().keys().hasAll(['userId', 'postId', 'createdAt']) &&
+                         incoming().keys().hasOnly(['userId', 'postId', 'folderId', 'createdAt']) &&
+                         isValidPostInteractionRef(incoming(), userId, postId);
+        allow update: if isSignedIn() &&
+                         isValidId(postId) &&
+                         request.auth.uid == userId &&
+                         isValidPostInteractionRef(incoming(), userId, postId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().postId == existing().postId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['folderId']);
+        allow delete: if isSignedIn() && isValidId(postId) && request.auth.uid == userId;
+      }
+
+      match /saved_folders/{folderId} {
+        allow get, list: if isSignedIn() && request.auth.uid == userId;
+        allow create: if isSignedIn() &&
+                         isValidId(folderId) &&
+                         request.auth.uid == userId &&
+                         incoming().keys().hasAll(['userId', 'name', 'createdAt']) &&
+                         incoming().keys().hasOnly(['userId', 'name', 'createdAt']) &&
+                         isValidSavedFolder(incoming(), userId);
+        allow update: if isSignedIn() &&
+                         isValidId(folderId) &&
+                         request.auth.uid == userId &&
+                         isValidSavedFolder(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name']);
+        allow delete: if isSignedIn() && isValidId(folderId) && request.auth.uid == userId;
+      }
+
+      match /following/{targetUid} {
+        allow get, list: if isSignedIn() && request.auth.uid == userId;
+        allow create: if isSignedIn() &&
+                         isValidId(targetUid) &&
+                         request.auth.uid == userId &&
+                         incoming().keys().hasAll(['followerUid', 'targetUid', 'createdAt']) &&
+                         incoming().keys().hasOnly(['followerUid', 'targetUid', 'createdAt']) &&
+                         isValidFollowRef(incoming(), userId, targetUid);
+        allow delete: if isSignedIn() && isValidId(targetUid) && request.auth.uid == userId;
+      }
+    }
+
+    // --- /posts/{postId} ---
+    match /posts/{postId} {
+      allow get: if isSignedIn() && isValidId(postId);
+      allow list: if isSignedIn() && resource.data.team == 'JLSN';
+
+      allow create: if isSignedIn() &&
+                       isValidId(postId) &&
+                       incoming().authorUid == request.auth.uid &&
+                       incoming().team == 'JLSN' &&
+                       incoming().likesCount == 0 &&
+                       incoming().commentsCount == 0 &&
+                       incoming().keys().hasAll(['team', 'authorUid', 'authorName', 'authorHandle', 'authorAvatarPreset', 'authorSpecialty', 'caption', 'discipline', 'location', 'mediaPreset', 'likesCount', 'commentsCount', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['team', 'authorUid', 'authorName', 'authorHandle', 'authorAvatarPreset', 'authorSpecialty', 'caption', 'discipline', 'location', 'statLabel', 'mediaPreset', 'photoBase64', 'likesCount', 'commentsCount', 'createdAt', 'updatedAt']) &&
+                       isValidPost(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(postId) &&
+                       isValidPost(incoming()) &&
+                       incoming().authorUid == existing().authorUid &&
+                       incoming().team == existing().team &&
+                       incoming().createdAt == existing().createdAt && (
+                         (
+                           existing().authorUid == request.auth.uid &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'discipline', 'location', 'statLabel', 'updatedAt'])
+                         ) ||
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt']) &&
+                           (incoming().likesCount == existing().likesCount + 1 || incoming().likesCount == existing().likesCount - 1)
+                         ) ||
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['commentsCount', 'updatedAt']) &&
+                           (incoming().commentsCount == existing().commentsCount + 1 || incoming().commentsCount == existing().commentsCount - 1)
+                         ) ||
+                         (
+                           isModerator() &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['hidden', 'updatedAt'])
+                         )
+                       );
+
+      allow delete: if isSignedIn() && isValidId(postId) && (existing().authorUid == request.auth.uid || isModerator());
+
+      match /comments/{commentId} {
+        allow get: if isSignedIn() && isValidId(postId) && isValidId(commentId);
+        allow list: if isSignedIn() && resource.data.team == 'JLSN';
+
+        allow create: if isSignedIn() &&
+                         isValidId(postId) &&
+                         isValidId(commentId) &&
+                         incoming().authorUid == request.auth.uid &&
+                         incoming().postId == postId &&
+                         incoming().team == 'JLSN' &&
+                         incoming().keys().hasAll(['team', 'postId', 'authorUid', 'authorName', 'authorHandle', 'text', 'createdAt']) &&
+                         incoming().keys().hasOnly(['team', 'postId', 'authorUid', 'authorName', 'authorHandle', 'text', 'createdAt']) &&
+                         isValidComment(incoming(), postId) &&
+                         exists(/databases/$(database)/documents/posts/$(postId));
+
+        allow delete: if isSignedIn() &&
+                         isValidId(postId) &&
+                         isValidId(commentId) &&
+                         (existing().authorUid == request.auth.uid || isModerator());
+      }
+    }
+
+    // --- /stories/{storyId} ---
+    match /stories/{storyId} {
+      allow get: if isSignedIn() && isValidId(storyId);
+      allow list: if isSignedIn() && resource.data.team == 'JLSN';
+
+      allow create: if isSignedIn() &&
+                       isValidId(storyId) &&
+                       incoming().authorUid == request.auth.uid &&
+                       incoming().team == 'JLSN' &&
+                       incoming().likesCount == 0 &&
+                       incoming().keys().hasAll(['team', 'authorUid', 'authorName', 'authorAvatarPreset', 'caption', 'discipline', 'mediaPreset', 'likesCount', 'createdAt']) &&
+                       incoming().keys().hasOnly(['team', 'authorUid', 'authorName', 'authorAvatarPreset', 'caption', 'discipline', 'mediaPreset', 'photoBase64', 'likesCount', 'createdAt']) &&
+                       isValidStory(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(storyId) &&
+                       isValidStory(incoming()) &&
+                       incoming().authorUid == existing().authorUid &&
+                       incoming().team == existing().team &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['likesCount']) &&
+                       (incoming().likesCount == existing().likesCount + 1 || incoming().likesCount == existing().likesCount - 1);
+
+      allow delete: if isSignedIn() && isValidId(storyId) && (existing().authorUid == request.auth.uid || isCoach());
+    }
+
+    // --- /events/{eventId} ---
+    match /events/{eventId} {
+      allow get: if isSignedIn() && isValidId(eventId);
+      allow list: if isSignedIn() && resource.data.team == 'JLSN';
+
+      allow create: if isSignedIn() &&
+                       isValidId(eventId) &&
+                       incoming().creatorUid == request.auth.uid &&
+                       incoming().team == 'JLSN' &&
+                       incoming().keys().hasAll(['team', 'creatorUid', 'creatorName', 'title', 'discipline', 'location', 'dateLabel', 'notes', 'createdAt']) &&
+                       incoming().keys().hasOnly(['team', 'creatorUid', 'creatorName', 'title', 'discipline', 'location', 'dateLabel', 'notes', 'createdAt']) &&
+                       isValidClubEvent(incoming());
+
+      allow delete: if isSignedIn() && isValidId(eventId) && (existing().creatorUid == request.auth.uid || isCoach());
+    }
+
+    // --- /announcements/{announcementId} (Coach-only publish/delete) ---
+    match /announcements/{announcementId} {
+      allow get: if isSignedIn() && isValidId(announcementId);
+      allow list: if isSignedIn() && resource.data.team == 'JLSN';
+
+      allow create: if isSignedIn() &&
+                       isCoach() &&
+                       isValidId(announcementId) &&
+                       incoming().authorUid == request.auth.uid &&
+                       incoming().keys().hasAll(['team', 'authorUid', 'authorName', 'title', 'body', 'priority', 'createdAt']) &&
+                       incoming().keys().hasOnly(['team', 'authorUid', 'authorName', 'title', 'body', 'priority', 'pinned', 'isOfficial', 'readCount', 'createdAt']) &&
+                       isValidAnnouncement(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(announcementId) &&
+                       isValidAnnouncement(incoming()) &&
+                       incoming().authorUid == existing().authorUid &&
+                       incoming().team == existing().team &&
+                       incoming().createdAt == existing().createdAt && (
+                         (
+                           isCoach() &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['pinned', 'isOfficial'])
+                         ) ||
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['readCount']) &&
+                           incoming().readCount == (('readCount' in existing() ? existing().readCount : 0) + 1)
+                         )
+                       );
+
+      allow delete: if isSignedIn() && isCoach() && isValidId(announcementId);
+
+      match /reads/{readerUid} {
+        allow get, list: if isSignedIn() && isValidId(announcementId);
+        allow create: if isSignedIn() &&
+                         isValidId(announcementId) &&
+                         isValidId(readerUid) &&
+                         request.auth.uid == readerUid &&
+                         incoming().userId == readerUid &&
+                         incoming().keys().hasAll(['userId', 'readAt']) &&
+                         incoming().keys().hasOnly(['userId', 'readAt']) &&
+                         isValidTimestamp(incoming().readAt);
+        allow update, delete: if false;
+      }
+    }
+
+    // --- /training_plans/{planId} (Coach-only publish/delete) ---
+    match /training_plans/{planId} {
+      allow get: if isSignedIn() && isValidId(planId);
+      allow list: if isSignedIn() && resource.data.team == 'JLSN';
+
+      allow create: if isSignedIn() &&
+                       isCoach() &&
+                       isValidId(planId) &&
+                       incoming().coachUid == request.auth.uid &&
+                       incoming().keys().hasAll(['team', 'coachUid', 'coachName', 'title', 'discipline', 'targetLabel', 'workoutDetails', 'createdAt']) &&
+                       incoming().keys().hasOnly(['team', 'coachUid', 'coachName', 'title', 'discipline', 'targetLabel', 'workoutDetails', 'createdAt']) &&
+                       isValidTrainingPlan(incoming());
+
+      allow delete: if isSignedIn() && isCoach() && isValidId(planId);
+    }
+
+    // --- /conversations/{conversationId} (Participant-only Direct Messages) ---
+    match /conversations/{conversationId} {
+      allow get: if isSignedIn() &&
+                    isValidId(conversationId) &&
+                    request.auth.uid in existing().participantUids;
+      allow list: if isSignedIn() &&
+                     request.auth.uid in resource.data.participantUids;
+
+      allow create: if isSignedIn() &&
+                       isValidId(conversationId) &&
+                       request.auth.uid in incoming().participantUids &&
+                       incoming().keys().hasAll(['team', 'participantUids', 'participantNames', 'lastMessage', 'lastSenderUid', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['team', 'participantUids', 'participantNames', 'lastMessage', 'lastSenderUid', 'createdAt', 'updatedAt']) &&
+                       isValidConversation(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(conversationId) &&
+                       isValidConversation(incoming()) &&
+                       request.auth.uid in existing().participantUids &&
+                       incoming().participantUids == existing().participantUids &&
+                       incoming().team == existing().team &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['lastMessage', 'lastSenderUid', 'participantNames', 'updatedAt']);
+
+      match /messages/{messageId} {
+        allow get: if isSignedIn() &&
+                      isValidId(conversationId) &&
+                      isValidId(messageId) &&
+                      request.auth.uid in existing().participantUids;
+        allow list: if isSignedIn() &&
+                       request.auth.uid in resource.data.participantUids;
+
+        allow create: if isSignedIn() &&
+                         isValidId(conversationId) &&
+                         isValidId(messageId) &&
+                         incoming().senderUid == request.auth.uid &&
+                         request.auth.uid in incoming().participantUids &&
+                         incoming().conversationId == conversationId &&
+                         incoming().keys().hasAll(['conversationId', 'participantUids', 'senderUid', 'senderName', 'text', 'createdAt']) &&
+                         incoming().keys().hasOnly(['conversationId', 'participantUids', 'senderUid', 'senderName', 'text', 'createdAt']) &&
+                         isValidMessage(incoming(), conversationId);
+
+        allow delete: if isSignedIn() &&
+                         isValidId(conversationId) &&
+                         isValidId(messageId) &&
+                         existing().senderUid == request.auth.uid;
+      }
+    }
+
+    // --- /team_chat/{messageId} (Shared Quick Chat for Team JLSN) ---
+    match /team_chat/{messageId} {
+      allow get: if isSignedIn() && isValidId(messageId);
+      allow list: if isSignedIn() && resource.data.team == 'JLSN';
+
+      allow create: if isSignedIn() &&
+                       isValidId(messageId) &&
+                       incoming().senderUid == request.auth.uid &&
+                       incoming().team == 'JLSN' &&
+                       incoming().keys().hasAll(['team', 'senderUid', 'senderName', 'senderAvatarPreset', 'text', 'createdAt']) &&
+                       incoming().keys().hasOnly(['team', 'senderUid', 'senderName', 'senderAvatarPreset', 'text', 'createdAt']) &&
+                       isValidTeamChatMessage(incoming());
+
+      allow delete: if isSignedIn() &&
+                       isValidId(messageId) &&
+                       (existing().senderUid == request.auth.uid || isCoach());
+    }
+
+    // --- /join_requests/{requestUid} (Member Join Requests & Coach Inbox) ---
+    match /join_requests/{requestUid} {
+      allow get: if isSignedIn() &&
+                    isValidId(requestUid) &&
+                    (request.auth.uid == requestUid || isCoach());
+      allow list: if isSignedIn() &&
+                     isCoach() &&
+                     resource.data.team == 'JLSN';
+
+      allow create: if isSignedIn() &&
+                       isValidId(requestUid) &&
+                       request.auth.uid == requestUid &&
+                       incoming().team == 'JLSN' &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().status == 'PENDING' &&
+                       incoming().keys().hasAll(['team', 'userId', 'displayName', 'specialty', 'note', 'status', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['team', 'userId', 'displayName', 'specialty', 'note', 'status', 'createdAt', 'updatedAt']) &&
+                       isValidJoinRequest(incoming(), requestUid);
+
+      allow update: if isSignedIn() &&
+                       isValidId(requestUid) &&
+                       isCoach() &&
+                       isValidJoinRequest(incoming(), requestUid) &&
+                       incoming().userId == existing().userId &&
+                       incoming().team == existing().team &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewReason', 'reviewedByUid', 'updatedAt']);
+
+      allow delete: if isSignedIn() &&
+                       isValidId(requestUid) &&
+                       (request.auth.uid == requestUid || isCoach());
+    }
+
+    // --- /roles/{userId} (Admin-managed Role Assignments) ---
+    match /roles/{userId} {
+      allow get: if isSignedIn() && isValidId(userId);
+      allow list: if isSignedIn() && resource.data.team == 'JLSN';
+
+      allow create, update: if isSignedIn() &&
+                               isAdmin() &&
+                               isValidId(userId) &&
+                               incoming().assignedByUid == request.auth.uid &&
+                               incoming().keys().hasAll(['team', 'userId', 'role', 'assignedByUid', 'updatedAt']) &&
+                               incoming().keys().hasOnly(['team', 'userId', 'role', 'assignedByUid', 'updatedAt']) &&
+                               isValidRoleAssignment(incoming(), userId);
+
+      allow delete: if isSignedIn() && isAdmin() && isValidId(userId);
+    }
+
+    // --- /verification_requests/{requestUid} (Coach/Athlete Verification Center) ---
+    match /verification_requests/{requestUid} {
+      allow get: if isSignedIn() &&
+                    isValidId(requestUid) &&
+                    (request.auth.uid == requestUid || isAdmin() || isCoach());
+      allow list: if isSignedIn() &&
+                     (isAdmin() || isCoach()) &&
+                     resource.data.team == 'JLSN';
+
+      allow create: if isSignedIn() &&
+                       isValidId(requestUid) &&
+                       request.auth.uid == requestUid &&
+                       incoming().team == 'JLSN' &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().status == 'PENDING' &&
+                       incoming().keys().hasAll(['team', 'userId', 'displayName', 'requestedRole', 'note', 'status', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['team', 'userId', 'displayName', 'requestedRole', 'licenseId', 'note', 'status', 'createdAt', 'updatedAt']) &&
+                       isValidVerificationRequest(incoming(), requestUid);
+
+      allow update: if isSignedIn() &&
+                       isValidId(requestUid) &&
+                       (isAdmin() || isCoach()) &&
+                       isValidVerificationRequest(incoming(), requestUid) &&
+                       incoming().userId == existing().userId &&
+                       incoming().team == existing().team &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewReason', 'reviewedByUid', 'updatedAt']);
+
+      allow delete: if isSignedIn() &&
+                       isValidId(requestUid) &&
+                       (request.auth.uid == requestUid || isAdmin());
+    }
+
+    // --- /reports/{reportId} (Moderation Queue) ---
+    match /reports/{reportId} {
+      allow get: if isSignedIn() &&
+                    isValidId(reportId) &&
+                    (existing().reporterUid == request.auth.uid || isModerator());
+      allow list: if isSignedIn() &&
+                     isModerator() &&
+                     resource.data.team == 'JLSN';
+
+      allow create: if isSignedIn() &&
+                       isValidId(reportId) &&
+                       incoming().team == 'JLSN' &&
+                       incoming().reporterUid == request.auth.uid &&
+                       incoming().status == 'OPEN' &&
+                       incoming().keys().hasAll(['team', 'targetType', 'targetId', 'targetAuthorUid', 'targetAuthorName', 'targetPreview', 'reporterUid', 'reporterName', 'reason', 'status', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['team', 'targetType', 'targetId', 'parentPostId', 'targetAuthorUid', 'targetAuthorName', 'targetPreview', 'reporterUid', 'reporterName', 'reason', 'status', 'createdAt', 'updatedAt']) &&
+                       isValidModerationReport(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(reportId) &&
+                       isModerator() &&
+                       isValidModerationReport(incoming()) &&
+                       incoming().team == existing().team &&
+                       incoming().reporterUid == existing().reporterUid &&
+                       incoming().targetId == existing().targetId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'moderatorNote', 'handledByUid', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isAdmin() && isValidId(reportId);
+    }
+
+    // --- /audit_logs/{logId} (Immutable Admin Audit Trail) ---
+    match /audit_logs/{logId} {
+      allow get: if isSignedIn() && isValidId(logId) && isModerator();
+      allow list: if isSignedIn() && isModerator() && resource.data.team == 'JLSN';
+
+      allow create: if isSignedIn() &&
+                       isValidId(logId) &&
+                       isModerator() &&
+                       incoming().team == 'JLSN' &&
+                       incoming().actorUid == request.auth.uid &&
+                       incoming().keys().hasAll(['team', 'actorUid', 'actorName', 'actorRole', 'actionType', 'targetLabel', 'createdAt']) &&
+                       incoming().keys().hasOnly(['team', 'actorUid', 'actorName', 'actorRole', 'actionType', 'targetLabel', 'details', 'createdAt']) &&
+                       isValidAuditLog(incoming());
+
+      allow update, delete: if false;
+    }
+
+    // --- /equipment/{itemId} (Team Equipment & Supplies) ---
+    match /equipment/{itemId} {
+      allow get: if isSignedIn() && isValidId(itemId);
+      allow list: if isSignedIn() && resource.data.team == 'JLSN';
+
+      allow create: if isSignedIn() &&
+                       isValidId(itemId) &&
+                       incoming().team == 'JLSN' &&
+                       incoming().updatedByUid == request.auth.uid &&
+                       incoming().keys().hasAll(['team', 'name', 'quantity', 'status', 'updatedByUid', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['team', 'name', 'quantity', 'status', 'notes', 'updatedByUid', 'createdAt', 'updatedAt']) &&
+                       isValidEquipmentItem(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(itemId) &&
+                       isValidEquipmentItem(incoming()) &&
+                       incoming().team == existing().team &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedByUid == request.auth.uid &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['name', 'quantity', 'status', 'notes', 'updatedByUid', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(itemId) && (existing().updatedByUid == request.auth.uid || isCoach());
+    }
+
+    // --- /team_schedules/{scheduleId} (Schedule & Transport Points) ---
+    match /team_schedules/{scheduleId} {
+      allow get: if isSignedIn() && isValidId(scheduleId);
+      allow list: if isSignedIn() && resource.data.team == 'JLSN';
+
+      allow create: if isSignedIn() &&
+                       isValidId(scheduleId) &&
+                       incoming().team == 'JLSN' &&
+                       incoming().creatorUid == request.auth.uid &&
+                       incoming().keys().hasAll(['team', 'creatorUid', 'title', 'dateKey', 'timeLabel', 'location', 'meetingPoint', 'createdAt']) &&
+                       incoming().keys().hasOnly(['team', 'creatorUid', 'title', 'dateKey', 'timeLabel', 'location', 'meetingPoint', 'transportNote', 'createdAt']) &&
+                       isValidTeamSchedule(incoming());
+
+      allow delete: if isSignedIn() && isValidId(scheduleId) && (existing().creatorUid == request.auth.uid || isCoach());
+    }
+
+    // --- /attendance/{dateKey} (Coach-Only Editable Daily Attendance) ---
+    match /attendance/{dateKey} {
+      allow get: if isSignedIn() && isValidId(dateKey);
+      allow list: if isSignedIn() && resource.data.team == 'JLSN';
+
+      allow create, update: if isSignedIn() &&
+                               isCoach() &&
+                               isValidId(dateKey) &&
+                               incoming().team == 'JLSN' &&
+                               incoming().markedByUid == request.auth.uid &&
+                               incoming().keys().hasAll(['team', 'dateKey', 'records', 'markedByUid', 'updatedAt']) &&
+                               incoming().keys().hasOnly(['team', 'dateKey', 'records', 'markedByUid', 'updatedAt']) &&
+                               isValidDailyAttendance(incoming(), dateKey);
+
+      allow delete: if isSignedIn() && isCoach() && isValidId(dateKey);
+    }
+
+    // --- /team_notes/{noteId} (Shared Team Quick Notes Board) ---
+    match /team_notes/{noteId} {
+      allow get: if isSignedIn() && isValidId(noteId);
+      allow list: if isSignedIn() && resource.data.team == 'JLSN';
+
+      allow create: if isSignedIn() &&
+                       isValidId(noteId) &&
+                       incoming().team == 'JLSN' &&
+                       incoming().authorUid == request.auth.uid &&
+                       incoming().keys().hasAll(['team', 'authorUid', 'authorName', 'text', 'done', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['team', 'authorUid', 'authorName', 'text', 'done', 'createdAt', 'updatedAt']) &&
+                       isValidTeamNote(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(noteId) &&
+                       isValidTeamNote(incoming()) &&
+                       incoming().team == existing().team &&
+                       incoming().authorUid == existing().authorUid &&
+                       incoming().createdAt == existing().createdAt && (
+                         incoming().diff(existing()).affectedKeys().hasOnly(['done', 'updatedAt']) ||
+                         ((existing().authorUid == request.auth.uid || isCoach()) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['text', 'done', 'updatedAt']))
+                       );
+
+      allow delete: if isSignedIn() && isValidId(noteId) && (existing().authorUid == request.auth.uid || isCoach());
+    }
+
+    // --- /emergency_contacts/{contactId} (Emergency & Services Directory) ---
+    match /emergency_contacts/{contactId} {
+      allow get: if isSignedIn() && isValidId(contactId);
+      allow list: if isSignedIn() && resource.data.team == 'JLSN';
+
+      allow create: if isSignedIn() &&
+                       isValidId(contactId) &&
+                       incoming().team == 'JLSN' &&
+                       incoming().creatorUid == request.auth.uid &&
+                       incoming().keys().hasAll(['team', 'creatorUid', 'name', 'roleLabel', 'phone', 'category', 'createdAt']) &&
+                       incoming().keys().hasOnly(['team', 'creatorUid', 'name', 'roleLabel', 'phone', 'category', 'createdAt']) &&
+                       isValidEmergencyContact(incoming());
+
+      allow delete: if isSignedIn() && isValidId(contactId) && (existing().creatorUid == request.auth.uid || isCoach());
+    }
+  }
+}
