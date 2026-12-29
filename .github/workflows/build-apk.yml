@@ -24,6 +24,21 @@ jobs:
           java-version: "17"
           cache: gradle
 
+      - name: Ensure debug.keystore exists for debugConfig
+        shell: bash
+        run: |
+          set -euo pipefail
+          KS_PATH="${GITHUB_WORKSPACE}/debug.keystore"
+          if [ ! -f "$KS_PATH" ]; then
+            keytool -genkeypair -v \
+              -keystore "$KS_PATH" \
+              -storepass android \
+              -keypass android \
+              -alias androiddebugkey \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
       - name: Grant execute permission for gradlew
         run: chmod +x ./gradlew
 
@@ -66,6 +81,15 @@ jobs:
           path: app/build/outputs/apk/release/*.apk
           if-no-files-found: warn
 
+      - name: Upload R8 mapping.txt Artifact
+        if: steps.keystore.outputs.ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: jlsn-track-release-mapping
+          path: app/build/outputs/mapping/release/mapping.txt
+          if-no-files-found: warn
+
       - name: Cleanup temporary keystore
         if: always() && steps.keystore.outputs.ready == 'true'
         run: rm -f "${RUNNER_TEMP}/release.keystore"
+
