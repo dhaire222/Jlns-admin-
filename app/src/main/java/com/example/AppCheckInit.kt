@@ -2,15 +2,13 @@ package com.example
 
 import android.content.Context
 import android.util.Log
-import com.daiaa.jlnsapp.BuildConfig
 import com.google.firebase.FirebaseApp
+import com.google.firebase.appcheck.AppCheckProviderFactory
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
-import com.google.firebase.appcheck.playintegrity.PlayIntegrityAppCheckProviderFactory
 
 /**
  * Configures Firebase App Check safely without blocking offline/airplane-mode startup.
- * Call after UI/startup guard or inside a non-crashing try/catch.
  */
 fun configureAppCheck(context: Context) {
     try {
@@ -21,10 +19,27 @@ fun configureAppCheck(context: Context) {
             appCheck.installAppCheckProviderFactory(DebugAppCheckProviderFactory.getInstance())
             Log.d("AppCheckInit", "Installed DebugAppCheckProviderFactory.")
         } else {
-            appCheck.installAppCheckProviderFactory(PlayIntegrityAppCheckProviderFactory.getInstance())
-            Log.d("AppCheckInit", "Installed PlayIntegrityAppCheckProviderFactory.")
+            val factory = resolvePlayIntegrityFactory()
+            if (factory != null) {
+                appCheck.installAppCheckProviderFactory(factory)
+                Log.d("AppCheckInit", "Installed PlayIntegrityAppCheckProviderFactory.")
+            } else {
+                Log.w("AppCheckInit", "PlayIntegrityAppCheckProviderFactory not on classpath.")
+            }
         }
     } catch (t: Throwable) {
         Log.w("AppCheckInit", "App Check skipped safely: ${t.message}")
+    }
+}
+
+private fun resolvePlayIntegrityFactory(): AppCheckProviderFactory? {
+    return try {
+        val clazz = Class.forName(
+            "com.google.firebase.appcheck.playintegrity.PlayIntegrityAppCheckProviderFactory"
+        )
+        val instance = clazz.getMethod("getInstance").invoke(null)
+        instance as? AppCheckProviderFactory
+    } catch (_: Throwable) {
+        null
     }
 }
