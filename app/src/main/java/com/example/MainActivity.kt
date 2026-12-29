@@ -149,7 +149,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        configureAppCheck(this, intent)
+        try {
+    configureAppCheck(this)
+} catch (_: Throwable) {
+}
+
         enableEdgeToEdge()
         setContent {
             val scope = rememberCoroutineScope()
