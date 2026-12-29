@@ -39,18 +39,42 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
+      - name: Verify Firebase config exists
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -s "app/google-services.json" ]; then
+            echo "::error::app/google-services.json is missing or empty."
+            exit 1
+          fi
+          grep -q "com.aistudio.jlsntrack.kqrvmz" app/google-services.json || {
+            echo "::error::app/google-services.json does not match package com.aistudio.jlsntrack.kqrvmz"
+            exit 1
+          }
+
       - name: Grant execute permission for gradlew
         run: chmod +x ./gradlew
 
       - name: Build Debug APK
         run: ./gradlew :app:assembleDebug --no-daemon
 
+      - name: Verify Debug APK artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK_PATH="$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n 1)"
+          if [ -z "$APK_PATH" ] || [ ! -s "$APK_PATH" ]; then
+            echo "::error::Debug APK was not generated or is empty."
+            exit 1
+          fi
+          ls -lh "$APK_PATH"
+
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: jlsn-track-debug-apk
           path: app/build/outputs/apk/debug/*.apk
-          if-no-files-found: warn
+          if-no-files-found: error
 
       - name: Decode Release Keystore (if secret provided)
         id: keystore

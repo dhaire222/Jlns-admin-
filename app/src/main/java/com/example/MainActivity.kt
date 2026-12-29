@@ -8,6 +8,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -36,6 +38,7 @@ import androidx.compose.material.icons.filled.OndemandVideo
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Storefront
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.AddBox
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Home
@@ -43,6 +46,7 @@ import androidx.compose.material.icons.outlined.OndemandVideo
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -80,6 +84,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
@@ -133,8 +138,10 @@ import com.example.viewmodel.EconomyViewModel
 import com.example.viewmodel.JlsnViewModel
 import com.example.viewmodel.TeamOpsViewModel
 import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
 
 enum class JlsnTab(val tag: String) {
@@ -145,17 +152,24 @@ enum class JlsnTab(val tag: String) {
     PROFILE("nav_profile")
 }
 
-private fun resolveFirestore(context: Context): FirebaseFirestore {
-    val appCtx = context.applicationContext
-    val dbId = runCatching {
-        val resId = appCtx.resources.getIdentifier("firestore_database_id", "string", appCtx.packageName)
-        if (resId != 0) appCtx.getString(resId).trim() else ""
-    }.getOrDefault("")
-
-    if (dbId.isNotBlank() && dbId != "(default)") {
-        runCatching { return FirebaseFirestore.getInstance(dbId) }
+private fun resolveFirestoreSafe(context: Context): Result<FirebaseFirestore> {
+    return try {
+        val appCtx = context.applicationContext ?: context
+        if (!ensureFirebaseInitialized(appCtx)) {
+            return Result.failure(
+                IllegalStateException(lastFirebaseInitError ?: "Firebase is not initialized.")
+            )
+        }
+        val dbId = appCtx.getString(R.string.firestore_database_id).trim()
+        if (dbId.isBlank() || dbId == "(default)") {
+            return Result.failure(
+                IllegalStateException("Missing firestore_database_id configuration.")
+            )
+        }
+        Result.success(FirebaseFirestore.getInstance(dbId))
+    } catch (t: Throwable) {
+        Result.failure(t)
     }
-    return FirebaseFirestore.getInstance()
 }
 
 class MainActivity : ComponentActivity() {
@@ -165,9 +179,12 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         runCatching { CrashReporter.install(this) }
-        runCatching { configureAppCheck(this) }
+        val initialFirebaseReady = runCatching { ensureFirebaseInitialized(this) }.getOrDefault(false)
+        if (initialFirebaseReady) {
+            runCatching { configureAppCheck(this, intent) }
+        }
 
-        enableEdgeToEdge()
+        runCatching { enableEdgeToEdge() }
         setContent {
             val scope = rememberCoroutineScope()
 
@@ -219,25 +236,36 @@ class MainActivity : ComponentActivity() {
             ) {
                 JlsnTrackTheme(darkTheme = useDark) {
                     if (lastCrash.isNotBlank()) {
+                        val crashTitle = when (language) {
+                            AppLanguage.AR -> "سجل آخر خطأ"
+                            AppLanguage.FR -> "Rapport du dernier incident"
+                            AppLanguage.EN -> "Last Crash Report"
+                        }
+                        val crashButton = when (language) {
+                            AppLanguage.AR -> "مسح والمتابعة"
+                            AppLanguage.FR -> "Effacer et continuer"
+                            AppLanguage.EN -> "Clear & Continue"
+                        }
                         AlertDialog(
                             onDismissRequest = {
-                                runCatching { CrashReporter.clearLastCrash(this@MainActivity) }
+                                CrashReporter.clearLastCrash(this@MainActivity)
                                 lastCrash = ""
                             },
-                            title = { Text("سجل آخر انهيار (CrashReporter)") },
+                            title = { Text(crashTitle) },
                             text = { Text(lastCrash.take(2500)) },
                             confirmButton = {
                                 TextButton(onClick = {
-                                    runCatching { CrashReporter.clearLastCrash(this@MainActivity) }
+                                    CrashReporter.clearLastCrash(this@MainActivity)
                                     lastCrash = ""
                                 }) {
-                                    Text("مسح والمتابعة")
+                                    Text(crashButton)
                                 }
                             }
                         )
                     }
 
                     AppNavigation(
+                        firebaseInitiallyReady = initialFirebaseReady,
                         selectedLanguage = language,
                         isDarkTheme = useDark,
                         notifAnnouncements = notifAnnouncements,
@@ -278,6 +306,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun AppNavigation(
+    firebaseInitiallyReady: Boolean,
     selectedLanguage: AppLanguage,
     isDarkTheme: Boolean,
     notifAnnouncements: Boolean,
@@ -310,8 +339,55 @@ private fun AppNavigation(
     onUpdateApexExpiry: (Long) -> Unit = {},
     onUpdateApexFrozen: (Boolean) -> Unit = {}
 ) {
-    val auth = remember { Firebase.auth }
-    val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
+    val navContext = LocalContext.current
+    var retryKey by remember { mutableIntStateOf(0) }
+    var runtimeStartupError by remember { mutableStateOf<String?>(null) }
+
+    val authResult = remember(firebaseInitiallyReady, retryKey) {
+        try {
+            val ready = firebaseInitiallyReady || ensureFirebaseInitialized(navContext)
+            if (!ready) {
+                Result.failure<FirebaseAuth>(
+                    IllegalStateException(lastFirebaseInitError ?: "Firebase failed to initialize.")
+                )
+            } else {
+                val instance = Firebase.auth
+                // Probe currentUser inside try/catch to catch misconfigured Auth early.
+                instance.currentUser
+                Result.success(instance)
+            }
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+    val auth = authResult.getOrNull()
+    val authInitError = runtimeStartupError ?: authResult.exceptionOrNull()?.let {
+        it.localizedMessage?.take(160) ?: it::class.java.simpleName
+    }
+    if (auth == null) {
+        StartupRecoveryScreen(
+            selectedLanguage = selectedLanguage,
+            errorDetail = authInitError,
+            onRetry = {
+                runtimeStartupError = null
+                runCatching {
+                    if (ensureFirebaseInitialized(navContext)) {
+                        configureAppCheck(navContext)
+                    }
+                }
+                retryKey++
+            }
+        )
+        return
+    }
+    val safeAuthFlow = remember(auth) {
+        auth.authStateFlow().catch { t ->
+            runtimeStartupError = t.localizedMessage?.take(160) ?: t::class.java.simpleName
+            emit(null)
+        }
+    }
+    val initialUser = remember(auth) { runCatching { auth.currentUser }.getOrNull() }
+    val currentUser by safeAuthFlow.collectAsStateWithLifecycle(initialValue = initialUser)
     val user = currentUser
     var debugDemoRole by remember { mutableStateOf<JlsnRole?>(null) }
     var pendingJoinAsAthlete by remember { mutableStateOf(false) }
@@ -342,9 +418,33 @@ private fun AppNavigation(
             )
         }
     } else {
+        val firestoreResult = remember(navContext, user.uid, retryKey) {
+            resolveFirestoreSafe(navContext)
+        }
+        val firestoreDb = firestoreResult.getOrNull()
+        if (firestoreDb == null) {
+            StartupRecoveryScreen(
+                selectedLanguage = selectedLanguage,
+                errorDetail = firestoreResult.exceptionOrNull()?.let {
+                    it.localizedMessage?.take(160) ?: it::class.java.simpleName
+                },
+                onRetry = {
+                    runtimeStartupError = null
+                    runCatching {
+                        if (ensureFirebaseInitialized(navContext)) {
+                            configureAppCheck(navContext)
+                        }
+                    }
+                    retryKey++
+                }
+            )
+            return
+        }
         key(user.uid) {
             JlsnAuthenticatedShell(
                 currentUserId = user.uid,
+                firebaseAuth = auth,
+                firestoreDb = firestoreDb,
                 selectedLanguage = selectedLanguage,
                 isDarkTheme = isDarkTheme,
                 notifAnnouncements = notifAnnouncements,
@@ -387,6 +487,8 @@ private fun AppNavigation(
 @Composable
 private fun JlsnAuthenticatedShell(
     currentUserId: String,
+    firebaseAuth: FirebaseAuth,
+    firestoreDb: FirebaseFirestore,
     selectedLanguage: AppLanguage,
     isDarkTheme: Boolean,
     notifAnnouncements: Boolean,
@@ -425,7 +527,9 @@ private fun JlsnAuthenticatedShell(
     val adminStrings = remember(selectedLanguage) { adminStringsFor(selectedLanguage) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val credentialManager = remember(context) {
+        runCatching { CredentialManager.create(context) }.getOrNull()
+    }
 
     val jpPrefs = remember(context) { PreferencesRepository(context.applicationContext) }
     val jpStrings = remember(selectedLanguage) { com.example.localization.jlnsPlusStringsFor(selectedLanguage) }
@@ -442,12 +546,8 @@ private fun JlsnAuthenticatedShell(
         key = currentUserId,
         factory = viewModelFactory {
             initializer {
-                val app = checkNotNull(this[APPLICATION_KEY]) {
-                    "APPLICATION_KEY missing from CreationExtras"
-                }
-                val db = resolveFirestore(app)
                 JlsnViewModel(
-                    repository = JlsnRepository(db),
+                    repository = JlsnRepository(firestoreDb, firebaseAuth),
                     currentUserId = currentUserId,
                     initialLanguage = selectedLanguage
                 )
@@ -459,12 +559,8 @@ private fun JlsnAuthenticatedShell(
         key = "${currentUserId}_admin",
         factory = viewModelFactory {
             initializer {
-                val app = checkNotNull(this[APPLICATION_KEY]) {
-                    "APPLICATION_KEY missing from CreationExtras"
-                }
-                val db = resolveFirestore(app)
                 AdminViewModel(
-                    adminRepo = AdminRepository(db),
+                    adminRepo = AdminRepository(firestoreDb, firebaseAuth),
                     currentUserId = currentUserId,
                     isRootCoachEmail = viewModel.isEligibleCoachEmail
                 )
@@ -476,11 +572,7 @@ private fun JlsnAuthenticatedShell(
         key = "${currentUserId}_ops",
         factory = viewModelFactory {
             initializer {
-                val app = checkNotNull(this[APPLICATION_KEY]) {
-                    "APPLICATION_KEY missing from CreationExtras"
-                }
-                val db = resolveFirestore(app)
-                TeamOpsViewModel(repo = TeamOpsRepository(db))
+                TeamOpsViewModel(repo = TeamOpsRepository(firestoreDb, firebaseAuth))
             }
         }
     )
@@ -495,12 +587,8 @@ private fun JlsnAuthenticatedShell(
         key = "${currentUserId}_economy",
         factory = viewModelFactory {
             initializer {
-                val app = checkNotNull(this[APPLICATION_KEY]) {
-                    "APPLICATION_KEY missing from CreationExtras"
-                }
-                val db = resolveFirestore(app)
                 EconomyViewModel(
-                    repo = EconomyRepository(db),
+                    repo = EconomyRepository(firestoreDb),
                     currentUserId = currentUserId,
                     isJlnsAdmin = viewModel.isEligibleCoachEmail
                 )
@@ -654,9 +742,11 @@ private fun JlsnAuthenticatedShell(
     val snackbarHostState = remember { SnackbarHostState() }
 
     val svStrings = remember(selectedLanguage) { com.example.localization.socialVaultStringsFor(selectedLanguage) }
-    val appDb = remember(context) { resolveFirestore(context) }
-    val socialRepo = remember(appDb) { com.example.data.SocialAndReferralRepository(appDb, Firebase.auth) }
-    val jlsnDirectRepo = remember(appDb) { JlsnRepository(appDb) }
+    val appDb = firestoreDb
+    val socialRepo = remember(appDb, firebaseAuth) {
+        com.example.data.SocialAndReferralRepository(appDb, firebaseAuth)
+    }
+    val jlsnDirectRepo = remember(appDb, firebaseAuth) { JlsnRepository(appDb, firebaseAuth) }
 
     val cosmeticTitlePref by jpPrefs.cosmeticTitleFlow.collectAsStateWithLifecycle(initialValue = "NONE")
     val luxuryEffectsPref by jpPrefs.luxuryEffectsEnabledFlow.collectAsStateWithLifecycle(initialValue = true)
@@ -680,7 +770,9 @@ private fun JlsnAuthenticatedShell(
     }.collectAsStateWithLifecycle(initialValue = emptyList())
 
     val mnStrings = remember(selectedLanguage) { com.example.localization.marketNewsStringsFor(selectedLanguage) }
-    val mnRepo = remember(appDb) { com.example.data.MarketAndNewsRepository(appDb, Firebase.auth) }
+    val mnRepo = remember(appDb, firebaseAuth) {
+        com.example.data.MarketAndNewsRepository(appDb, firebaseAuth)
+    }
     val showMarketFeature = remember(currentUserRole, currentAthlete.featureOverrides) {
         isFeatureVisible(currentUserRole, currentAthlete.featureOverrides, FeatureKey.MARKET)
     }
@@ -2460,3 +2552,78 @@ private fun JlsnAuthenticatedShell(
         )
     }
 }
+
+@Composable
+private fun StartupRecoveryScreen(
+    selectedLanguage: AppLanguage,
+    errorDetail: String? = null,
+    onRetry: () -> Unit
+) {
+    val title = when (selectedLanguage) {
+        AppLanguage.AR -> "تعذر تهيئة الاتصال السحابي"
+        AppLanguage.FR -> "Connexion cloud indisponible"
+        AppLanguage.EN -> "Cloud Startup Unavailable"
+    }
+    val message = when (selectedLanguage) {
+        AppLanguage.AR -> "تعذر بدء خدمات التطبيق على هذا الجهاز. تحقق من اتصال الإنترنت أو إعدادات Firebase ثم أعد المحاولة."
+        AppLanguage.FR -> "Impossible de démarrer les services sur cet appareil. Vérifiez votre connexion ou la configuration Firebase puis réessayez."
+        AppLanguage.EN -> "Could not start app services on this device. Check your internet connection or Firebase configuration and try again."
+    }
+    val retryLabel = when (selectedLanguage) {
+        AppLanguage.AR -> "إعادة المحاولة"
+        AppLanguage.FR -> "Réessayer"
+        AppLanguage.EN -> "Retry"
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Warning,
+                contentDescription = title,
+                tint = StadiumGoldBright,
+                modifier = Modifier.size(48.dp)
+            )
+            Spacer(modifier = Modifier.height(16.dp))
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onBackground,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = message,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+            if (!errorDetail.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = errorDetail,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                    textAlign = TextAlign.Center
+                )
+            }
+            Spacer(modifier = Modifier.height(24.dp))
+            Button(
+                onClick = onRetry,
+                modifier = Modifier.testTag("startup_retry_button")
+            ) {
+                Text(retryLabel)
+            }
+        }
+    }
+}
+

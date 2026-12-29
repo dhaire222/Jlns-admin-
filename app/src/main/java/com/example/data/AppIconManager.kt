@@ -3,6 +3,7 @@ package com.example.data
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.Build
 
 /**
  * Switches between pre-declared `<activity-alias>` launcher icons without
@@ -11,6 +12,8 @@ import android.content.pm.PackageManager
 object AppIconManager {
 
     fun applyAppIcon(context: Context, icon: JlnsPlusAppIcon) {
+        // Alternate icon drawables live in mipmap-anydpi-v26 (adaptive icons, API 26+).
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val pm = context.packageManager
         val pkg = context.packageName
         JlnsPlusAppIcon.entries.forEach { entry ->

@@ -251,14 +251,16 @@ fun AuthScreen(
         // Wait for the initial frame to render and sync before starting Credential Manager IPC
         withFrameNanos { }
         delay(500L)
-        val credentialManager = CredentialManager.create(context)
-        attemptAutoSignIn(
-            context = context,
-            credentialManager = credentialManager,
-            onAuthSuccess = { onAuthSuccess(false) },
-            onUnauthenticated = {},
-            scope = scope
-        )
+        val credentialManager = runCatching { CredentialManager.create(context) }.getOrNull()
+        if (credentialManager != null) {
+            attemptAutoSignIn(
+                context = context,
+                credentialManager = credentialManager,
+                onAuthSuccess = { onAuthSuccess(false) },
+                onUnauthenticated = {},
+                scope = scope
+            )
+        }
     }
 
     val previewPainter = if (LocalInspectionMode.current) {
@@ -483,26 +485,32 @@ fun AuthScreen(
                                                 errorText = null
                                                 errorCategory = null
                                                 highlightGoogleSignIn = false
-                                                val credentialManager = CredentialManager.create(context)
-                                                onGoogleSignInClicked(
-                                                    context = context,
-                                                    credentialManager = credentialManager,
-                                                    onAuthSuccess = {
-                                                        isLoading = false
-                                                        onAuthSuccess(false)
-                                                    },
-                                                    onAuthError = { msg ->
-                                                        isLoading = false
-                                                        errorCategory = AuthErrorCategory.SYSTEM
-                                                        errorText = msg.ifBlank { strings.signInFailed }
-                                                    },
-                                                    scope = scope,
-                                                    onAuthCancelled = {
-                                                        isLoading = false
-                                                        errorCategory = null
-                                                        errorText = strings.signInCancelled
-                                                    }
-                                                )
+                                                val credentialManager = runCatching { CredentialManager.create(context) }.getOrNull()
+                                                if (credentialManager == null) {
+                                                    isLoading = false
+                                                    errorCategory = AuthErrorCategory.SYSTEM
+                                                    errorText = strings.signInFailed
+                                                } else {
+                                                    onGoogleSignInClicked(
+                                                        context = context,
+                                                        credentialManager = credentialManager,
+                                                        onAuthSuccess = {
+                                                            isLoading = false
+                                                            onAuthSuccess(false)
+                                                        },
+                                                        onAuthError = { msg ->
+                                                            isLoading = false
+                                                            errorCategory = AuthErrorCategory.SYSTEM
+                                                            errorText = msg.ifBlank { strings.signInFailed }
+                                                        },
+                                                        scope = scope,
+                                                        onAuthCancelled = {
+                                                            isLoading = false
+                                                            errorCategory = null
+                                                            errorText = strings.signInCancelled
+                                                        }
+                                                    )
+                                                }
                                             },
                                             enabled = !isLoading,
                                             shape = RoundedCornerShape(10.dp),
@@ -1155,26 +1163,32 @@ fun AuthScreen(
                                 errorText = null
                                 errorCategory = null
                                 highlightGoogleSignIn = false
-                                val credentialManager = CredentialManager.create(context)
-                                onGoogleSignInClicked(
-                                    context = context,
-                                    credentialManager = credentialManager,
-                                    onAuthSuccess = {
-                                        isLoading = false
-                                        onAuthSuccess(false)
-                                    },
-                                    onAuthError = { msg ->
-                                        isLoading = false
-                                        errorCategory = AuthErrorCategory.SYSTEM
-                                        errorText = msg.ifBlank { strings.signInFailed }
-                                    },
-                                    scope = scope,
-                                    onAuthCancelled = {
-                                        isLoading = false
-                                        errorCategory = null
-                                        errorText = strings.signInCancelled
-                                    }
-                                )
+                                val credentialManager = runCatching { CredentialManager.create(context) }.getOrNull()
+                                if (credentialManager == null) {
+                                    isLoading = false
+                                    errorCategory = AuthErrorCategory.SYSTEM
+                                    errorText = strings.signInFailed
+                                } else {
+                                    onGoogleSignInClicked(
+                                        context = context,
+                                        credentialManager = credentialManager,
+                                        onAuthSuccess = {
+                                            isLoading = false
+                                            onAuthSuccess(false)
+                                        },
+                                        onAuthError = { msg ->
+                                            isLoading = false
+                                            errorCategory = AuthErrorCategory.SYSTEM
+                                            errorText = msg.ifBlank { strings.signInFailed }
+                                        },
+                                        scope = scope,
+                                        onAuthCancelled = {
+                                            isLoading = false
+                                            errorCategory = null
+                                            errorText = strings.signInCancelled
+                                        }
+                                    )
+                                }
                             },
                             enabled = !isLoading,
                             shape = RoundedCornerShape(14.dp),

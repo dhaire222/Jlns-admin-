@@ -5,7 +5,7 @@ import android.content.SharedPreferences
 
 class LocalSessionStore(context: Context) {
     private val prefs: SharedPreferences =
-        context.getSharedPreferences("jlns_local_session", Context.MODE_PRIVATE)
+        context.applicationContext.getSharedPreferences("jlns_local_session", Context.MODE_PRIVATE)
 
     fun saveUserProfile(
         uid: String,
