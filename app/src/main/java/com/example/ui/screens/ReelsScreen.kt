@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,8 +31,11 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.DataSaverOn
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -82,12 +86,15 @@ fun ReelsScreen(
     onLoadMore: () -> Unit,
     onShareReel: (ReelItem) -> Unit,
     onReportReel: (ReelItem, String) -> Unit = { _, _ -> },
+    onOpenAuthorProfile: ((String) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     BackHandler(onBack = onDismiss)
     val appStrings = com.example.localization.LocalAppStrings.current
     val finalStrings = remember(appStrings.language) { com.example.localization.finalPackageStringsFor(appStrings.language) }
+    val px = remember(appStrings.language) { com.example.localization.profileExperienceStringsFor(appStrings.language) }
     var activeReelIndex by remember { mutableIntStateOf(0) } // Single-active-player guarantee
+    var audioMuted by remember { mutableStateOf(true) } // Default muted / local-licensed safe mode
     var showCreateDialog by remember { mutableStateOf(false) }
     var reportTargetReel by remember { mutableStateOf<ReelItem?>(null) }
     val listState = rememberLazyListState()
@@ -123,6 +130,16 @@ fun ReelsScreen(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f)
                 )
+                IconButton(
+                    onClick = { audioMuted = !audioMuted },
+                    modifier = Modifier.testTag("reels_audio_mute_toggle")
+                ) {
+                    Icon(
+                        imageVector = if (audioMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                        contentDescription = if (audioMuted) px.reelAudioMuteLabel else px.reelAudioLocalLabel,
+                        tint = if (audioMuted) MaterialTheme.colorScheme.onSurfaceVariant else StadiumGold
+                    )
+                }
                 Icon(Icons.Filled.DataSaverOn, contentDescription = strings.dataSaverLabel, tint = if (dataSaverEnabled) LaneTeal else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(4.dp))
                 Switch(checked = dataSaverEnabled, onCheckedChange = onToggleDataSaver, modifier = Modifier.testTag("reels_data_saver_switch"))
@@ -201,13 +218,46 @@ fun ReelsScreen(
                                             modifier = Modifier.size(40.dp)
                                         )
                                     }
-                                    Text(
-                                        text = reel.authorName.ifBlank { "JLSN Athlete" } + " • " + reel.discipline,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White,
-                                        modifier = Modifier.align(Alignment.BottomStart)
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier
+                                            .align(Alignment.BottomStart)
+                                            .then(
+                                                if (onOpenAuthorProfile != null) {
+                                                    Modifier.clickable { onOpenAuthorProfile(reel.authorUid) }
+                                                } else Modifier
+                                            )
+                                    ) {
+                                        Text(
+                                            text = reel.authorName.ifBlank { "JLSN Athlete" } + " • " + reel.discipline,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White
+                                        )
+                                        Surface(
+                                            color = Color.Black.copy(alpha = 0.55f),
+                                            shape = RoundedCornerShape(999.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (audioMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.Filled.MusicNote,
+                                                    contentDescription = null,
+                                                    tint = if (audioMuted) Color.White.copy(alpha = 0.7f) else StadiumGold,
+                                                    modifier = Modifier.size(11.dp)
+                                                )
+                                                Text(
+                                                    text = if (audioMuted) px.reelAudioMuteLabel else px.reelAudioLocalLabel,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = Color.White
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text(reel.caption, style = MaterialTheme.typography.bodyMedium)

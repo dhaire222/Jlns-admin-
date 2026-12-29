@@ -5,15 +5,19 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -24,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
@@ -40,7 +45,9 @@ import com.example.ui.theme.StadiumGoldBright
 
 /**
  * Exclusive `jlns-admin` review tab for Marketplace listings, Team News drafts, and Result drafts.
- * Mandatory reason (>= 3 chars) required before any action commits to Firestore + audit_logs.
+ * - Mandatory reason (>= 3 chars) with explicit inline validation feedback (never silently dead buttons).
+ * - Allows `jlns-admin` to approve/publish or reject ANY pending listing, including its own.
+ * - Per-item busy tracking prevents permanently stuck loading/disabled buttons on Firestore errors.
  */
 @Composable
 fun AdminMarketNewsTab(
@@ -48,15 +55,33 @@ fun AdminMarketNewsTab(
     marketListings: List<MarketListing>,
     newsItems: List<TeamNewsItem>,
     resultItems: List<TeamResultItem>,
+    isJlnsAdmin: Boolean = false,
+    processingIds: Set<String> = emptySet(),
+    inlineError: String? = null,
     onReviewListing: (MarketListing, approve: Boolean, reason: String) -> Unit,
     onReviewNews: (TeamNewsItem, status: String?, pin: Boolean?, reason: String) -> Unit,
-    onReviewResult: (TeamResultItem, status: String, reason: String) -> Unit
+    onReviewResult: (TeamResultItem, status: String, reason: String) -> Unit,
+    onClearError: () -> Unit = {}
 ) {
     var reason by remember { mutableStateOf("") }
-    val ready = reason.trim().length >= 3
+    var showReasonError by remember { mutableStateOf(false) }
+    val trimmedReason = reason.trim()
+    val ready = trimmedReason.length >= 3
     val pendingListings = marketListings.filter { it.status == "pending_approval" }
     val pendingNews = newsItems.filter { it.status == "pending_review" }
     val pendingResults = resultItems.filter { it.status == "pending_review" }
+
+    val validateAndRun: (() -> Unit) -> Unit = { action ->
+        onClearError()
+        if (!isJlnsAdmin) {
+            showReasonError = false
+        } else if (!ready) {
+            showReasonError = true
+        } else {
+            showReasonError = false
+            action()
+        }
+    }
 
     LazyColumn(
         contentPadding = PaddingValues(14.dp),
@@ -64,22 +89,66 @@ fun AdminMarketNewsTab(
         modifier = Modifier.fillMaxSize()
     ) {
         item(key = "admin_mn_reason") {
-            OutlinedTextField(
-                value = reason,
-                onValueChange = { reason = it.take(240) },
-                label = { Text(s.marketReasonHint) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth().testTag("admin_market_news_reason")
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                OutlinedTextField(
+                    value = reason,
+                    onValueChange = {
+                        reason = it.take(240)
+                        if (it.trim().length >= 3) showReasonError = false
+                        onClearError()
+                    },
+                    isError = showReasonError && !ready,
+                    label = { Text(s.marketReasonHint) },
+                    supportingText = {
+                        if (showReasonError && !ready) {
+                            Text(
+                                text = s.marketReasonHint,
+                                color = HeartRed,
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                    },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("admin_market_news_reason")
+                )
+                if (!inlineError.isNullOrBlank()) {
+                    Surface(
+                        color = HeartRed.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(0.8.dp, HeartRed.copy(alpha = 0.6f)),
+                        modifier = Modifier.fillMaxWidth().testTag("admin_market_inline_error")
+                    ) {
+                        Text(
+                            text = inlineError,
+                            color = HeartRed,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+            }
         }
 
         item(key = "hdr_mkt") {
-            Text("${s.marketTitle} (${pendingListings.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.ExtraBold, color = StadiumGoldBright)
+            Text(
+                "${s.marketTitle} (${pendingListings.size})",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.ExtraBold,
+                color = StadiumGoldBright
+            )
         }
         if (pendingListings.isEmpty()) {
-            item(key = "empty_mkt") { Text(s.marketEmptyReview, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            item(key = "empty_mkt") {
+                Text(
+                    s.marketEmptyReview,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         } else {
             items(pendingListings, key = { "mkt_${it.id}" }) { item ->
+                val itemBusy = processingIds.contains(item.id)
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = Color(0xFF13151B),
@@ -88,13 +157,50 @@ fun AdminMarketNewsTab(
                 ) {
                     Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("${item.title} — ${item.finalPrice} ${item.currency}", fontWeight = FontWeight.Bold)
-                        Text("${s.marketSellerLabel}: ${item.sellerName} • ${item.description}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(onClick = { onReviewListing(item, true, reason.trim()) }, enabled = ready, colors = ButtonDefaults.buttonColors(containerColor = LaneTeal, contentColor = Color(0xFF061614)), modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                        Text(
+                            "${s.marketSellerLabel}: ${item.sellerName.ifBlank { item.sellerUid.take(8) }} • ${item.description}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Button(
+                                onClick = { validateAndRun { onReviewListing(item, true, trimmedReason) } },
+                                enabled = isJlnsAdmin && !itemBusy,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (ready) LaneTeal else LaneTeal.copy(alpha = 0.45f),
+                                    contentColor = Color(0xFF061614)
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("admin_market_approve_${item.id}")
+                            ) {
+                                if (itemBusy) {
+                                    CircularProgressIndicator(
+                                        strokeWidth = 2.dp,
+                                        color = Color(0xFF061614),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                }
                                 Text(s.marketApproveBtn, maxLines = 1)
                             }
-                            OutlinedButton(onClick = { onReviewListing(item, false, reason.trim()) }, enabled = ready, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
-                                Text(s.marketRejectBtn, color = HeartRed, maxLines = 1)
+                            OutlinedButton(
+                                onClick = { validateAndRun { onReviewListing(item, false, trimmedReason) } },
+                                enabled = isJlnsAdmin && !itemBusy,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("admin_market_reject_${item.id}")
+                            ) {
+                                Text(
+                                    s.marketRejectBtn,
+                                    color = if (ready) HeartRed else HeartRed.copy(alpha = 0.55f),
+                                    maxLines = 1
+                                )
                             }
                         }
                     }
@@ -103,32 +209,70 @@ fun AdminMarketNewsTab(
         }
 
         item(key = "hdr_news") {
-            Text("${s.newsTabLabel} (${pendingNews.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.ExtraBold, color = StadiumGoldBright)
+            Text(
+                "${s.newsTabLabel} (${pendingNews.size})",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.ExtraBold,
+                color = StadiumGoldBright
+            )
         }
         items(pendingNews, key = { "news_${it.id}" }) { item ->
-            Surface(shape = RoundedCornerShape(12.dp), color = Color(0xFF13151B), border = BorderStroke(0.8.dp, StadiumGold.copy(alpha = 0.4f)), modifier = Modifier.fillMaxWidth()) {
+            val itemBusy = processingIds.contains(item.id)
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0xFF13151B),
+                border = BorderStroke(0.8.dp, StadiumGold.copy(alpha = 0.4f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(item.title, fontWeight = FontWeight.Bold)
                     Text(item.body, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { onReviewNews(item, "published", null, reason.trim()) }, enabled = ready, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text(s.marketApproveBtn, maxLines = 1) }
-                        OutlinedButton(onClick = { onReviewNews(item, "rejected", null, reason.trim()) }, enabled = ready, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text(s.marketRejectBtn, color = HeartRed, maxLines = 1) }
+                        Button(
+                            onClick = { validateAndRun { onReviewNews(item, "published", null, trimmedReason) } },
+                            enabled = isJlnsAdmin && !itemBusy,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                        ) { Text(s.marketApproveBtn, maxLines = 1) }
+                        OutlinedButton(
+                            onClick = { validateAndRun { onReviewNews(item, "rejected", null, trimmedReason) } },
+                            enabled = isJlnsAdmin && !itemBusy,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                        ) { Text(s.marketRejectBtn, color = HeartRed, maxLines = 1) }
                     }
                 }
             }
         }
 
         item(key = "hdr_res") {
-            Text("${s.resultsTabLabel} (${pendingResults.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.ExtraBold, color = StadiumGoldBright)
+            Text(
+                "${s.resultsTabLabel} (${pendingResults.size})",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.ExtraBold,
+                color = StadiumGoldBright
+            )
         }
         items(pendingResults, key = { "res_${it.id}" }) { r ->
-            Surface(shape = RoundedCornerShape(12.dp), color = Color(0xFF13151B), border = BorderStroke(0.8.dp, StadiumGold.copy(alpha = 0.4f)), modifier = Modifier.fillMaxWidth()) {
+            val itemBusy = processingIds.contains(r.id)
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = Color(0xFF13151B),
+                border = BorderStroke(0.8.dp, StadiumGold.copy(alpha = 0.4f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("${r.eventTitle} — ${r.resultValue}", fontWeight = FontWeight.Bold)
                     Text("${r.opponent} • ${r.dateLabel}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { onReviewResult(r, "official", reason.trim()) }, enabled = ready, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text(s.marketApproveBtn, maxLines = 1) }
-                        OutlinedButton(onClick = { onReviewResult(r, "rejected", reason.trim()) }, enabled = ready, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) { Text(s.marketRejectBtn, color = HeartRed, maxLines = 1) }
+                        Button(
+                            onClick = { validateAndRun { onReviewResult(r, "official", trimmedReason) } },
+                            enabled = isJlnsAdmin && !itemBusy,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                        ) { Text(s.marketApproveBtn, maxLines = 1) }
+                        OutlinedButton(
+                            onClick = { validateAndRun { onReviewResult(r, "rejected", trimmedReason) } },
+                            enabled = isJlnsAdmin && !itemBusy,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                        ) { Text(s.marketRejectBtn, color = HeartRed, maxLines = 1) }
                     }
                 }
             }

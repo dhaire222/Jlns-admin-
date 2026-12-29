@@ -128,7 +128,17 @@ import com.example.ui.theme.StadiumGold
 import com.example.ui.theme.StadiumGoldBright
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Casino
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.SettingsRemote
+import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.WorkspacePremium
+import com.example.data.JlnsBadgeItem
+import com.example.data.RemoteCapability
+import com.example.data.safePublicDisplayName
+import com.example.data.safePublicHandle
+import com.example.localization.expandedHubStringsFor
 import kotlinx.coroutines.launch
 
 @Composable
@@ -226,10 +236,31 @@ fun ProfileScreen(
     onToggleLuxuryEffects: (Boolean) -> Unit = {},
     onRespondFollowRequest: (com.example.data.FollowRequestEntry, Boolean) -> Unit = { _, _ -> },
     onClearVisitorLog: () -> Unit = {},
+    avatar3dMode: Boolean = false,
+    onToggleAvatar3dMode: (Boolean) -> Unit = {},
+    mediaQualityKey: String = "STANDARD",
+    onChangeMediaQuality: (String) -> Unit = {},
+    startTabKey: String = "FEED",
+    onChangeStartTab: (String) -> Unit = {},
+    vipFrameEnabled: Boolean = true,
+    onToggleVipFrame: (Boolean) -> Unit = {},
+    expiredStickyNotice: Boolean = false,
+    userEmailForPrivacySection: String = "",
+    activityIndicatorEnabled: Boolean = true,
+    onToggleActivityIndicator: (Boolean) -> Unit = {},
+    officialBadges: List<JlnsBadgeItem> = emptyList(),
+    isVerifiedAdminViewer: Boolean = false,
+    remoteCapability: RemoteCapability = RemoteCapability.NONE,
+    onOpenInAppThemes: () -> Unit = {},
+    onOpenRemoteController: () -> Unit = {},
+    onOpenLiveGames: () -> Unit = {},
+    onOpenFourDraws: () -> Unit = {},
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
+    val px = remember(selectedLanguage) { com.example.localization.profileExperienceStringsFor(selectedLanguage) }
+    val hx = remember(selectedLanguage) { expandedHubStringsFor(selectedLanguage) }
     val adminStrings = remember(strings.language) { adminStringsFor(strings.language) }
     val rbacStrings = remember(strings.language) { rbacStringsFor(strings.language) }
     val emptyStrings = remember(strings.language) { coachLifecycleStringsFor(strings.language) }
@@ -421,7 +452,7 @@ fun ProfileScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = profile.displayName.ifBlank { "JLSN Athlete" },
+                            text = profile.safePublicDisplayName("JLSN Member"),
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                             color = if (isSovereignAdmin) Color.White else MaterialTheme.colorScheme.onSurface
@@ -459,7 +490,7 @@ fun ProfileScreen(
                     }
                     Text(
                         text = buildString {
-                            append("@${profile.handle.ifBlank { "jlsn_athlete" }}")
+                            append("@${profile.safePublicHandle("jlsn_user")}")
                             if (showSportsStats) {
                                 append(" • ${strings.disciplineLabel(discipline)}")
                             }
@@ -467,6 +498,15 @@ fun ProfileScreen(
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary
                     )
+                    if (activityIndicatorEnabled) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "● ${hx.onlineNowLabel}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = LaneTeal,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                     if (cosmeticTitle != com.example.data.CosmeticTitle.NONE) {
                         Spacer(Modifier.height(4.dp))
                         Text(
@@ -629,6 +669,69 @@ fun ProfileScreen(
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(finalPkgStrings.profileAiButton, maxLines = 1, fontWeight = FontWeight.SemiBold)
+                    }
+
+                    // Official JLNS Badges Showcase (touch-only shine + info dialog)
+                    if (officialBadges.isNotEmpty()) {
+                        Spacer(Modifier.height(10.dp))
+                        BadgeShowcaseRow(
+                            selectedLanguage = selectedLanguage,
+                            badges = officialBadges,
+                            targetUid = currentUserId,
+                            targetRole = currentUserRole,
+                            viewerIsVerifiedAdmin = isVerifiedAdminViewer
+                        )
+                    }
+
+                    // Compact quick launchers for In-App Themes, Remote Controller, Live Games & 4 Draws
+                    Spacer(Modifier.height(10.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        item {
+                            OutlinedButton(
+                                onClick = onOpenInAppThemes,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.height(48.dp).testTag("open_inapp_themes_btn")
+                            ) {
+                                Icon(Icons.Filled.Palette, contentDescription = null, tint = StadiumGoldBright, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(hx.themesTitle, maxLines = 1)
+                            }
+                        }
+                        if (remoteCapability != RemoteCapability.NONE) {
+                            item {
+                                OutlinedButton(
+                                    onClick = onOpenRemoteController,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.height(48.dp).testTag("open_remote_controller_btn")
+                                ) {
+                                    Icon(Icons.Filled.SettingsRemote, contentDescription = null, tint = LaneTeal, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(hx.remoteTitle, maxLines = 1)
+                                }
+                            }
+                        }
+                        item {
+                            OutlinedButton(
+                                onClick = onOpenLiveGames,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.height(48.dp).testTag("open_live_games_btn")
+                            ) {
+                                Icon(Icons.Filled.SportsEsports, contentDescription = null, tint = StadiumGoldBright, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(hx.gamesTitle, maxLines = 1)
+                            }
+                        }
+                        item {
+                            OutlinedButton(
+                                onClick = onOpenFourDraws,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.height(48.dp).testTag("open_four_draws_btn")
+                            ) {
+                                Icon(Icons.Filled.Casino, contentDescription = null, tint = Color(0xFFFF8A2B), modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(hx.drawsTitle, maxLines = 1)
+                            }
+                        }
                     }
 
                     // Exclusive sovereign top card strictly for jlns-admin (daiaareziouk86@gmail.com)
@@ -840,6 +943,66 @@ fun ProfileScreen(
                             ) {
                                 Text("${svStrings.visitorsTitle} (${profileVisitors.size})", fontWeight = FontWeight.SemiBold)
                             }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            Text(px.stickySavedHint, style = MaterialTheme.typography.labelSmall, color = LaneTeal)
+                            if (expiredStickyNotice) {
+                                Text(px.perkExpiredStickyNotice, style = MaterialTheme.typography.labelSmall, color = StadiumGoldBright, fontWeight = FontWeight.SemiBold)
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("${px.avatar3dToggle} / ${px.avatarLiteToggle}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                Switch(checked = avatar3dMode, onCheckedChange = onToggleAvatar3dMode, modifier = Modifier.testTag("profile_avatar_3d_switch"))
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(px.vipFrameLabel, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                Switch(checked = vipFrameEnabled, onCheckedChange = onToggleVipFrame, modifier = Modifier.testTag("profile_vip_frame_switch"))
+                            }
+                            Text(px.mediaQualityTitle, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                com.example.data.MediaQualityPreset.entries.forEach { preset ->
+                                    FilterChip(
+                                        selected = mediaQualityKey == preset.key,
+                                        onClick = { onChangeMediaQuality(preset.key) },
+                                        label = { Text(px.mediaQualityLabel(preset), maxLines = 1) }
+                                    )
+                                }
+                            }
+                            Text(px.startTabPrefLabel, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf("FEED" to strings.navFeed, "EXPLORE" to strings.navExplore, "PROFILE" to strings.navProfile).forEach { (key, label) ->
+                                    FilterChip(
+                                        selected = startTabKey == key,
+                                        onClick = { onChangeStartTab(key) },
+                                        label = { Text(label, maxLines = 1) }
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(hx.activityIndicatorLabel, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                Switch(
+                                    checked = activityIndicatorEnabled,
+                                    onCheckedChange = onToggleActivityIndicator,
+                                    modifier = Modifier.testTag("profile_activity_indicator_switch")
+                                )
+                            }
+                            if (userEmailForPrivacySection.isNotBlank()) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.testTag("profile_email_privacy_row")) {
+                                    Text(hx.emailPrivacyRowLabel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(userEmailForPrivacySection, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                }
+                            }
                         }
                     }
 
@@ -926,13 +1089,29 @@ fun ProfileScreen(
                         }
                     }
 
-                    // Personal Bests strip
-                    val pbList = listOfNotNull(
+                    // Personal Bests strip (strictly hidden for isolated Member role)
+                    val pbList = if (showSportsStats) listOfNotNull(
                         profile.best100m?.takeIf { it.isNotBlank() }?.let { strings.best100mLabel to it },
                         profile.best200m?.takeIf { it.isNotBlank() }?.let { strings.best200mLabel to it },
                         profile.best400m?.takeIf { it.isNotBlank() }?.let { strings.best400mLabel to it },
                         profile.bestLongJump?.takeIf { it.isNotBlank() }?.let { strings.bestLongJumpLabel to it }
-                    )
+                    ) else emptyList()
+                    if (!showSportsStats && currentUserRole == JlsnRole.MEMBER) {
+                        Spacer(Modifier.height(10.dp))
+                        Surface(
+                            color = LaneTeal.copy(alpha = 0.12f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = px.memberIsolationBadge,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = LaneTeal,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            )
+                        }
+                    }
                     if (pbList.isNotEmpty()) {
                         Spacer(Modifier.height(16.dp))
                         Text(

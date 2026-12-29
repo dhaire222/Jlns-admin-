@@ -142,3 +142,56 @@ fun formatVipExpiryDate(ts: Timestamp?): String {
     val d = ts?.toDate() ?: return "—"
     return java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(d)
 }
+
+/**
+ * Draw ticket gifting is STRICTLY exclusive to the verified `jlns-admin` Super Admin.
+ * Neither `team_manager`, `coach`, `moderator`, `athlete`, nor `member` may gift draw tickets.
+ * Server enforcement is mirrored inside `/firestore.rules` (economy/audit collections).
+ */
+fun canGiftDrawTickets(role: JlsnRole, isVerifiedSuperAdmin: Boolean): Boolean =
+    isVerifiedSuperAdmin && role == JlsnRole.ADMIN
+
+/**
+ * Recognizes the optional `team_manager` sub-role string if emitted by server documents
+ * without expanding the core 5-role `JlsnRole` enum.
+ */
+fun isTeamManagerKey(rawRole: String?): Boolean =
+    rawRole?.trim()?.equals("team_manager", ignoreCase = true) == true
+
+/**
+ * Isolates `team_manager` strictly inside its own team ID (Zero Cross-Leakage).
+ * Returns false for cross-team access or any draw/role/VIP escalation.
+ * Always enforce the same teamId equality check in backend/database rules.
+ */
+fun canManageTeamId(
+    actorRoleRaw: String?,
+    actorTeamId: String,
+    targetTeamId: String,
+    isVerifiedSuperAdmin: Boolean
+): Boolean {
+    if (isVerifiedSuperAdmin) return true
+    if (!isTeamManagerKey(actorRoleRaw)) return false
+    return actorTeamId.isNotBlank() && actorTeamId == targetTeamId
+}
+
+/**
+ * Keeps `moderator` scoped strictly to content triage / reporting review.
+ * Zero access to roles, blue badge, VIP grants, draw ticket gifting, or cross-team controls.
+ */
+fun isModeratorInScope(role: JlsnRole): Boolean = role == JlsnRole.MODERATOR
+
+/**
+ * Team GUID (01..99) assignment is STRICTLY exclusive to the verified `jlns-admin` Super Admin.
+ * Neither `team_manager`, `coach`, `moderator`, `athlete`, nor `member` may assign or reassign GUIDs.
+ * Mirror inside server Cloud Functions (Transaction + Idempotency Key + adminReason + audit_logs).
+ */
+fun canAssignTeamGuid(role: JlsnRole, isVerifiedSuperAdmin: Boolean): Boolean =
+    isVerifiedSuperAdmin && role == JlsnRole.ADMIN
+
+/**
+ * Transferring a user between teams is STRICTLY exclusive to the verified `jlns-admin` Super Admin.
+ * `team_manager` is strictly isolated within its own `teamId` and cannot transfer members across teams.
+ * Mirror inside server Cloud Functions (Transaction + Idempotency Key + adminReason + audit_logs).
+ */
+fun canTransferTeamMembership(role: JlsnRole, isVerifiedSuperAdmin: Boolean): Boolean =
+    isVerifiedSuperAdmin && role == JlsnRole.ADMIN

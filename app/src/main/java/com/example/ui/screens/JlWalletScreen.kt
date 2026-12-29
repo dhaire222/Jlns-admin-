@@ -133,10 +133,13 @@ fun JlWalletScreen(
     onJlnsPlusBioFontChange: (String) -> Unit = {},
     onJlnsPlusChatFontChange: (String) -> Unit = {},
     onJlnsPlusAppIconChange: (com.example.data.JlnsPlusAppIcon) -> Unit = {},
+    expiredStickyNotice: Boolean = false,
+    vipActive: Boolean = false,
     onDismiss: () -> Unit
 ) {
     BackHandler(onBack = onDismiss)
     val haptics = LocalHapticFeedback.current
+    val px = remember(language) { com.example.localization.profileExperienceStringsFor(language) }
     var activeTab by remember { mutableIntStateOf(0) }
     var pendingPurchaseTier by remember { mutableStateOf<PlanTier?>(null) }
     val countdown = remember(expiresAtMs, nowMs) { RemainingCountdown.fromExpiryMs(expiresAtMs, nowMs) }
@@ -209,6 +212,21 @@ fun JlWalletScreen(
                 }
             }
 
+            if (expiredStickyNotice) {
+                Surface(
+                    color = StadiumGold.copy(alpha = 0.14f),
+                    modifier = Modifier.fillMaxWidth().testTag("wallet_expired_sticky_banner")
+                ) {
+                    Text(
+                        text = px.perkExpiredStickyNotice,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StadiumGoldBright,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                    )
+                }
+            }
+
             // Hero Balance & Plan Card (1dp dark/gold border + one-time subtle glow)
             Surface(
                 color = MaterialTheme.colorScheme.surface,
@@ -272,11 +290,16 @@ fun JlWalletScreen(
                         }
                     }
 
-                    // Moderator badges
-                    if (currentRole == JlsnRole.MODERATOR) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // Role / isolation badges
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (currentRole == JlsnRole.MODERATOR) {
                             TinyPill(economyStrings.modMultiplierBadge, LaneTeal)
                             TinyPill(economyStrings.modDiscountBadge, StadiumGold)
+                        } else if (currentRole == JlsnRole.MEMBER) {
+                            TinyPill(px.memberIsolationBadge, LaneTeal)
+                        }
+                        if (vipActive) {
+                            TinyPill("VIP", StadiumGoldBright)
                         }
                     }
 
@@ -430,6 +453,28 @@ fun JlWalletScreen(
                                             Switch(checked = soundConfirmEnabled, onCheckedChange = onToggleSoundConfirm, modifier = Modifier.testTag("confirm_sound_switch"))
                                         }
                                         Text(economyStrings.reminder3dNotice, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
+                            item(key = "cumulative_plans_summary_card") {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surface,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(1.dp, StadiumGold.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                                        .testTag("wallet_cumulative_plans_card")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(px.cumulativePerksTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = StadiumGoldBright)
+                                        Text("• ${px.perkWeeklySummary}", style = MaterialTheme.typography.bodySmall)
+                                        Text("• ${px.perkMonthlySummary}", style = MaterialTheme.typography.bodySmall)
+                                        Text("• ${px.perkYearlySummary}", style = MaterialTheme.typography.bodySmall)
+                                        Text("• ${px.perkJlnsPlusUnchanged}", style = MaterialTheme.typography.labelSmall, color = LaneTeal)
+                                        Text("• ${px.perkVipAdminOnlySummary}", style = MaterialTheme.typography.labelSmall, color = StadiumGold)
                                     }
                                 }
                             }
@@ -652,6 +697,57 @@ fun JlWalletScreen(
                         }
 
                         else -> {
+                            item(key = "four_draws_summary_card") {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surface,
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(1.dp, LaneTeal.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                                        .testTag("wallet_four_draws_card")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(px.fourDrawsTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = StadiumGoldBright)
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            com.example.data.DrawSectionType.entries.take(2).forEach { section ->
+                                                Surface(
+                                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    modifier = Modifier.weight(1f)
+                                                ) {
+                                                    Column(modifier = Modifier.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                                        Text(px.drawLabel(section), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                        Text("$drawTickets", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.ExtraBold, color = LaneTeal)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            com.example.data.DrawSectionType.entries.drop(2).forEach { section ->
+                                                Surface(
+                                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    modifier = Modifier.weight(1f)
+                                                ) {
+                                                    Column(modifier = Modifier.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                                        Text(px.drawLabel(section), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                        Text(
+                                                            text = if (section == com.example.data.DrawSectionType.RARE_TOKEN) "$rareTokens" else "$drawTickets",
+                                                            style = MaterialTheme.typography.titleMedium,
+                                                            fontWeight = FontWeight.ExtraBold,
+                                                            color = StadiumGoldBright
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Text(px.drawsAdminGiftOnlyNote, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                }
+                            }
                             item(key = "loot_card") {
                                 if (!systemConfig.lootEnabled) {
                                     Text(economyStrings.featureDisabledNotice, color = HeartRed, modifier = Modifier.padding(16.dp))

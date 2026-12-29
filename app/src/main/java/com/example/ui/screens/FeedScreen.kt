@@ -119,9 +119,16 @@ fun FeedScreen(
     onCreateStoryClick: () -> Unit,
     onSeedStarterHighlights: () -> Unit,
     onOpenClubEvents: () -> Unit,
+    notes: List<com.example.data.StoryNote> = emptyList(),
+    adminUids: Set<String> = emptySet(),
+    vipActive: Boolean = false,
+    onAddOrUpdateNote: (text: String, mood: String, song: com.example.data.ExternalSongRef?, closeFriends: Boolean, durationHours: Int) -> Unit = { _, _, _, _, _ -> },
+    onReplyToNote: (com.example.data.StoryNote, String) -> Unit = { _, _ -> },
+    onOpenAuthorProfile: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
+    val px = remember(strings.language) { com.example.localization.profileExperienceStringsFor(strings.language) }
     val adminStrings = remember(strings.language) { adminStringsFor(strings.language) }
     var reportTargetPost by remember { mutableStateOf<Post?>(null) }
     val rawStories = (storiesState as? UiState.Success)?.data.orEmpty()
@@ -149,6 +156,18 @@ fun FeedScreen(
                     coachUids = coachUids,
                     onAddStory = onCreateStoryClick,
                     onOpenStory = onOpenStory
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                com.example.ui.components.StoryNotesBar(
+                    currentUser = currentUser,
+                    notes = notes,
+                    athletesMap = athletesMap,
+                    adminUids = adminUids,
+                    vipActive = vipActive,
+                    s = px,
+                    onAddOrUpdateNote = onAddOrUpdateNote,
+                    onReplyToNote = onReplyToNote,
+                    onOpenAuthorProfile = { uid -> onOpenAuthorProfile?.invoke(uid) }
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             }
@@ -272,7 +291,8 @@ fun FeedScreen(
                                 onDeletePost = { onDeletePost(post) },
                                 onReportPost = if (post.authorUid != currentUserId) {
                                     { reportTargetPost = post }
-                                } else null
+                                } else null,
+                                onAuthorClick = onOpenAuthorProfile?.let { cb -> { cb(post.authorUid) } }
                             )
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         }
@@ -409,6 +429,7 @@ fun PostCard(
     onOpenComments: () -> Unit,
     onDeletePost: () -> Unit,
     onReportPost: (() -> Unit)? = null,
+    onAuthorClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -454,6 +475,16 @@ fun PostCard(
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .then(
+                        if (onAuthorClick != null) {
+                            Modifier.clickable(onClick = onAuthorClick)
+                        } else Modifier
+                    ),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
             AthleteAvatar(
                 name = post.authorName.ifBlank { "J" },
                 avatarPreset = post.authorAvatarPreset,
@@ -493,6 +524,7 @@ fun PostCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
             }
             Box {
                 IconButton(

@@ -312,6 +312,10 @@ class SocialAndReferralRepository(
         return try {
             val uid = requireUid()
             require(targetUid.isNotBlank() && targetUid != uid) { "Cannot follow yourself" }
+            // Security: mirror server protection — block follow/social requests to jlns-admin.
+            if (!currentlyFollowing && uid != SuperAdminPolicy.SUPER_ADMIN_UID && isJlnsAdminTarget(target, targetUid)) {
+                error("ADMIN_PROTECTED_NO_FOLLOW")
+            }
 
             val followingRef = db.collection("users").document(uid).collection("following").document(targetUid)
             val followerRef = db.collection("users").document(targetUid).collection("followers").document(uid)

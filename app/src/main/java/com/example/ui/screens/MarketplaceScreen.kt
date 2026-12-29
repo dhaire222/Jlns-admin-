@@ -262,6 +262,8 @@ private fun ListingFeed(
     onSellerEdit: (MarketListing) -> Unit,
     onAdminReview: (MarketListing, Boolean, String) -> Unit
 ) {
+    var showReasonError by remember { mutableStateOf(false) }
+    val reasonReady = reviewReason.trim().length >= 3
     LazyColumn(
         contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -271,8 +273,17 @@ private fun ListingFeed(
             item(key = "market_admin_reason") {
                 OutlinedTextField(
                     value = reviewReason,
-                    onValueChange = onReasonChange,
+                    onValueChange = {
+                        onReasonChange(it)
+                        if (it.trim().length >= 3) showReasonError = false
+                    },
+                    isError = showReasonError && !reasonReady,
                     label = { Text(s.marketReasonHint) },
+                    supportingText = {
+                        if (showReasonError && !reasonReady) {
+                            Text(text = s.marketReasonHint, color = HeartRed, style = MaterialTheme.typography.labelSmall)
+                        }
+                    },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().testTag("market_admin_reason_input")
                 )
@@ -303,12 +314,18 @@ private fun ListingFeed(
                     s = s,
                     isSeller = item.sellerUid == currentUserId,
                     isAdminReviewMode = isAdminReviewMode,
-                    reviewReasonReady = reviewReason.trim().length >= 3,
+                    reviewReasonReady = reasonReady,
                     onToggleSold = { markSold -> onSellerToggleSold(item, markSold) },
                     onResubmit = { onSellerResubmit(item) },
                     onEdit = { onSellerEdit(item) },
-                    onApprove = { onAdminReview(item, true, reviewReason.trim()) },
-                    onReject = { onAdminReview(item, false, reviewReason.trim()) }
+                    onApprove = {
+                        if (!reasonReady) showReasonError = true
+                        else onAdminReview(item, true, reviewReason.trim())
+                    },
+                    onReject = {
+                        if (!reasonReady) showReasonError = true
+                        else onAdminReview(item, false, reviewReason.trim())
+                    }
                 )
             }
         }
@@ -440,8 +457,10 @@ private fun MarketListingCard(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     Button(
                         onClick = onApprove,
-                        enabled = reviewReasonReady,
-                        colors = ButtonDefaults.buttonColors(containerColor = LaneTeal, contentColor = Color(0xFF061614)),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (reviewReasonReady) LaneTeal else LaneTeal.copy(alpha = 0.45f),
+                            contentColor = Color(0xFF061614)
+                        ),
                         modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                     ) {
                         Icon(Icons.Filled.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -450,12 +469,11 @@ private fun MarketListingCard(
                     }
                     OutlinedButton(
                         onClick = onReject,
-                        enabled = reviewReasonReady,
                         modifier = Modifier.weight(1f).heightIn(min = 48.dp)
                     ) {
-                        Icon(Icons.Filled.Close, contentDescription = null, tint = HeartRed, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Filled.Close, contentDescription = null, tint = if (reviewReasonReady) HeartRed else HeartRed.copy(alpha = 0.55f), modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text(s.marketRejectBtn, color = HeartRed, maxLines = 1)
+                        Text(s.marketRejectBtn, color = if (reviewReasonReady) HeartRed else HeartRed.copy(alpha = 0.55f), maxLines = 1)
                     }
                 }
             }

@@ -1376,8 +1376,19 @@ class JlsnRepository(
         return try {
             val uid = requireUserId()
             require(otherUid.isNotBlank() && otherUid != uid) { "Invalid recipient" }
+            // Security: mirror server protection — block non-admin direct messages to jlns-admin.
+            if (uid != SuperAdminPolicy.SUPER_ADMIN_UID && otherUid == SuperAdminPolicy.SUPER_ADMIN_UID) {
+                error("ADMIN_PROTECTED_NO_DM")
+            }
             val cleanText = text.trim().take(600)
             require(cleanText.isNotBlank()) { "Message cannot be empty" }
+            // Enforce hard 60-second ceiling for encoded voice messages BEFORE write/upload.
+            if (cleanText.startsWith("[JLNS_VOICE:")) {
+                val parsedDuration = VoiceNotePolicy.parseVoiceDurationSec(cleanText)
+                require(parsedDuration != null && VoiceNotePolicy.isDurationAllowed(parsedDuration)) {
+                    "VOICE_DURATION_EXCEEDS_60S"
+                }
+            }
 
             val conversationId = conversationIdFor(uid, otherUid)
             val sortedUids = listOf(uid, otherUid).sorted()

@@ -541,6 +541,25 @@ private fun JlsnAuthenticatedShell(
     val jpAppIconKey by jpPrefs.jlnsPlusAppIconFlow.collectAsStateWithLifecycle(initialValue = "DEFAULT")
     val jpLocalExpiryMs by jpPrefs.jlnsPlusLocalExpiresAtMsFlow.collectAsStateWithLifecycle(initialValue = 0L)
     val jpLocalFrozen by jpPrefs.jlnsPlusLocalFrozenFlow.collectAsStateWithLifecycle(initialValue = false)
+    val avatar3dEnabledPref by jpPrefs.avatar3dEnabledFlow.collectAsStateWithLifecycle(initialValue = false)
+    val mediaQualityPref by jpPrefs.mediaQualityFlow.collectAsStateWithLifecycle(initialValue = "STANDARD")
+    val startTabPref by jpPrefs.startTabFlow.collectAsStateWithLifecycle(initialValue = "FEED")
+    val vipFrameEnabledPref by jpPrefs.vipFrameEnabledFlow.collectAsStateWithLifecycle(initialValue = true)
+    val storyNotesRaw by jpPrefs.storyNotesRawFlow.collectAsStateWithLifecycle(initialValue = "")
+    val chatWallpapersRaw by jpPrefs.chatWallpapersRawFlow.collectAsStateWithLifecycle(initialValue = "")
+    val mutedUids by jpPrefs.mutedUidsFlow.collectAsStateWithLifecycle(initialValue = emptySet())
+    val blockedUids by jpPrefs.blockedUidsFlow.collectAsStateWithLifecycle(initialValue = emptySet())
+    val activeInAppThemePref by jpPrefs.activeInAppThemeFlow.collectAsStateWithLifecycle(initialValue = "DEFAULT")
+    val ownedInAppThemesPref by jpPrefs.ownedInAppThemesFlow.collectAsStateWithLifecycle(initialValue = setOf("DEFAULT"))
+    val liveGamesEnabledPref by jpPrefs.liveGamesEnabledFlow.collectAsStateWithLifecycle(initialValue = true)
+    val customBadgesRawPref by jpPrefs.customBadgesRawFlow.collectAsStateWithLifecycle(initialValue = "")
+    val activityIndicatorEnabledPref by jpPrefs.activityIndicatorEnabledFlow.collectAsStateWithLifecycle(initialValue = true)
+    val officialBadges = remember(customBadgesRawPref) { com.example.data.ExpandedStoreCodec.decodeBadges(customBadgesRawPref) }
+    val activeInAppTheme = remember(activeInAppThemePref) { com.example.data.InAppThemePreset.fromKey(activeInAppThemePref) }
+    val hxStrings = remember(selectedLanguage) { com.example.localization.expandedHubStringsFor(selectedLanguage) }
+    val storyNotes = remember(storyNotesRaw) { com.example.data.StickyStoreCodec.decodeNotes(storyNotesRaw) }
+    val chatWallpapers = remember(chatWallpapersRaw) { com.example.data.StickyStoreCodec.decodeStringMap(chatWallpapersRaw) }
+    val pxStrings = remember(selectedLanguage) { com.example.localization.profileExperienceStringsFor(selectedLanguage) }
 
     val viewModel: JlsnViewModel = viewModel(
         key = currentUserId,
@@ -680,6 +699,17 @@ private fun JlsnAuthenticatedShell(
     val allStories = (storiesState as? UiState.Success)?.data.orEmpty()
 
     var currentTab by remember { mutableStateOf(JlsnTab.FEED) }
+    var startTabApplied by remember { mutableStateOf(false) }
+    LaunchedEffect(startTabPref) {
+        if (!startTabApplied && startTabPref.isNotBlank()) {
+            currentTab = when (startTabPref) {
+                "EXPLORE" -> JlsnTab.EXPLORE
+                "PROFILE" -> JlsnTab.PROFILE
+                else -> JlsnTab.FEED
+            }
+            startTabApplied = true
+        }
+    }
     var createInStoryMode by remember { mutableStateOf(false) }
     var activeStoryIndex by remember { mutableStateOf<Int?>(null) }
     var showMoreMenu by remember { mutableStateOf(false) }
@@ -722,7 +752,19 @@ private fun JlsnAuthenticatedShell(
     var voiceRoomAiLocked by remember { mutableStateOf(false) }
     var showTermsReview by remember { mutableStateOf(false) }
     var aiTargetProfile by remember { mutableStateOf<AthleteProfile?>(null) }
+    var activeMemberProfileUid by remember { mutableStateOf<String?>(null) }
+    var showInAppThemes by remember { mutableStateOf(false) }
+    var showRemoteController by remember { mutableStateOf(false) }
+    var showLiveGames by remember { mutableStateOf(false) }
+    var showFourDraws by remember { mutableStateOf(false) }
+    var showBadgeStudio by remember { mutableStateOf(false) }
+    var activeCallSession by remember { mutableStateOf<Triple<AthleteProfile, com.example.data.CallMode, Boolean>?>(null) }
+    // Session-scoped deltas for preview rolls & theme purchases (server mirror: atomic Firestore transactions).
+    var sessionDrawJlDelta by remember { mutableStateOf(0L) }
+    var sessionDrawTicketDelta by remember { mutableStateOf(0L) }
+    var sessionDrawRareDelta by remember { mutableStateOf(0L) }
     val saveableStateHolder = rememberSaveableStateHolder()
+    val snackbarHostState = remember { SnackbarHostState() }
     val systemPowerSave = com.example.ui.components.rememberIsSystemPowerSaveMode()
     val liveApexCustomization = remember(apexCustomizationBase, displayModePaused, systemPowerSave, ecoNowMs) {
         apexCustomizationBase.copy(
@@ -732,14 +774,44 @@ private fun JlsnAuthenticatedShell(
         )
     }
 
-    val openDirectChat: (String) -> Unit = { peerUid ->
-        viewModel.openChat(peerUid)
+    val closeAllOverlays: () -> Unit = {
+        showMessages = false
         showCoachPanel = false
         showAdminConsole = false
-        showMessages = true
+        showJlWallet = false
+        showReels = false
+        showVoiceRoom = false
+        showMarketplace = false
+        showTeamNewsResults = false
+        showTermsReview = false
+        showInAppThemes = false
+        showRemoteController = false
+        showLiveGames = false
+        showFourDraws = false
+        showBadgeStudio = false
+        activeCallSession = null
+        aiTargetProfile = null
+        activeMemberProfileUid = null
+        activeStoryIndex = null
     }
 
-    val snackbarHostState = remember { SnackbarHostState() }
+    val openMemberProfile: (String) -> Unit = { uid ->
+        if (uid.isNotBlank()) {
+            closeAllOverlays()
+            activeMemberProfileUid = uid
+        }
+    }
+
+    val openDirectChat: (String) -> Unit = { peerUid ->
+        val peerProfile = athletesMap[peerUid]
+        if (!isAdminEmail && com.example.data.isJlnsAdminTarget(peerProfile, peerUid, jlnsAdminUids)) {
+            scope.launch { snackbarHostState.showSnackbar(pxStrings.adminProtectedNoDm) }
+        } else {
+            closeAllOverlays()
+            viewModel.openChat(peerUid)
+            showMessages = true
+        }
+    }
 
     val svStrings = remember(selectedLanguage) { com.example.localization.socialVaultStringsFor(selectedLanguage) }
     val appDb = firestoreDb
@@ -792,10 +864,31 @@ private fun JlsnAuthenticatedShell(
     val teamResultItems by remember(mnRepo, hasLiveAdminAccess) {
         mnRepo.observeTeamResults(hasLiveAdminAccess)
     }.collectAsStateWithLifecycle(initialValue = emptyList())
+    var marketReviewProcessingIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var marketReviewError by remember { mutableStateOf<String?>(null) }
 
     val jpEffectiveExpTop = economyViewModel.effectiveJlnsPlusExpiresMs(jpLocalExpiryMs)
     val jpEffectiveFrzTop = economyViewModel.effectiveJlnsPlusFrozen(jpLocalFrozen)
-    val jpActiveTop = com.example.data.isJlnsPlusActive(jpEffectiveExpTop, jpEffectiveFrzTop, ecoNowMs)
+    val effectiveTempPerks = remember(
+        jpEffectiveExpTop,
+        jpEffectiveFrzTop,
+        currentAthlete,
+        jpGhostStory,
+        jpGhostChat,
+        jpChatFont,
+        ecoNowMs
+    ) {
+        com.example.data.resolveEffectiveTemporaryPerks(
+            jlnsPlusExpiresAtMs = jpEffectiveExpTop,
+            jlnsPlusFrozen = jpEffectiveFrzTop,
+            profile = currentAthlete,
+            savedGhostStory = jpGhostStory,
+            savedGhostChat = jpGhostChat,
+            savedChatFont = jpChatFont,
+            nowMs = ecoNowMs
+        )
+    }
+    val jpActiveTop = effectiveTempPerks.jlnsPlusActive
     val jpRemainingDaysTop = if (jpActiveTop && jpEffectiveExpTop > ecoNowMs) {
         ((jpEffectiveExpTop - ecoNowMs) / 86_400_000L).coerceAtLeast(1L)
     } else 0L
@@ -874,11 +967,35 @@ private fun JlsnAuthenticatedShell(
         }
     }
 
+    val notifPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+    ) { /* graceful: user can enable later in system settings */ }
+
     LaunchedEffect(selectedLanguage) {
+        NotificationHelper.ensureChannels(context.applicationContext, selectedLanguage)
         viewModel.onLanguageSynced(selectedLanguage)
     }
 
-    BackHandler(enabled = currentTab != JlsnTab.FEED && activeStoryIndex == null && !showMessages && !showCoachPanel && !showAdminConsole) {
+    LaunchedEffect(currentUserId) {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
+            NotificationHelper.needsRuntimePrompt(context)
+        ) {
+            runCatching {
+                notifPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
+    BackHandler(
+        enabled = currentTab != JlsnTab.FEED &&
+            activeStoryIndex == null &&
+            activeMemberProfileUid == null &&
+            !showMessages &&
+            !showCoachPanel &&
+            !showAdminConsole &&
+            !showJlWallet &&
+            !showReels
+    ) {
         currentTab = JlsnTab.FEED
     }
 
@@ -900,6 +1017,11 @@ private fun JlsnAuthenticatedShell(
         val useRail = maxWidth >= 600.dp
 
         Scaffold(
+            containerColor = if (activeInAppTheme != com.example.data.InAppThemePreset.DEFAULT && isDarkTheme) {
+                androidx.compose.ui.graphics.Color(activeInAppTheme.bgBottomHex)
+            } else {
+                MaterialTheme.colorScheme.background
+            },
             contentWindowInsets = WindowInsets.safeDrawing,
             snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
@@ -1197,7 +1319,48 @@ private fun JlsnAuthenticatedShell(
                                 onSeedStarterHighlights = {
                                     viewModel.seedStarterHighlights(strings.starterHighlightsLoaded)
                                 },
-                                onOpenClubEvents = { currentTab = JlsnTab.EVENTS }
+                                onOpenClubEvents = {
+                                    if (showTeamTab) currentTab = JlsnTab.EVENTS else showReels = true
+                                },
+                                notes = storyNotes.filter { !blockedUids.contains(it.authorUid) },
+                                adminUids = jlnsAdminUids,
+                                vipActive = effectiveTempPerks.vipActive,
+                                onAddOrUpdateNote = { text, mood, song, closeFriends, durationHours ->
+                                    val now = System.currentTimeMillis()
+                                    val clampedDur = if (effectiveTempPerks.vipActive) durationHours.coerceIn(12, 48) else 24
+                                    val newNote = com.example.data.StoryNote(
+                                        authorUid = currentUserId,
+                                        authorName = currentAthlete.displayName.ifBlank { "JLSN" },
+                                        authorHandle = currentAthlete.handle,
+                                        authorRole = currentUserRole.key,
+                                        text = text,
+                                        moodEmoji = mood,
+                                        song = song,
+                                        closeFriendsOnly = closeFriends,
+                                        durationHours = clampedDur,
+                                        createdAtMs = now,
+                                        expiresAtMs = now + clampedDur * 3_600_000L
+                                    )
+                                    val updated = listOf(newNote) + storyNotes.filterNot { it.authorUid == currentUserId }
+                                    scope.launch {
+                                        jpPrefs.saveStoryNotesRaw(com.example.data.StickyStoreCodec.encodeNotes(updated))
+                                        snackbarHostState.showSnackbar(pxStrings.noteSavedMsg)
+                                    }
+                                },
+                                onReplyToNote = { note, replyText ->
+                                    val author = athletesMap[note.authorUid]
+                                    if (!isAdminEmail && com.example.data.isJlnsAdminTarget(author, note.authorUid, jlnsAdminUids)) {
+                                        scope.launch { snackbarHostState.showSnackbar(pxStrings.adminProtectedNoDm) }
+                                    } else {
+                                        viewModel.sendDirectMessage(
+                                            otherUid = note.authorUid,
+                                            otherName = note.authorName,
+                                            text = "Note: $replyText"
+                                        )
+                                        scope.launch { snackbarHostState.showSnackbar(pxStrings.noteReplySentMsg) }
+                                    }
+                                },
+                                onOpenAuthorProfile = openMemberProfile
                             )
 
                             JlsnTab.EXPLORE -> ExploreScreen(
@@ -1237,8 +1400,11 @@ private fun JlsnAuthenticatedShell(
                                 },
                                 onRecordProfileVisit = { target ->
                                     scope.launch {
-                                        socialRepo.recordProfileVisit(currentAthlete, target, jpActiveTop && jpGhostStory)
+                                        socialRepo.recordProfileVisit(currentAthlete, target, effectiveTempPerks.ghostStoryEffective)
                                     }
+                                },
+                                onOpenMemberProfile = { target ->
+                                    openMemberProfile(target.userId.ifBlank { target.id })
                                 }
                             )
 
@@ -1310,7 +1476,15 @@ private fun JlsnAuthenticatedShell(
                                 )
                             }
 
-                            JlsnTab.EVENTS -> ClubEventsScreen(
+                            JlsnTab.EVENTS -> if (!showTeamTab) {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = pxStrings.memberIsolationBadge,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            } else ClubEventsScreen(
                                 eventsState = eventsState,
                                 announcementsState = announcementsState,
                                 trainingPlansState = trainingPlansState,
@@ -1654,7 +1828,31 @@ private fun JlsnAuthenticatedShell(
                                 },
                                 onClearVisitorLog = {
                                     scope.launch { socialRepo.clearMyVisitorLog() }
-                                }
+                                },
+                                avatar3dMode = avatar3dEnabledPref,
+                                onToggleAvatar3dMode = { en -> scope.launch { jpPrefs.setAvatar3dEnabled(en) } },
+                                mediaQualityKey = mediaQualityPref,
+                                onChangeMediaQuality = { q -> scope.launch { jpPrefs.setMediaQuality(q) } },
+                                startTabKey = startTabPref,
+                                onChangeStartTab = { t -> scope.launch { jpPrefs.setStartTab(t) } },
+                                vipFrameEnabled = vipFrameEnabledPref,
+                                onToggleVipFrame = { en -> scope.launch { jpPrefs.setVipFrameEnabled(en) } },
+                                expiredStickyNotice = effectiveTempPerks.expiredNoticeNeeded,
+                                userEmailForPrivacySection = firebaseAuth.currentUser?.email.orEmpty().ifBlank { currentAthlete.email },
+                                activityIndicatorEnabled = activityIndicatorEnabledPref,
+                                onToggleActivityIndicator = { en -> scope.launch { jpPrefs.setActivityIndicatorEnabled(en) } },
+                                officialBadges = officialBadges,
+                                isVerifiedAdminViewer = isAdminEmail,
+                                remoteCapability = com.example.data.RemoteControllerPolicy.resolveCapability(
+                                    role = currentUserRole,
+                                    overrides = currentAthlete.featureOverrides,
+                                    isTeamManager = com.example.data.isTeamManagerKey(currentAthlete.role),
+                                    isVerifiedAdmin = isAdminEmail
+                                ),
+                                onOpenInAppThemes = { showInAppThemes = true },
+                                onOpenRemoteController = { showRemoteController = true },
+                                onOpenLiveGames = { showLiveGames = true },
+                                onOpenFourDraws = { showFourDraws = true }
                             )
                         }
                     }
@@ -1772,13 +1970,21 @@ private fun JlsnAuthenticatedShell(
             },
             apexCustomization = liveApexCustomization,
             onSwitchApexSlot = onSwitchApexSlot,
-            jlnsPlusActive = com.example.data.isJlnsPlusActive(
-                economyViewModel.effectiveJlnsPlusExpiresMs(jpLocalExpiryMs),
-                economyViewModel.effectiveJlnsPlusFrozen(jpLocalFrozen),
-                ecoNowMs
-            ),
-            ghostChatEnabled = jpGhostChat,
-            chatFontKey = jpChatFont
+            jlnsPlusActive = effectiveTempPerks.jlnsPlusActive,
+            ghostChatEnabled = effectiveTempPerks.ghostChatEffective,
+            chatFontKey = effectiveTempPerks.customChatFontEffective,
+            adminUids = jlnsAdminUids,
+            chatWallpapers = chatWallpapers,
+            mediaQualityKey = mediaQualityPref,
+            onSetChatWallpaper = { peerUid, presetKey ->
+                val updated = chatWallpapers + (peerUid to presetKey)
+                scope.launch {
+                    jpPrefs.saveChatWallpapersRaw(com.example.data.StickyStoreCodec.encodeStringMap(updated))
+                }
+            },
+            onChangeMediaQuality = { q -> scope.launch { jpPrefs.setMediaQuality(q) } },
+            onOpenPeerProfile = openMemberProfile,
+            onShowToast = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
         )
     }
 
@@ -2174,27 +2380,82 @@ private fun JlsnAuthenticatedShell(
             adminMarketListings = adminListings,
             adminTeamNews = teamNewsItems,
             adminTeamResults = teamResultItems,
+            marketReviewProcessingIds = marketReviewProcessingIds,
+            marketReviewError = marketReviewError,
+            onClearMarketReviewError = { marketReviewError = null },
             onAdminReviewListing = { listing, approve, reason ->
-                scope.launch {
-                    mnRepo.adminReviewListingTransaction(currentAthlete, listing, approve, reason)
-                        .onSuccess { snackbarHostState.showSnackbar(mnStrings.marketReviewedMsg) }
-                        .onFailure { snackbarHostState.showSnackbar(it.localizedMessage ?: strings.genericError) }
+                if (!hasLiveAdminAccess) {
+                    marketReviewError = "Exclusive jlns-admin privilege required"
+                } else {
+                    marketReviewError = null
+                    marketReviewProcessingIds = marketReviewProcessingIds + listing.id
+                    scope.launch {
+                        try {
+                            mnRepo.adminReviewListingTransaction(currentAthlete, listing, approve, reason)
+                                .onSuccess { snackbarHostState.showSnackbar(mnStrings.marketReviewedMsg) }
+                                .onFailure { err ->
+                                    val msg = err.localizedMessage ?: strings.genericError
+                                    marketReviewError = msg
+                                    snackbarHostState.showSnackbar(msg)
+                                }
+                        } finally {
+                            marketReviewProcessingIds = marketReviewProcessingIds - listing.id
+                        }
+                    }
                 }
             },
             onAdminReviewNews = { item, status, pin, reason ->
-                scope.launch {
-                    mnRepo.adminManageNewsTransaction(currentAthlete, item, status, pin, reason)
-                        .onSuccess { snackbarHostState.showSnackbar(mnStrings.marketReviewedMsg) }
-                        .onFailure { snackbarHostState.showSnackbar(it.localizedMessage ?: strings.genericError) }
+                if (!hasLiveAdminAccess) {
+                    marketReviewError = "Exclusive jlns-admin privilege required"
+                } else {
+                    marketReviewError = null
+                    marketReviewProcessingIds = marketReviewProcessingIds + item.id
+                    scope.launch {
+                        try {
+                            mnRepo.adminManageNewsTransaction(currentAthlete, item, status, pin, reason)
+                                .onSuccess { snackbarHostState.showSnackbar(mnStrings.marketReviewedMsg) }
+                                .onFailure { err ->
+                                    val msg = err.localizedMessage ?: strings.genericError
+                                    marketReviewError = msg
+                                    snackbarHostState.showSnackbar(msg)
+                                }
+                        } finally {
+                            marketReviewProcessingIds = marketReviewProcessingIds - item.id
+                        }
+                    }
                 }
             },
             onAdminReviewResult = { item, status, reason ->
-                scope.launch {
-                    mnRepo.adminManageResultTransaction(currentAthlete, item, status, reason)
-                        .onSuccess { snackbarHostState.showSnackbar(mnStrings.marketReviewedMsg) }
-                        .onFailure { snackbarHostState.showSnackbar(it.localizedMessage ?: strings.genericError) }
+                if (!hasLiveAdminAccess) {
+                    marketReviewError = "Exclusive jlns-admin privilege required"
+                } else {
+                    marketReviewError = null
+                    marketReviewProcessingIds = marketReviewProcessingIds + item.id
+                    scope.launch {
+                        try {
+                            mnRepo.adminManageResultTransaction(currentAthlete, item, status, reason)
+                                .onSuccess { snackbarHostState.showSnackbar(mnStrings.marketReviewedMsg) }
+                                .onFailure { err ->
+                                    val msg = err.localizedMessage ?: strings.genericError
+                                    marketReviewError = msg
+                                    snackbarHostState.showSnackbar(msg)
+                                }
+                        } finally {
+                            marketReviewProcessingIds = marketReviewProcessingIds - item.id
+                        }
+                    }
                 }
             },
+            liveGamesEnabled = liveGamesEnabledPref,
+            onToggleLiveGames = { en ->
+                scope.launch {
+                    jpPrefs.setLiveGamesEnabled(en)
+                    adminViewModel.recordCustomAudit(currentAthlete, "LIVE_GAMES_SWITCH", "live_games", "enabled=$en")
+                }
+            },
+            onOpenBadgeStudio = { showBadgeStudio = true },
+            onOpenThemesManager = { showInAppThemes = true },
+            onOpenDrawsOverview = { showFourDraws = true },
             onDismiss = { showAdminConsole = false }
         )
     }
@@ -2318,6 +2579,8 @@ private fun JlsnAuthenticatedShell(
                 runCatching { com.example.data.AppIconManager.applyAppIcon(context.applicationContext, icon) }
                 scope.launch { snackbarHostState.showSnackbar(jpStrings.iconAppliedMsg) }
             },
+            expiredStickyNotice = effectiveTempPerks.expiredNoticeNeeded,
+            vipActive = effectiveTempPerks.vipActive,
             onDismiss = { showJlWallet = false }
         )
     }
@@ -2358,6 +2621,7 @@ private fun JlsnAuthenticatedShell(
                     successMsg = adminStrings.reportSubmitted
                 )
             },
+            onOpenAuthorProfile = openMemberProfile,
             onDismiss = { showReels = false }
         )
     }
@@ -2549,6 +2813,247 @@ private fun JlsnAuthenticatedShell(
                 )
             },
             onDismiss = { aiTargetProfile = null }
+        )
+    }
+
+    activeMemberProfileUid?.let { targetUid ->
+        val targetProfile = athletesMap[targetUid] ?: if (targetUid == currentUserId) currentAthlete else AthleteProfile(
+            id = targetUid,
+            userId = targetUid,
+            displayName = "JLSN Member"
+        )
+        val targetRole = rolesMap[targetUid] ?: JlsnRole.fromKey(targetProfile.role)
+        val targetPosts = remember(allPosts, targetUid) {
+            allPosts.filter { it.authorUid == targetUid }
+        }
+        val targetActiveNote = remember(storyNotes, targetUid, ecoNowMs) {
+            storyNotes.firstOrNull { it.authorUid == targetUid && !it.isExpired(ecoNowMs) }
+        }
+        com.example.ui.screens.MemberProfileScreen(
+            targetProfile = targetProfile,
+            targetRole = targetRole,
+            currentUser = currentAthlete,
+            currentUserRole = currentUserRole,
+            isViewerVerifiedAdmin = isAdminEmail,
+            adminUids = jlnsAdminUids,
+            posts = targetPosts,
+            followersCount = if (targetUid == currentUserId) myFollowers.size else 0,
+            followingCount = if (targetUid == currentUserId) followingIds.size else 0,
+            isFollowingInitial = followingIds.contains(targetUid),
+            isMuted = mutedUids.contains(targetUid),
+            isBlocked = blockedUids.contains(targetUid),
+            isOnline = isOnline,
+            avatar3dMode = avatar3dEnabledPref,
+            activeNote = targetActiveNote,
+            selectedLanguage = selectedLanguage,
+            isAdminBusy = isAdminBusy,
+            onToggleAvatar3dMode = { en -> scope.launch { jpPrefs.setAvatar3dEnabled(en) } },
+            onToggleFollowOptimistic = { profile, wasFollowing ->
+                scope.launch {
+                    socialRepo.toggleFollowOrRequest(currentAthlete, profile, wasFollowing)
+                        .onSuccess { res ->
+                            val msg = when (res) {
+                                "REQUESTED" -> svStrings.requestedBtn
+                                "FOLLOWED" -> svStrings.unfollowBtn
+                                else -> svStrings.followBtn
+                            }
+                            snackbarHostState.showSnackbar(msg)
+                        }
+                }
+            },
+            onMessageMember = openDirectChat,
+            onOpenEditOwnProfile = {
+                activeMemberProfileUid = null
+                currentTab = JlsnTab.PROFILE
+            },
+            onToggleMute = { uid -> scope.launch { jpPrefs.toggleMutedUid(uid) } },
+            onToggleBlock = { uid -> scope.launch { jpPrefs.toggleBlockedUid(uid) } },
+            onReportMember = { profile, reason ->
+                adminViewModel.submitReport(
+                    reporter = currentAthlete,
+                    targetType = "USER",
+                    targetId = targetUid,
+                    parentPostId = null,
+                    targetAuthorUid = targetUid,
+                    targetAuthorName = profile.displayName,
+                    targetPreview = "[PROFILE] @${profile.handle}",
+                    reason = reason,
+                    successMsg = adminStrings.reportSubmitted
+                )
+            },
+            onAdminSaveRole = { newRole, reason ->
+                adminViewModel.updateUserRoleWithReason(
+                    actor = currentAthlete,
+                    targetUid = targetUid,
+                    targetName = targetProfile.displayName,
+                    newRole = newRole,
+                    reason = reason,
+                    successMsg = rbacStrings.adminSavedSuccess
+                )
+            },
+            onAdminSaveBlueBadge = { enabled, reason ->
+                adminViewModel.toggleBlueBadgeWithReason(
+                    actor = currentAthlete,
+                    targetUid = targetUid,
+                    targetName = targetProfile.displayName,
+                    enabled = enabled,
+                    reason = reason,
+                    successMsg = rbacStrings.adminSavedSuccess
+                )
+            },
+            onAdminSaveFeatureOverrides = { overrides, reason ->
+                adminViewModel.updateFeatureOverridesWithReason(
+                    actor = currentAthlete,
+                    targetUid = targetUid,
+                    targetName = targetProfile.displayName,
+                    overrides = overrides,
+                    reason = reason,
+                    successMsg = rbacStrings.adminSavedSuccess
+                )
+            },
+            onAdminManageVip = { action, days, reason ->
+                adminViewModel.manageVipWithReason(
+                    actor = currentAthlete,
+                    targetUid = targetUid,
+                    targetName = targetProfile.displayName,
+                    action = action,
+                    durationDays = days,
+                    reason = reason,
+                    successMsg = rbacStrings.adminSavedSuccess
+                )
+            },
+            officialBadges = officialBadges,
+            onStartCall = { peer, mode, videoAllowed ->
+                val peerUid = peer.userId.ifBlank { peer.id }
+                val sameTeam = currentAthlete.team.isNotBlank() && currentAthlete.team == peer.team
+                val decision = com.example.data.CallAccessPolicy.evaluateCall(
+                    callerUid = currentUserId,
+                    callerRole = currentUserRole,
+                    callerIsTeamManager = com.example.data.isTeamManagerKey(currentAthlete.role),
+                    targetProfile = peer,
+                    targetUid = peerUid,
+                    isFollowingTarget = followingIds.contains(peerUid),
+                    sameTeam = sameTeam,
+                    adminUids = jlnsAdminUids
+                )
+                if (!decision.allowed) {
+                    val msg = if (decision.reasonKey == "ADMIN_PROTECTED_NO_CALL") hxStrings.callAdminBlockedMsg else hxStrings.callFollowRequiredMsg
+                    scope.launch { snackbarHostState.showSnackbar(msg) }
+                } else {
+                    activeCallSession = Triple(peer, mode, videoAllowed && decision.videoAllowed)
+                }
+            },
+            onBack = { activeMemberProfileUid = null }
+        )
+    }
+
+    // ---------------- Expanded Feature Overlays ----------------
+    val displayBalanceJl = (effectiveJlBalance + sessionDrawJlDelta).coerceAtLeast(0L)
+    val displayDrawTickets = ((ecoWallet?.drawTickets ?: 0L) + ecoDrawTickets + sessionDrawTicketDelta).coerceAtLeast(0L)
+    val displayRareTokens = ((ecoWallet?.rareTokens ?: 0L) + ecoRareTokens + sessionDrawRareDelta).coerceAtLeast(0L)
+
+    if (showInAppThemes) {
+        com.example.ui.screens.InAppThemesDialog(
+            selectedLanguage = selectedLanguage,
+            currentRole = currentUserRole,
+            isTeamManager = com.example.data.isTeamManagerKey(currentAthlete.role),
+            isVerifiedAdmin = isAdminEmail,
+            activeThemeKey = activeInAppThemePref,
+            ownedThemeKeys = ownedInAppThemesPref,
+            balanceJl = displayBalanceJl,
+            onSelectOrPurchase = { preset, isAlreadyOwned ->
+                scope.launch {
+                    if (!isAlreadyOwned && preset.costJl > 0L && !isAdminEmail) {
+                        // Server mirror: real purchase must run via atomic Firestore transaction checking balance.
+                        sessionDrawJlDelta -= preset.costJl
+                        jpPrefs.addOwnedInAppTheme(preset.key)
+                    }
+                    jpPrefs.setActiveInAppTheme(preset.key)
+                    showInAppThemes = false
+                }
+            },
+            onDismiss = { showInAppThemes = false }
+        )
+    }
+
+    if (showRemoteController) {
+        com.example.ui.screens.RemoteControllerScreen(
+            selectedLanguage = selectedLanguage,
+            currentUid = currentUserId,
+            capability = com.example.data.RemoteControllerPolicy.resolveCapability(
+                role = currentUserRole,
+                overrides = currentAthlete.featureOverrides,
+                isTeamManager = com.example.data.isTeamManagerKey(currentAthlete.role),
+                isVerifiedAdmin = isAdminEmail
+            ),
+            onBack = { showRemoteController = false }
+        )
+    }
+
+    if (showLiveGames) {
+        val playerSafeName = remember(currentAthlete) {
+            with(currentAthlete) {
+                val clean = displayName.trim()
+                if (clean.isNotBlank() && !clean.contains("@")) clean
+                else handle.trim().removePrefix("@").takeIf { it.isNotBlank() && !it.contains("@") } ?: "JLSN Member"
+            }
+        }
+        com.example.ui.screens.LiveGamesHubScreen(
+            selectedLanguage = selectedLanguage,
+            playerDisplayName = playerSafeName,
+            gamesEnabled = liveGamesEnabledPref,
+            isVerifiedAdmin = isAdminEmail,
+            onAdminToggleGames = { en ->
+                scope.launch {
+                    jpPrefs.setLiveGamesEnabled(en)
+                    adminViewModel.recordCustomAudit(currentAthlete, "LIVE_GAMES_SWITCH", "live_games", "enabled=$en")
+                }
+            },
+            onBack = { showLiveGames = false }
+        )
+    }
+
+    if (showFourDraws) {
+        com.example.ui.screens.FourDrawsDetailScreen(
+            selectedLanguage = selectedLanguage,
+            balanceJl = displayBalanceJl,
+            drawTickets = displayDrawTickets,
+            rareTokens = displayRareTokens,
+            onApplyLocalDrawResult = { result ->
+                // Server mirror: production roll executes inside atomic Cloud Function transaction.
+                sessionDrawJlDelta = (sessionDrawJlDelta + result.jlDelta).coerceAtLeast(-effectiveJlBalance)
+                sessionDrawTicketDelta = (sessionDrawTicketDelta + result.ticketDelta)
+                sessionDrawRareDelta = (sessionDrawRareDelta + result.rareTokenDelta).coerceAtLeast(0L)
+            },
+            onBack = { showFourDraws = false }
+        )
+    }
+
+    if (showBadgeStudio && isAdminEmail) {
+        com.example.ui.screens.BadgeStudioDialog(
+            selectedLanguage = selectedLanguage,
+            badges = officialBadges,
+            targetMemberUid = activeMemberProfileUid ?: currentUserId,
+            isVerifiedAdmin = isAdminEmail,
+            onUpdateBadges = { updated ->
+                scope.launch {
+                    jpPrefs.saveCustomBadgesRaw(com.example.data.ExpandedStoreCodec.encodeBadges(updated))
+                    adminViewModel.recordCustomAudit(currentAthlete, "BADGE_STUDIO_UPDATE", "badges", "count=${updated.size}")
+                }
+            },
+            onDismiss = { showBadgeStudio = false }
+        )
+    }
+
+    activeCallSession?.let { (peer, mode, videoAllowed) ->
+        val peerUid = peer.userId.ifBlank { peer.id }
+        com.example.ui.screens.VoiceVideoCallScreen(
+            selectedLanguage = selectedLanguage,
+            targetProfile = peer,
+            initialMode = mode,
+            videoAllowedByPolicy = videoAllowed,
+            targetIsAdmin = com.example.data.isJlnsAdminTarget(peer, peerUid, jlnsAdminUids),
+            onHangUp = { activeCallSession = null }
         )
     }
 }

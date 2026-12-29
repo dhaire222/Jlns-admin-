@@ -85,15 +85,19 @@ fun ExploreScreen(
     onAskAiForAthlete: ((AthleteProfile) -> Unit)? = null,
     onToggleFollowProfile: ((AthleteProfile, Boolean) -> Unit)? = null,
     onRecordProfileVisit: ((AthleteProfile) -> Unit)? = null,
+    onOpenMemberProfile: ((AthleteProfile) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
+    val px = remember(strings.language) { com.example.localization.profileExperienceStringsFor(strings.language) }
     var query by remember { mutableStateOf("") }
     var selectedDiscipline by remember { mutableStateOf<TrackDiscipline?>(null) }
     var roleFilter by remember { mutableStateOf("ALL") } // ALL, COACH, RUNNER, VERIFIED
     var activeOnly by remember { mutableStateOf(false) }
     var focusedPost by remember { mutableStateOf<Post?>(null) }
     var focusedAthlete by remember { mutableStateOf<AthleteProfile?>(null) }
+    var visiblePostsLimit by remember { mutableStateOf(18) }
+    var visibleAthletesLimit by remember { mutableStateOf(12) }
 
     val allPosts = (postsState as? UiState.Success)?.data.orEmpty()
     val allAthletes = (athletesState as? UiState.Success)?.data.orEmpty()
@@ -150,7 +154,13 @@ fun ExploreScreen(
         }
     }
 
-    val chunkedRows = remember(filteredPosts) { filteredPosts.chunked(3) }
+    val visibleAthletes = remember(filteredAthletes, visibleAthletesLimit) {
+        filteredAthletes.take(visibleAthletesLimit)
+    }
+    val visiblePosts = remember(filteredPosts, visiblePostsLimit) {
+        filteredPosts.take(visiblePostsLimit)
+    }
+    val chunkedRows = remember(visiblePosts) { visiblePosts.chunked(3) }
 
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
@@ -251,9 +261,10 @@ fun ExploreScreen(
                 item(key = "athletes_row") {
                     LazyRow(
                         contentPadding = PaddingValues(horizontal = 14.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        items(filteredAthletes, key = { it.userId.ifBlank { it.id } }) { athlete ->
+                        items(visibleAthletes, key = { it.userId.ifBlank { it.id } }) { athlete ->
                             val targetUid = athlete.userId.ifBlank { athlete.id }
                             val isMe = targetUid == currentUserId
                             val isFollowing = followingIds.contains(targetUid)
@@ -269,10 +280,26 @@ fun ExploreScreen(
                                 onMessage = { onMessageAthlete(targetUid) },
                                 onAskAi = onAskAiForAthlete?.let { cb -> { cb(athlete) } },
                                 onOpenProfile = {
-                                    focusedAthlete = athlete
                                     if (!isMe) onRecordProfileVisit?.invoke(athlete)
+                                    if (onOpenMemberProfile != null) {
+                                        onOpenMemberProfile(athlete)
+                                    } else {
+                                        focusedAthlete = athlete
+                                    }
                                 }
                             )
+                        }
+                        if (filteredAthletes.size > visibleAthletesLimit) {
+                            item(key = "load_more_athletes") {
+                                OutlinedButton(
+                                    onClick = { visibleAthletesLimit += 12 },
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("explore_load_more_athletes")
+                                ) {
+                                    Text(px.loadMoreLabel)
+                                }
+                            }
                         }
                     }
                     Spacer(Modifier.height(16.dp))
@@ -345,6 +372,20 @@ fun ExploreScreen(
                         }
                     }
                 }
+                if (filteredPosts.size > visiblePostsLimit) {
+                    item(key = "explore_load_more_posts") {
+                        OutlinedButton(
+                            onClick = { visiblePostsLimit += 18 },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                                .height(48.dp)
+                                .testTag("explore_load_more_posts")
+                        ) {
+                            Text(px.loadMoreLabel)
+                        }
+                    }
+                }
             }
         }
     }
@@ -393,7 +434,13 @@ fun ExploreScreen(
                         onDeletePost = {
                             onDeletePost(freshPost)
                             focusedPost = null
-                        }
+                        },
+                        onAuthorClick = if (onOpenMemberProfile != null && authorProfile != null) {
+                            {
+                                focusedPost = null
+                                onOpenMemberProfile(authorProfile)
+                            }
+                        } else null
                     )
                 }
             }

@@ -136,6 +136,14 @@ fun AdminConsoleScreen(
     onAdminReviewResult: (com.example.data.TeamResultItem, String, String) -> Unit = { _, _, _ -> },
     initialTab: Int = 0,
     displayModePaused: Boolean = false,
+    liveGamesEnabled: Boolean = true,
+    onToggleLiveGames: (Boolean) -> Unit = {},
+    onOpenBadgeStudio: () -> Unit = {},
+    onOpenThemesManager: () -> Unit = {},
+    onOpenDrawsOverview: () -> Unit = {},
+    marketReviewProcessingIds: Set<String> = emptySet(),
+    marketReviewError: String? = null,
+    onClearMarketReviewError: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     BackHandler(onBack = onDismiss)
@@ -263,6 +271,53 @@ fun AdminConsoleScreen(
                             value = auditLogs.size.toString(),
                             accent = LaneTeal
                         )
+                    }
+                }
+
+                // Exclusive jlns-admin quick actions: Badge Studio, Themes Manager, Live Games kill-switch, Draws
+                if (hasLiveAccess) {
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        item {
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = onOpenBadgeStudio,
+                                modifier = Modifier.height(48.dp).testTag("admin_open_badge_studio_btn")
+                            ) { Text("Badges Studio", maxLines = 1) }
+                        }
+                        item {
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = onOpenThemesManager,
+                                modifier = Modifier.height(48.dp).testTag("admin_open_themes_btn")
+                            ) { Text("Themes", maxLines = 1) }
+                        }
+                        item {
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = onOpenDrawsOverview,
+                                modifier = Modifier.height(48.dp).testTag("admin_open_draws_btn")
+                            ) { Text("4 Draws", maxLines = 1) }
+                        }
+                        item {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text("Games", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                                    Switch(
+                                        checked = liveGamesEnabled,
+                                        onCheckedChange = onToggleLiveGames,
+                                        modifier = Modifier.testTag("admin_console_games_switch")
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -395,9 +450,13 @@ fun AdminConsoleScreen(
                                     marketListings = adminMarketListings,
                                     newsItems = adminTeamNews,
                                     resultItems = adminTeamResults,
+                                    isJlnsAdmin = hasLiveAccess,
+                                    processingIds = marketReviewProcessingIds,
+                                    inlineError = marketReviewError,
                                     onReviewListing = onAdminReviewListing,
                                     onReviewNews = onAdminReviewNews,
-                                    onReviewResult = onAdminReviewResult
+                                    onReviewResult = onAdminReviewResult,
+                                    onClearError = onClearMarketReviewError
                                 )
                             }
                         }

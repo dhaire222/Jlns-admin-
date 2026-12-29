@@ -47,6 +47,21 @@ class PreferencesRepository(private val context: Context) {
     private val keyVisitorLogEnabled = booleanPreferencesKey("visitor_log_enabled")
     private val keyLuxuryEffectsEnabled = booleanPreferencesKey("luxury_effects_enabled")
     private val keyPendingReferralCode = stringPreferencesKey("pending_referral_code")
+    // Sticky Profile Experience preferences (never cleared on tab switch, restart, or plan expiry)
+    private val keyAvatar3dEnabled = booleanPreferencesKey("avatar_3d_mode_enabled")
+    private val keyMediaQuality = stringPreferencesKey("media_quality_preset")
+    private val keyStartTab = stringPreferencesKey("preferred_start_tab")
+    private val keyVipFrameEnabled = booleanPreferencesKey("vip_frame_enabled")
+    private val keyStoryNotesRaw = stringPreferencesKey("sticky_story_notes_raw")
+    private val keyChatWallpapersRaw = stringPreferencesKey("sticky_chat_wallpapers_raw")
+    private val keyMutedUidsRaw = stringPreferencesKey("sticky_muted_uids_raw")
+    private val keyBlockedUidsRaw = stringPreferencesKey("sticky_blocked_uids_raw")
+    // Expanded sticky preferences (themes, kill-switch cache, badges cache, optional activity indicator)
+    private val keyActiveInAppTheme = stringPreferencesKey("active_in_app_theme")
+    private val keyOwnedInAppThemesRaw = stringPreferencesKey("owned_in_app_themes_raw")
+    private val keyLiveGamesEnabled = booleanPreferencesKey("live_games_enabled")
+    private val keyCustomBadgesRaw = stringPreferencesKey("custom_badges_raw")
+    private val keyActivityIndicatorEnabled = booleanPreferencesKey("activity_indicator_enabled")
 
     val languageFlow: Flow<AppLanguage> = context.jlsnPrefsDataStore.data.map { prefs ->
         AppLanguage.fromCode(prefs[keyLanguage])
@@ -182,6 +197,59 @@ class PreferencesRepository(private val context: Context) {
 
     val pendingReferralCodeFlow: Flow<String> = context.jlsnPrefsDataStore.data.map { prefs ->
         prefs[keyPendingReferralCode].orEmpty()
+    }
+
+    val avatar3dEnabledFlow: Flow<Boolean> = context.jlsnPrefsDataStore.data.map { prefs ->
+        prefs[keyAvatar3dEnabled] ?: false
+    }
+
+    val mediaQualityFlow: Flow<String> = context.jlsnPrefsDataStore.data.map { prefs ->
+        prefs[keyMediaQuality] ?: "STANDARD"
+    }
+
+    val startTabFlow: Flow<String> = context.jlsnPrefsDataStore.data.map { prefs ->
+        prefs[keyStartTab] ?: "FEED"
+    }
+
+    val vipFrameEnabledFlow: Flow<Boolean> = context.jlsnPrefsDataStore.data.map { prefs ->
+        prefs[keyVipFrameEnabled] ?: true
+    }
+
+    val storyNotesRawFlow: Flow<String> = context.jlsnPrefsDataStore.data.map { prefs ->
+        prefs[keyStoryNotesRaw].orEmpty()
+    }
+
+    val chatWallpapersRawFlow: Flow<String> = context.jlsnPrefsDataStore.data.map { prefs ->
+        prefs[keyChatWallpapersRaw].orEmpty()
+    }
+
+    val mutedUidsFlow: Flow<Set<String>> = context.jlsnPrefsDataStore.data.map { prefs ->
+        prefs[keyMutedUidsRaw].orEmpty().split(",").map { it.trim() }.filter { it.isNotBlank() }.toSet()
+    }
+
+    val blockedUidsFlow: Flow<Set<String>> = context.jlsnPrefsDataStore.data.map { prefs ->
+        prefs[keyBlockedUidsRaw].orEmpty().split(",").map { it.trim() }.filter { it.isNotBlank() }.toSet()
+    }
+
+    val activeInAppThemeFlow: Flow<String> = context.jlsnPrefsDataStore.data.map { prefs ->
+        prefs[keyActiveInAppTheme] ?: "DEFAULT"
+    }
+
+    val ownedInAppThemesFlow: Flow<Set<String>> = context.jlsnPrefsDataStore.data.map { prefs ->
+        val raw = prefs[keyOwnedInAppThemesRaw].orEmpty()
+        (raw.split(",").map { it.trim() }.filter { it.isNotBlank() } + "DEFAULT").toSet()
+    }
+
+    val liveGamesEnabledFlow: Flow<Boolean> = context.jlsnPrefsDataStore.data.map { prefs ->
+        prefs[keyLiveGamesEnabled] ?: true
+    }
+
+    val customBadgesRawFlow: Flow<String> = context.jlsnPrefsDataStore.data.map { prefs ->
+        prefs[keyCustomBadgesRaw] ?: ""
+    }
+
+    val activityIndicatorEnabledFlow: Flow<Boolean> = context.jlsnPrefsDataStore.data.map { prefs ->
+        prefs[keyActivityIndicatorEnabled] ?: true
     }
 
     suspend fun setLanguage(language: AppLanguage) {
@@ -341,5 +409,70 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setPendingReferralCode(code: String) {
         context.jlsnPrefsDataStore.edit { it[keyPendingReferralCode] = code.trim().uppercase() }
+    }
+
+    suspend fun setAvatar3dEnabled(enabled: Boolean) {
+        context.jlsnPrefsDataStore.edit { it[keyAvatar3dEnabled] = enabled }
+    }
+
+    suspend fun setMediaQuality(presetKey: String) {
+        context.jlsnPrefsDataStore.edit { it[keyMediaQuality] = presetKey }
+    }
+
+    suspend fun setStartTab(tabKey: String) {
+        context.jlsnPrefsDataStore.edit { it[keyStartTab] = tabKey }
+    }
+
+    suspend fun setVipFrameEnabled(enabled: Boolean) {
+        context.jlsnPrefsDataStore.edit { it[keyVipFrameEnabled] = enabled }
+    }
+
+    suspend fun saveStoryNotesRaw(raw: String) {
+        context.jlsnPrefsDataStore.edit { it[keyStoryNotesRaw] = raw }
+    }
+
+    suspend fun saveChatWallpapersRaw(raw: String) {
+        context.jlsnPrefsDataStore.edit { it[keyChatWallpapersRaw] = raw }
+    }
+
+    suspend fun toggleMutedUid(uid: String) {
+        context.jlsnPrefsDataStore.edit { prefs ->
+            val current = prefs[keyMutedUidsRaw].orEmpty().split(",").map { it.trim() }.filter { it.isNotBlank() }.toMutableSet()
+            if (!current.add(uid)) current.remove(uid)
+            prefs[keyMutedUidsRaw] = current.joinToString(",")
+        }
+    }
+
+    suspend fun toggleBlockedUid(uid: String) {
+        context.jlsnPrefsDataStore.edit { prefs ->
+            val current = prefs[keyBlockedUidsRaw].orEmpty().split(",").map { it.trim() }.filter { it.isNotBlank() }.toMutableSet()
+            if (!current.add(uid)) current.remove(uid)
+            prefs[keyBlockedUidsRaw] = current.joinToString(",")
+        }
+    }
+
+    suspend fun setActiveInAppTheme(themeKey: String) {
+        context.jlsnPrefsDataStore.edit { it[keyActiveInAppTheme] = themeKey }
+    }
+
+    suspend fun addOwnedInAppTheme(themeKey: String) {
+        context.jlsnPrefsDataStore.edit { prefs ->
+            val current = prefs[keyOwnedInAppThemesRaw].orEmpty().split(",").map { it.trim() }.filter { it.isNotBlank() }.toMutableSet()
+            current.add("DEFAULT")
+            current.add(themeKey)
+            prefs[keyOwnedInAppThemesRaw] = current.joinToString(",")
+        }
+    }
+
+    suspend fun setLiveGamesEnabled(enabled: Boolean) {
+        context.jlsnPrefsDataStore.edit { it[keyLiveGamesEnabled] = enabled }
+    }
+
+    suspend fun saveCustomBadgesRaw(raw: String) {
+        context.jlsnPrefsDataStore.edit { it[keyCustomBadgesRaw] = raw }
+    }
+
+    suspend fun setActivityIndicatorEnabled(enabled: Boolean) {
+        context.jlsnPrefsDataStore.edit { it[keyActivityIndicatorEnabled] = enabled }
     }
 }

@@ -246,12 +246,34 @@ class MarketAndNewsRepository(
             val adminUid = requireUid()
             val cleanReason = reason.trim().take(240)
             require(cleanReason.length >= 3) { "Reason required (min 3 chars)" }
+            require(listing.id.isNotBlank()) { "Invalid listing ID" }
 
             val ref = db.collection("market_listings").document(listing.id)
-            val auditRef = db.collection("audit_logs").document()
             val nextStatus = if (approve) "approved" else "rejected"
+            // Deterministic Idempotency Key (safe for Firestore doc ID, zero duplicate audit logs on retry)
+            val idempotencyKey = "mkt_${listing.id}_${nextStatus}_${cleanReason.hashCode().toUInt().toString(16)}"
+                .replace(Regex("[^A-Za-z0-9_-]"), "_")
+                .take(100)
+            val auditRef = db.collection("audit_logs").document(idempotencyKey)
+            val safeTargetLabel = listing.title.trim().ifBlank { listing.id }.take(120)
+            val safeActorName = actor.displayName.trim().ifBlank { "jlns-admin" }.take(60)
+            val safeDetails = "idem=$idempotencyKey | seller=${listing.sellerUid} | $cleanReason".take(300)
 
+            // Note: jlns-admin is explicitly allowed to approve/publish or reject even its own listing (no self-block).
+            // Server enforcement is mirrored identically inside /firestore.rules (isJlnsAdmin()).
             db.runTransaction { tx ->
+                val listingSnap = tx.get(ref)
+                if (!listingSnap.exists()) {
+                    throw IllegalStateException("Listing no longer exists")
+                }
+                val auditSnap = tx.get(auditRef)
+                val alreadyApplied = listingSnap.getString("status") == nextStatus &&
+                    listingSnap.getString("reviewReason") == cleanReason &&
+                    listingSnap.getString("reviewedByUid") == adminUid
+                if (alreadyApplied && auditSnap.exists()) {
+                    return@runTransaction
+                }
+
                 tx.update(
                     ref,
                     mapOf(
@@ -261,19 +283,22 @@ class MarketAndNewsRepository(
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )
-                tx.set(
-                    auditRef,
-                    mapOf(
-                        "team" to "JLSN",
-                        "actorUid" to adminUid,
-                        "actorName" to actor.displayName.ifBlank { "jlns-admin" }.take(60),
-                        "actorRole" to JlsnRole.ADMIN.key,
-                        "actionType" to "MARKET_$nextStatus".uppercase(),
-                        "targetLabel" to listing.title.take(120),
-                        "details" to "seller=${listing.sellerUid} | $cleanReason".take(300),
-                        "createdAt" to FieldValue.serverTimestamp()
+                if (!auditSnap.exists()) {
+                    // Keys match firestore.rules /audit_logs hasOnly(...) constraint exactly.
+                    tx.set(
+                        auditRef,
+                        mapOf(
+                            "team" to "JLSN",
+                            "actorUid" to adminUid,
+                            "actorName" to safeActorName,
+                            "actorRole" to JlsnRole.ADMIN.key,
+                            "actionType" to "MARKET_${nextStatus.uppercase()}",
+                            "targetLabel" to safeTargetLabel,
+                            "details" to safeDetails,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
                     )
-                )
+                }
             }.await()
             Result.success(Unit)
         } catch (e: CancellationException) {

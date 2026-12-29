@@ -26,18 +26,30 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.HighQuality
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -55,6 +67,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import com.example.data.AthleteProfile
 import com.example.data.Conversation
 import com.example.data.DirectMessage
@@ -84,6 +97,13 @@ fun MessagesScreen(
     jlnsPlusActive: Boolean = false,
     ghostChatEnabled: Boolean = false,
     chatFontKey: String = "DEFAULT",
+    adminUids: Set<String> = emptySet(),
+    chatWallpapers: Map<String, String> = emptyMap(),
+    mediaQualityKey: String = "STANDARD",
+    onSetChatWallpaper: (peerUid: String, presetKey: String) -> Unit = { _, _ -> },
+    onChangeMediaQuality: (String) -> Unit = {},
+    onOpenPeerProfile: ((String) -> Unit)? = null,
+    onShowToast: (String) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     BackHandler {
@@ -93,8 +113,13 @@ fun MessagesScreen(
     val athletesMap = remember(athletes) {
         athletes.associateBy { it.userId.ifBlank { it.id } }
     }
-    val teammates = remember(athletes, currentUserId) {
-        athletes.filter { it.userId.ifBlank { it.id } != currentUserId }
+    val teammates = remember(athletes, currentUserId, adminUids) {
+        athletes.filter {
+            val uid = it.userId.ifBlank { it.id }
+            uid != currentUserId &&
+                (currentUserId == com.example.data.SuperAdminPolicy.SUPER_ADMIN_UID ||
+                    !com.example.data.isJlnsAdminTarget(it, uid, adminUids))
+        }
     }
 
     Surface(
@@ -137,7 +162,14 @@ fun MessagesScreen(
                 apexCustomization = apexCustomization,
                 onSwitchApexSlot = onSwitchApexSlot,
                 jlnsPlusActive = jlnsPlusActive,
-                chatFontKey = chatFontKey
+                chatFontKey = chatFontKey,
+                adminUids = adminUids,
+                selectedWallpaperKey = chatWallpapers[activePeerUid] ?: "DEFAULT",
+                mediaQualityKey = mediaQualityKey,
+                onSetWallpaper = { presetKey -> onSetChatWallpaper(activePeerUid, presetKey) },
+                onChangeMediaQuality = onChangeMediaQuality,
+                onOpenPeerProfile = onOpenPeerProfile?.let { cb -> { cb(activePeerUid) } },
+                onShowToast = onShowToast
             )
         }
     }
@@ -404,15 +436,57 @@ private fun DirectChatView(
     apexCustomization: com.example.ui.components.ApexCustomizationState = com.example.ui.components.ApexCustomizationState(),
     onSwitchApexSlot: (String) -> Unit = {},
     jlnsPlusActive: Boolean = false,
-    chatFontKey: String = "DEFAULT"
+    chatFontKey: String = "DEFAULT",
+    adminUids: Set<String> = emptySet(),
+    selectedWallpaperKey: String = "DEFAULT",
+    mediaQualityKey: String = "STANDARD",
+    onSetWallpaper: (String) -> Unit = {},
+    onChangeMediaQuality: (String) -> Unit = {},
+    onOpenPeerProfile: (() -> Unit)? = null,
+    onShowToast: (String) -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
     val finalStrings = remember(strings.language) { com.example.localization.finalPackageStringsFor(strings.language) }
     val updStrings = remember(strings.language) { com.example.localization.updatePackageStringsFor(strings.language) }
+    val px = remember(strings.language) { com.example.localization.profileExperienceStringsFor(strings.language) }
     var draft by remember(peerUid) { mutableStateOf("") }
     var reportTargetMsg by remember { mutableStateOf<DirectMessage?>(null) }
+    var showVoiceRecorder by remember(peerUid) { mutableStateOf(false) }
+    var showSongDialog by remember(peerUid) { mutableStateOf(false) }
+    var showWallpaperMenu by remember { mutableStateOf(false) }
+    var showQualityMenu by remember { mutableStateOf(false) }
+    var visibleMessagesLimit by remember(peerUid) { mutableStateOf(40) }
     val listState = rememberLazyListState()
-    val messages = (messagesState as? UiState.Success)?.data.orEmpty()
+    val allMessages = (messagesState as? UiState.Success)?.data.orEmpty()
+    val messages = remember(allMessages, visibleMessagesLimit) {
+        if (allMessages.size > visibleMessagesLimit) allMessages.takeLast(visibleMessagesLimit) else allMessages
+    }
+    val hasOlderMessages = allMessages.size > messages.size
+    val isTargetProtectedAdmin = remember(peer, peerUid, adminUids, currentUserId) {
+        currentUserId != com.example.data.SuperAdminPolicy.SUPER_ADMIN_UID &&
+            com.example.data.isJlnsAdminTarget(peer, peerUid, adminUids)
+    }
+    val wallpaper = remember(selectedWallpaperKey) {
+        com.example.data.ChatWallpaperPreset.fromKey(selectedWallpaperKey)
+    }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val photoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null && !isTargetProtectedAdmin) {
+            onSendMessage("[JLNS_MEDIA:$mediaQualityKey] ${px.attachPhotoBtn}")
+            // Save optional copy using zero-broad-permission Scoped Storage (MediaStore).
+            scope.launch {
+                com.example.data.ScopedMediaHelper.saveImageCopyToScopedGallery(
+                    context = context.applicationContext,
+                    sourceUri = uri
+                ).onSuccess {
+                    onShowToast(px.mediaSavedMsg)
+                }
+            }
+        }
+    }
 
     LaunchedEffect(messages.size) {
         if (messages.isNotEmpty()) {
@@ -437,41 +511,84 @@ private fun DirectChatView(
                     contentDescription = strings.close
                 )
             }
-            AthleteAvatar(
-                name = peerName,
-                avatarPreset = peer?.avatarPreset ?: "navy",
-                avatarBase64 = peer?.avatarBase64,
-                size = 40.dp,
-                hasStoryRing = isPeerCoach
-            )
-            Spacer(Modifier.width(10.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Text(
-                        text = peerName,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    if (isPeerCoach) {
-                        CoachVerifiedBadge(label = strings.coachBadge)
-                    } else {
-                        VerifiedJlsnBadge()
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .then(
+                        if (onOpenPeerProfile != null) {
+                            Modifier.clickable(onClick = onOpenPeerProfile)
+                        } else Modifier
+                    ),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AthleteAvatar(
+                    name = peerName,
+                    avatarPreset = peer?.avatarPreset ?: "navy",
+                    avatarBase64 = peer?.avatarBase64,
+                    size = 40.dp,
+                    hasStoryRing = isPeerCoach
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text(
+                            text = peerName,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (isPeerCoach) {
+                            CoachVerifiedBadge(label = strings.coachBadge)
+                        } else {
+                            VerifiedJlsnBadge()
+                        }
+                    }
+                    peer?.let {
+                        Text(
+                            text = "@${it.handle.ifBlank { "jlsn" }} • ${strings.disciplineLabel(TrackDiscipline.fromKey(it.specialty))}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
-                peer?.let {
-                    Text(
-                        text = "@${it.handle.ifBlank { "jlsn" }} • ${strings.disciplineLabel(TrackDiscipline.fromKey(it.specialty))}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+            }
+            Box {
+                IconButton(onClick = { showWallpaperMenu = true }, modifier = Modifier.testTag("chat_wallpaper_btn")) {
+                    Icon(Icons.Filled.Wallpaper, contentDescription = px.chatWallpaperTitle, tint = com.example.ui.theme.StadiumGold)
+                }
+                DropdownMenu(expanded = showWallpaperMenu, onDismissRequest = { showWallpaperMenu = false }) {
+                    com.example.data.ChatWallpaperPreset.entries.forEach { preset ->
+                        DropdownMenuItem(
+                            text = { Text(px.wallpaperLabel(preset), fontWeight = if (preset == wallpaper) FontWeight.Bold else FontWeight.Normal) },
+                            onClick = {
+                                showWallpaperMenu = false
+                                onSetWallpaper(preset.key)
+                            }
+                        )
+                    }
+                }
+            }
+            Box {
+                IconButton(onClick = { showQualityMenu = true }, modifier = Modifier.testTag("chat_quality_btn")) {
+                    Icon(Icons.Filled.HighQuality, contentDescription = px.mediaQualityTitle, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                DropdownMenu(expanded = showQualityMenu, onDismissRequest = { showQualityMenu = false }) {
+                    com.example.data.MediaQualityPreset.entries.forEach { q ->
+                        DropdownMenuItem(
+                            text = { Text(px.mediaQualityLabel(q), fontWeight = if (q.key == mediaQualityKey) FontWeight.Bold else FontWeight.Normal) },
+                            onClick = {
+                                showQualityMenu = false
+                                onChangeMediaQuality(q.key)
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -486,6 +603,14 @@ private fun DirectChatView(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .background(
+                    androidx.compose.ui.graphics.Brush.verticalGradient(
+                        listOf(
+                            androidx.compose.ui.graphics.Color(wallpaper.topHex),
+                            androidx.compose.ui.graphics.Color(wallpaper.bottomHex)
+                        )
+                    )
+                )
         ) {
             when (messagesState) {
                 is UiState.Loading -> {
@@ -525,6 +650,18 @@ private fun DirectChatView(
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            if (hasOlderMessages) {
+                                item(key = "load_older_messages") {
+                                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                        OutlinedButton(
+                                            onClick = { visibleMessagesLimit += 30 },
+                                            modifier = Modifier.height(48.dp).testTag("chat_load_older_btn")
+                                        ) {
+                                            Text(px.loadMoreLabel)
+                                        }
+                                    }
+                                }
+                            }
                             items(messages, key = { it.id }) { msg ->
                                 val isMine = msg.senderUid == currentUserId
                                 Row(
@@ -585,27 +722,44 @@ private fun DirectChatView(
                                         Column(
                                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
                                         ) {
-                                            val msgFont = remember(msg.fontStyle, isMine, jlnsPlusActive, chatFontKey) {
-                                                val key = when {
-                                                    !msg.fontStyle.isNullOrBlank() -> msg.fontStyle
-                                                    isMine && jlnsPlusActive -> chatFontKey
-                                                    else -> "DEFAULT"
+                                            val voiceSec = remember(msg.text) { com.example.data.VoiceNotePolicy.parseVoiceDurationSec(msg.text) }
+                                            val songRef = remember(msg.text) { com.example.data.VoiceNotePolicy.parseSongMessage(msg.text) }
+                                            when {
+                                                voiceSec != null -> {
+                                                    com.example.ui.components.VoiceNoteBubble(
+                                                        durationSec = voiceSec,
+                                                        caption = com.example.data.VoiceNotePolicy.stripVoiceTag(msg.text),
+                                                        isMine = isMine,
+                                                        s = px
+                                                    )
                                                 }
-                                                com.example.data.JlnsPlusFontStyle.fromKey(key)
+                                                songRef != null -> {
+                                                    com.example.ui.components.ExternalSongChip(song = songRef, s = px)
+                                                }
+                                                else -> {
+                                                    val msgFont = remember(msg.fontStyle, isMine, jlnsPlusActive, chatFontKey) {
+                                                        val key = when {
+                                                            !msg.fontStyle.isNullOrBlank() -> msg.fontStyle
+                                                            isMine && jlnsPlusActive -> chatFontKey
+                                                            else -> "DEFAULT"
+                                                        }
+                                                        com.example.data.JlnsPlusFontStyle.fromKey(key)
+                                                    }
+                                                    Text(
+                                                        text = msg.text,
+                                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                                            fontFamily = msgFont.fontFamily,
+                                                            fontWeight = msgFont.fontWeight,
+                                                            fontStyle = msgFont.fontStyle
+                                                        ),
+                                                        color = if (isMine) {
+                                                            MaterialTheme.colorScheme.onPrimary
+                                                        } else {
+                                                            MaterialTheme.colorScheme.onSurface
+                                                        }
+                                                    )
+                                                }
                                             }
-                                            Text(
-                                                text = msg.text,
-                                                style = MaterialTheme.typography.bodyMedium.copy(
-                                                    fontFamily = msgFont.fontFamily,
-                                                    fontWeight = msgFont.fontWeight,
-                                                    fontStyle = msgFont.fontStyle
-                                                ),
-                                                color = if (isMine) {
-                                                    MaterialTheme.colorScheme.onPrimary
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurface
-                                                }
-                                            )
                                             Spacer(Modifier.height(3.dp))
                                             Text(
                                                 text = formatRelativeTime(msg.createdAt, strings),
@@ -640,48 +794,111 @@ private fun DirectChatView(
         }
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surface)
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            OutlinedTextField(
-                value = draft,
-                onValueChange = { if (it.length <= 600) draft = it },
-                placeholder = { Text(strings.typeMessagePlaceholder) },
-                maxLines = 3,
-                shape = RoundedCornerShape(24.dp),
+        if (isTargetProtectedAdmin) {
+            Surface(
+                color = com.example.ui.theme.StadiumGold.copy(alpha = 0.14f),
                 modifier = Modifier
-                    .weight(1f)
-                    .testTag("dm_input_field")
-            )
-            Spacer(Modifier.width(8.dp))
-            IconButton(
-                onClick = {
-                    val text = draft.trim()
-                    if (text.isNotBlank()) {
-                        onSendMessage(text)
-                        draft = ""
-                    }
-                },
-                enabled = draft.trim().isNotBlank(),
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag("dm_send_button")
+                    .fillMaxWidth()
+                    .padding(12.dp)
+                    .border(1.dp, com.example.ui.theme.StadiumGold.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                    .testTag("chat_admin_protected_banner"),
+                shape = RoundedCornerShape(14.dp)
             ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.Send,
-                    contentDescription = strings.sendMessage,
-                    tint = if (draft.trim().isNotBlank()) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    }
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Filled.Lock, contentDescription = null, tint = com.example.ui.theme.StadiumGold)
+                    Text(px.adminProtectedNoDm, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                }
+            }
+        } else if (showVoiceRecorder) {
+            com.example.ui.components.VoiceNoteRecorderBar(
+                s = px,
+                onSendVoice = { durSec ->
+                    val safeDur = com.example.data.VoiceNotePolicy.validateDurationSec(durSec)
+                    onSendMessage(com.example.data.VoiceNotePolicy.encodeVoiceMessage(safeDur))
+                    showVoiceRecorder = false
+                },
+                onPermissionDenied = { msg -> onShowToast(msg) },
+                onCancel = { showVoiceRecorder = false }
+            )
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface)
+                    .padding(horizontal = 6.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = {
+                        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    },
+                    modifier = Modifier.testTag("dm_attach_photo_btn")
+                ) {
+                    Icon(Icons.Filled.AttachFile, contentDescription = px.attachPhotoBtn, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                IconButton(
+                    onClick = { showSongDialog = true },
+                    modifier = Modifier.testTag("dm_attach_song_btn")
+                ) {
+                    Icon(Icons.Filled.MusicNote, contentDescription = px.attachSongBtn, tint = com.example.ui.theme.StadiumGold)
+                }
+                IconButton(
+                    onClick = { showVoiceRecorder = true },
+                    modifier = Modifier.testTag("dm_voice_btn")
+                ) {
+                    Icon(Icons.Filled.Mic, contentDescription = px.voiceRecordBtn, tint = MaterialTheme.colorScheme.primary)
+                }
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { if (it.length <= 600) draft = it },
+                    placeholder = { Text(strings.typeMessagePlaceholder, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    maxLines = 3,
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("dm_input_field")
                 )
+                Spacer(Modifier.width(4.dp))
+                IconButton(
+                    onClick = {
+                        val text = draft.trim()
+                        if (text.isNotBlank()) {
+                            onSendMessage(text)
+                            draft = ""
+                        }
+                    },
+                    enabled = draft.trim().isNotBlank(),
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("dm_send_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Send,
+                        contentDescription = strings.sendMessage,
+                        tint = if (draft.trim().isNotBlank()) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                }
             }
         }
+    }
+
+    if (showSongDialog) {
+        com.example.ui.components.ExternalSongAttachmentDialog(
+            s = px,
+            onAttach = { song ->
+                onSendMessage(com.example.data.VoiceNotePolicy.encodeSongMessage(song))
+                showSongDialog = false
+            },
+            onDismiss = { showSongDialog = false }
+        )
     }
 
     reportTargetMsg?.let { target ->
