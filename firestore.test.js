@@ -1097,6 +1097,137 @@ test("Team operations: equipment, schedules, coach-only attendance, notes, and e
   await assertSucceeds(aliceDb.collection("emergency_contacts").where("team", "==", "JLSN").get());
 });
 
+test("JL economy, idempotency lock, subscription reminder flags, and exclusive jlns-admin grants", async () => {
+  const adminUid = "jlns_admin_uid";
+  const adminDb = testEnv.authenticatedContext(adminUid, {
+    email: "daiaareziouk86@gmail.com",
+    email_verified: true,
+  }).firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, {
+    email: "athlete@jlsn.example",
+    email_verified: true,
+  }).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, {
+    email: "other@jlsn.example",
+    email_verified: true,
+  }).firestore();
+  const now = pastTime(5000);
+
+  // Regular athlete cannot self-grant JL or write system_config
+  await assertFails(
+    aliceDb.collection("jl_wallets").doc(ALICE_UID).set({
+      team: "JLSN",
+      userId: ALICE_UID,
+      balance: 99999,
+      rareTokens: 50,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("system_config").doc("jlsn").set({ economyFrozen: false })
+  );
+
+  // Exclusive jlns-admin CAN grant wallet balance, rare tokens, and system config
+  await assertSucceeds(
+    adminDb.collection("jl_wallets").doc(ALICE_UID).set({
+      team: "JLSN",
+      userId: ALICE_UID,
+      balance: 250,
+      rareTokens: 2,
+      drawTickets: 1,
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("system_config").doc("jlsn").set({
+      economyFrozen: false,
+      lootEnabled: true,
+      rareTokenEnabled: true,
+      moderatorDiscountPct: 25,
+    })
+  );
+  await assertSucceeds(aliceDb.collection("jl_wallets").doc(ALICE_UID).get());
+  await assertFails(bobDb.collection("jl_wallets").doc(ALICE_UID).get());
+
+  // Idempotent daily task claim: uid_taskId_YYYY-MM-DD create-once
+  const claimId = `${ALICE_UID}_DAILY_LOGIN_2026-12-27`;
+  await assertSucceeds(
+    aliceDb.collection("jl_task_claims").doc(claimId).set({
+      team: "JLSN",
+      userId: ALICE_UID,
+      taskId: "DAILY_LOGIN",
+      dateKey: "2026-12-27",
+      amount: 10,
+      claimedAt: now,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("jl_task_claims").doc(claimId).update({ amount: 50 })
+  );
+  await assertFails(
+    aliceDb.collection("jl_task_claims").doc("wrong_key").set({
+      team: "JLSN",
+      userId: ALICE_UID,
+      taskId: "DAILY_LOGIN",
+      dateKey: "2026-12-27",
+      amount: 10,
+      claimedAt: now,
+    })
+  );
+
+  // Subscription: reminder3dSentAt & expiredNoticeSentAt strictly blocked even for admin client
+  await assertFails(
+    adminDb.collection("subscriptions").doc(ALICE_UID).set({
+      team: "JLSN",
+      userId: ALICE_UID,
+      tier: "PRO_JL",
+      reminder3dSentAt: now,
+    })
+  );
+  await assertSucceeds(
+    adminDb.collection("subscriptions").doc(ALICE_UID).set({
+      team: "JLSN",
+      userId: ALICE_UID,
+      tier: "PRO_JL",
+      displayModePaused: false,
+    })
+  );
+  await assertFails(
+    aliceDb.collection("subscriptions").doc(ALICE_UID).update({
+      reminder3dSentAt: now,
+      updatedAt: pastTime(1000),
+    })
+  );
+  await assertFails(
+    adminDb.collection("subscriptions").doc(ALICE_UID).update({
+      expiredNoticeSentAt: now,
+      updatedAt: pastTime(1000),
+    })
+  );
+  await assertSucceeds(
+    aliceDb.collection("subscriptions").doc(ALICE_UID).update({
+      displayModePaused: true,
+      updatedAt: pastTime(1000),
+    })
+  );
+
+  // Reels: create + like counter update; only author or jlns-admin can delete
+  await assertSucceeds(
+    aliceDb.collection("reels").doc("reel_1").set({
+      team: "JLSN",
+      authorUid: ALICE_UID,
+      caption: "400m hurdles drill",
+      likesCount: 0,
+      commentsCount: 0,
+      createdAt: now,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("reels").doc("reel_1").update({ likesCount: 1 })
+  );
+  await assertFails(bobDb.collection("reels").doc("reel_1").delete());
+  await assertSucceeds(adminDb.collection("reels").doc("reel_1").delete());
+});
+
+
 
 
 

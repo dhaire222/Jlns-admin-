@@ -26,6 +26,7 @@ data class AdminStrings(
     val roleAdmin: String,
     val roleCoach: String,
     val roleModerator: String,
+    val roleAthlete: String,
     val roleMember: String,
     val permissionsMatrixTitle: String,
     val roleUpdated: String,
@@ -94,6 +95,7 @@ data class AdminStrings(
         JlsnRole.ADMIN -> roleAdmin
         JlsnRole.COACH -> roleCoach
         JlsnRole.MODERATOR -> roleModerator
+        JlsnRole.ATHLETE -> roleAthlete
         JlsnRole.MEMBER -> roleMember
     }
 
@@ -121,6 +123,11 @@ data class AdminStrings(
             "ACCOUNT_REMOVED" -> "إزالة من الفريق"
             "ANNOUNCEMENT_PUBLISHED" -> "نشر تعميم رسمي"
             "CSV_EXPORTED" -> "تصدير CSV"
+            "BLUE_BADGE_UPDATED" -> "تعديل الشارة الزرقاء"
+            "FEATURE_OVERRIDES_UPDATED" -> "تعديل استثناءات الخانات"
+            "VIP_UPDATED" -> "تحديث عضوية VIP"
+            "PROFILE_VERIFICATION_VERIFIED" -> "تأكيد الملف الشخصي"
+            "PROFILE_VERIFICATION_REJECTED" -> "رفض تأكيد الملف"
             else -> actionType
         }
         AppLanguage.FR -> when (actionType) {
@@ -140,6 +147,11 @@ data class AdminStrings(
             "ACCOUNT_REMOVED" -> "Retiré de l'équipe"
             "ANNOUNCEMENT_PUBLISHED" -> "Annonce officielle"
             "CSV_EXPORTED" -> "Export CSV"
+            "BLUE_BADGE_UPDATED" -> "Badge bleu modifié"
+            "FEATURE_OVERRIDES_UPDATED" -> "Exceptions de sections"
+            "VIP_UPDATED" -> "Mise à jour VIP"
+            "PROFILE_VERIFICATION_VERIFIED" -> "Profil vérifié"
+            "PROFILE_VERIFICATION_REJECTED" -> "Vérification profil refusée"
             else -> actionType
         }
         AppLanguage.EN -> when (actionType) {
@@ -159,6 +171,11 @@ data class AdminStrings(
             "ACCOUNT_REMOVED" -> "Removed from Team"
             "ANNOUNCEMENT_PUBLISHED" -> "Official Bulletin"
             "CSV_EXPORTED" -> "CSV Exported"
+            "BLUE_BADGE_UPDATED" -> "Blue Badge Updated"
+            "FEATURE_OVERRIDES_UPDATED" -> "Feature Overrides Updated"
+            "VIP_UPDATED" -> "VIP Status Updated"
+            "PROFILE_VERIFICATION_VERIFIED" -> "Profile Verified"
+            "PROFILE_VERIFICATION_REJECTED" -> "Profile Verification Rejected"
             else -> actionType
         }
     }
@@ -184,6 +201,7 @@ fun adminStringsFor(language: AppLanguage): AdminStrings = when (language) {
         roleAdmin = "مدير",
         roleCoach = "مدرب موثّق",
         roleModerator = "مشرف",
+        roleAthlete = "رياضي",
         roleMember = "عضو",
         permissionsMatrixTitle = "مصفوفة الصلاحيات",
         roleUpdated = "تم تحديث دور المستخدم بنجاح",
@@ -263,6 +281,7 @@ fun adminStringsFor(language: AppLanguage): AdminStrings = when (language) {
         roleAdmin = "Admin",
         roleCoach = "Coach vérifié",
         roleModerator = "Modérateur",
+        roleAthlete = "Athlète",
         roleMember = "Membre",
         permissionsMatrixTitle = "Matrice des permissions",
         roleUpdated = "Rôle mis à jour avec succès",
@@ -342,6 +361,7 @@ fun adminStringsFor(language: AppLanguage): AdminStrings = when (language) {
         roleAdmin = "Admin",
         roleCoach = "Verified Coach",
         roleModerator = "Moderator",
+        roleAthlete = "Athlete",
         roleMember = "Member",
         permissionsMatrixTitle = "Permissions Matrix",
         roleUpdated = "User role updated successfully",

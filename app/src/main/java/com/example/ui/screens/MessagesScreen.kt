@@ -27,10 +27,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -76,6 +78,12 @@ fun MessagesScreen(
     onBackFromChat: () -> Unit,
     onSendMessage: (peerUid: String, peerName: String, text: String) -> Unit,
     onDeleteMessage: (conversationId: String, messageId: String) -> Unit,
+    onReportMessage: (DirectMessage, peerName: String, reason: String) -> Unit = { _, _, _ -> },
+    apexCustomization: com.example.ui.components.ApexCustomizationState = com.example.ui.components.ApexCustomizationState(),
+    onSwitchApexSlot: (String) -> Unit = {},
+    jlnsPlusActive: Boolean = false,
+    ghostChatEnabled: Boolean = false,
+    chatFontKey: String = "DEFAULT",
     onDismiss: () -> Unit
 ) {
     BackHandler {
@@ -104,6 +112,8 @@ fun MessagesScreen(
                 coachUids = coachUids,
                 currentUserId = currentUserId,
                 onSelectPeer = onSelectPeer,
+                jlnsPlusActive = jlnsPlusActive,
+                ghostChatEnabled = ghostChatEnabled,
                 onClose = onDismiss
             )
         } else {
@@ -122,7 +132,12 @@ fun MessagesScreen(
                 currentUserId = currentUserId,
                 onBack = onBackFromChat,
                 onSendMessage = { text -> onSendMessage(activePeerUid, peerName, text) },
-                onDeleteMessage = onDeleteMessage
+                onDeleteMessage = onDeleteMessage,
+                onReportMessage = { msg, reason -> onReportMessage(msg, peerName, reason) },
+                apexCustomization = apexCustomization,
+                onSwitchApexSlot = onSwitchApexSlot,
+                jlnsPlusActive = jlnsPlusActive,
+                chatFontKey = chatFontKey
             )
         }
     }
@@ -136,9 +151,13 @@ private fun ConversationsInbox(
     coachUids: Set<String>,
     currentUserId: String,
     onSelectPeer: (String) -> Unit,
+    jlnsPlusActive: Boolean = false,
+    ghostChatEnabled: Boolean = false,
     onClose: () -> Unit
 ) {
     val strings = LocalAppStrings.current
+    val jpStrings = remember(strings.language) { com.example.localization.jlnsPlusStringsFor(strings.language) }
+    var ghostPreviewPair by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -316,7 +335,7 @@ private fun ConversationsInbox(
                                         )
                                         if (coachUids.contains(otherUid)) {
                                             CoachVerifiedBadge(label = strings.coachBadge)
-                                        } else {
+                                        } else if (peer != null && (peer.blueBadge || peer.isVerified || peer.verifiedBadge)) {
                                             VerifiedJlsnBadge()
                                         }
                                     }
@@ -330,6 +349,19 @@ private fun ConversationsInbox(
                                     )
                                 }
                                 Spacer(Modifier.width(8.dp))
+                                if (jlnsPlusActive && ghostChatEnabled && conv.lastMessage.isNotBlank()) {
+                                    IconButton(
+                                        onClick = { ghostPreviewPair = otherName to conv.lastMessage },
+                                        modifier = Modifier.testTag("ghost_preview_btn_${conv.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.VisibilityOff,
+                                            contentDescription = jpStrings.ghostPreviewBtn,
+                                            tint = com.example.ui.theme.StadiumGoldBright,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
                                 Text(
                                     text = formatRelativeTime(conv.updatedAt ?: conv.createdAt, strings),
                                     style = MaterialTheme.typography.labelSmall,
@@ -346,6 +378,15 @@ private fun ConversationsInbox(
             }
         }
     }
+
+    ghostPreviewPair?.let { (name, preview) ->
+        com.example.ui.components.JlnsPlusGhostPreviewDialog(
+            s = jpStrings,
+            peerName = name,
+            previewText = preview,
+            onDismiss = { ghostPreviewPair = null }
+        )
+    }
 }
 
 @Composable
@@ -358,10 +399,18 @@ private fun DirectChatView(
     currentUserId: String,
     onBack: () -> Unit,
     onSendMessage: (String) -> Unit,
-    onDeleteMessage: (conversationId: String, messageId: String) -> Unit
+    onDeleteMessage: (conversationId: String, messageId: String) -> Unit,
+    onReportMessage: (DirectMessage, String) -> Unit = { _, _ -> },
+    apexCustomization: com.example.ui.components.ApexCustomizationState = com.example.ui.components.ApexCustomizationState(),
+    onSwitchApexSlot: (String) -> Unit = {},
+    jlnsPlusActive: Boolean = false,
+    chatFontKey: String = "DEFAULT"
 ) {
     val strings = LocalAppStrings.current
+    val finalStrings = remember(strings.language) { com.example.localization.finalPackageStringsFor(strings.language) }
+    val updStrings = remember(strings.language) { com.example.localization.updatePackageStringsFor(strings.language) }
     var draft by remember(peerUid) { mutableStateOf("") }
+    var reportTargetMsg by remember { mutableStateOf<DirectMessage?>(null) }
     val listState = rememberLazyListState()
     val messages = (messagesState as? UiState.Success)?.data.orEmpty()
 
@@ -427,6 +476,11 @@ private fun DirectChatView(
             }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        com.example.ui.components.ApexChatHeaderBar(
+            state = apexCustomization,
+            strings = updStrings,
+            onSwitchSlot = onSwitchApexSlot
+        )
 
         Box(
             modifier = Modifier
@@ -491,27 +545,38 @@ private fun DirectChatView(
                                             )
                                         }
                                     }
+                                    val useApex = apexCustomization.isEffectivelyActive
+                                    val bubbleColor = if (isMine && useApex) {
+                                        when (apexCustomization.activeBubbleStyle) {
+                                            com.example.ui.components.ApexBubbleStyle.CLASSIC -> MaterialTheme.colorScheme.primary
+                                            com.example.ui.components.ApexBubbleStyle.TRACK_GOLD -> androidx.compose.ui.graphics.Color(0xFF1C1709)
+                                            com.example.ui.components.ApexBubbleStyle.EMBER_OUTLINE -> androidx.compose.ui.graphics.Color(0xFF1F120A)
+                                            com.example.ui.components.ApexBubbleStyle.TEAL_APEX -> androidx.compose.ui.graphics.Color(0xFF0A1D1A)
+                                        }
+                                    } else if (isMine) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant
+                                    }
+                                    val bubbleBorder = when {
+                                        useApex && isMine -> apexCustomization.activeAccentColor
+                                        !isMine -> if (useApex) apexCustomization.activeAccentColor.copy(alpha = 0.4f) else MaterialTheme.colorScheme.outlineVariant
+                                        else -> null
+                                    }
+                                    val bubbleShape = RoundedCornerShape(
+                                        topStart = 18.dp,
+                                        topEnd = 18.dp,
+                                        bottomStart = if (isMine) 18.dp else 4.dp,
+                                        bottomEnd = if (isMine) 4.dp else 18.dp
+                                    )
                                     Surface(
-                                        color = if (isMine) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.surfaceVariant
-                                        },
-                                        shape = RoundedCornerShape(
-                                            topStart = 18.dp,
-                                            topEnd = 18.dp,
-                                            bottomStart = if (isMine) 18.dp else 4.dp,
-                                            bottomEnd = if (isMine) 4.dp else 18.dp
-                                        ),
+                                        color = bubbleColor,
+                                        shape = bubbleShape,
                                         modifier = Modifier
                                             .widthIn(max = 280.dp)
                                             .then(
-                                                if (!isMine) {
-                                                    Modifier.border(
-                                                        1.dp,
-                                                        MaterialTheme.colorScheme.outlineVariant,
-                                                        RoundedCornerShape(18.dp, 18.dp, 18.dp, 4.dp)
-                                                    )
+                                                if (bubbleBorder != null) {
+                                                    Modifier.border(1.dp, bubbleBorder, bubbleShape)
                                                 } else {
                                                     Modifier
                                                 }
@@ -520,9 +585,21 @@ private fun DirectChatView(
                                         Column(
                                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
                                         ) {
+                                            val msgFont = remember(msg.fontStyle, isMine, jlnsPlusActive, chatFontKey) {
+                                                val key = when {
+                                                    !msg.fontStyle.isNullOrBlank() -> msg.fontStyle
+                                                    isMine && jlnsPlusActive -> chatFontKey
+                                                    else -> "DEFAULT"
+                                                }
+                                                com.example.data.JlnsPlusFontStyle.fromKey(key)
+                                            }
                                             Text(
                                                 text = msg.text,
-                                                style = MaterialTheme.typography.bodyMedium,
+                                                style = MaterialTheme.typography.bodyMedium.copy(
+                                                    fontFamily = msgFont.fontFamily,
+                                                    fontWeight = msgFont.fontWeight,
+                                                    fontStyle = msgFont.fontStyle
+                                                ),
                                                 color = if (isMine) {
                                                     MaterialTheme.colorScheme.onPrimary
                                                 } else {
@@ -538,6 +615,19 @@ private fun DirectChatView(
                                                 } else {
                                                     MaterialTheme.colorScheme.onSurfaceVariant
                                                 }
+                                            )
+                                        }
+                                    }
+                                    if (!isMine) {
+                                        IconButton(
+                                            onClick = { reportTargetMsg = msg },
+                                            modifier = Modifier.testTag("report_dm_${msg.id}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Flag,
+                                                contentDescription = finalStrings.reportActionLabel,
+                                                tint = com.example.ui.theme.StadiumGold.copy(alpha = 0.8f),
+                                                modifier = Modifier.size(16.dp)
                                             )
                                         }
                                     }
@@ -592,5 +682,18 @@ private fun DirectChatView(
                 )
             }
         }
+    }
+
+    reportTargetMsg?.let { target ->
+        com.example.ui.components.QuickReportDialog(
+            strings = finalStrings,
+            sendLabel = strings.send,
+            cancelLabel = strings.cancel,
+            onSubmit = { reason ->
+                onReportMessage(target, reason)
+                reportTargetMsg = null
+            },
+            onDismiss = { reportTargetMsg = null }
+        )
     }
 }

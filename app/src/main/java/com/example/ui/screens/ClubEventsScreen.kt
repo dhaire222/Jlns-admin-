@@ -91,6 +91,7 @@ fun ClubEventsScreen(
     postsState: UiState<List<Post>>,
     athletesMap: Map<String, AthleteProfile>,
     coachUids: Set<String>,
+    adminUids: Set<String> = emptySet(),
     myJoinRequest: JoinRequest?,
     pendingRequestsCount: Int,
     defaultSpecialty: TrackDiscipline,
@@ -130,6 +131,17 @@ fun ClubEventsScreen(
     onAddEmergencyContact: (String, String, String, EmergencyCategory) -> Unit = { _, _, _, _ -> },
     onDeleteEmergencyContact: (String) -> Unit = {},
     onShowOpsToast: (String) -> Unit = {},
+    onOpenVoiceRoom: () -> Unit = {},
+    marketNewsStrings: com.example.localization.MarketNewsStrings? = null,
+    isJlnsAdmin: Boolean = false,
+    teamNewsItems: List<com.example.data.TeamNewsItem> = emptyList(),
+    teamResultItems: List<com.example.data.TeamResultItem> = emptyList(),
+    onSubmitTeamNews: (String, String, String, Boolean, String, String, String?, String) -> Unit = { _, _, _, _, _, _, _, _ -> },
+    onAdminUpdateTeamNews: (com.example.data.TeamNewsItem, String?, Boolean?, String) -> Unit = { _, _, _, _ -> },
+    onAdminEditTeamNews: (com.example.data.TeamNewsItem, String, String, String, Boolean, String, String, String?, String) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
+    onSubmitTeamResult: (String, String, String, String, String, String, String, String) -> Unit = { _, _, _, _, _, _, _, _ -> },
+    onAdminUpdateTeamResult: (com.example.data.TeamResultItem, String, String) -> Unit = { _, _, _ -> },
+    onAdminEditTeamResult: (com.example.data.TeamResultItem, String, String, String, String, String, String, String, String) -> Unit = { _, _, _, _, _, _, _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -188,6 +200,36 @@ fun ClubEventsScreen(
                 }
             }
 
+            item(key = "dhaiv_voice_room_entry") {
+                val updStrings = remember(strings.language) { com.example.localization.updatePackageStringsFor(strings.language) }
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, StadiumGold.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(updStrings.voiceRoomTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = StadiumGold)
+                            Text(updStrings.voiceRoomSubtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Button(
+                            onClick = onOpenVoiceRoom,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.height(48.dp).testTag("open_dhaiv_voice_room_btn")
+                        ) {
+                            Text(updStrings.voiceRoomEnterBtn, maxLines = 1)
+                        }
+                    }
+                }
+            }
+
             if (isVerifiedCoach || canOpenAdminConsole) {
                 item(key = "club_coach_shortcut") {
                     Row(
@@ -227,6 +269,23 @@ fun ClubEventsScreen(
                             }
                         }
                     }
+                }
+            }
+
+            if (marketNewsStrings != null) {
+                item(key = "team_news_results_embedded") {
+                    com.example.ui.components.TeamNewsResultsSection(
+                        s = marketNewsStrings,
+                        isJlnsAdmin = isJlnsAdmin,
+                        newsItems = teamNewsItems,
+                        resultItems = teamResultItems,
+                        onSubmitNews = onSubmitTeamNews,
+                        onAdminUpdateNews = onAdminUpdateTeamNews,
+                        onAdminEditNews = onAdminEditTeamNews,
+                        onSubmitResult = onSubmitTeamResult,
+                        onAdminUpdateResult = onAdminUpdateTeamResult,
+                        onAdminEditResult = onAdminEditTeamResult
+                    )
                 }
             }
 
@@ -402,6 +461,7 @@ fun ClubEventsScreen(
                     messages = teamChatMessages,
                     athletesMap = athletesMap,
                     coachUids = coachUids,
+                    adminUids = adminUids,
                     currentUserId = currentUserId,
                     isVerifiedCoach = isVerifiedCoach,
                     isBusy = isBusy,

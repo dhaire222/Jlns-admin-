@@ -33,14 +33,21 @@ enum class AthleteGender(val key: String) {
 }
 
 enum class JlsnRole(val key: String) {
-    ADMIN("ADMIN"),
-    COACH("COACH"),
-    MODERATOR("MODERATOR"),
-    MEMBER("MEMBER");
+    ADMIN("jlns-admin"),
+    MODERATOR("moderator"),
+    COACH("coach"),
+    ATHLETE("athlete"),
+    MEMBER("member");
 
     companion object {
-        fun fromKey(raw: String?): JlsnRole =
-            entries.firstOrNull { it.key.equals(raw, ignoreCase = true) } ?: MEMBER
+        fun fromKey(raw: String?): JlsnRole = when (raw?.trim()?.lowercase()) {
+            "jlns-admin", "admin" -> ADMIN
+            "moderator" -> MODERATOR
+            "coach" -> COACH
+            "athlete" -> ATHLETE
+            "member" -> MEMBER
+            else -> MEMBER
+        }
     }
 }
 
@@ -82,8 +89,25 @@ data class AthleteProfile(
     val identityConfirmed: Boolean = false,
     @ServerTimestamp val identityConfirmedAt: Timestamp? = null,
     val accountStatus: String = "ACTIVE",
+    val suspendedUntil: Timestamp? = null,
+    val suspensionReason: String? = null,
     val verifiedBadge: Boolean = false,
     val warningsCount: Long = 0L,
+    // RBAC, Verification, Overrides & Admin-Only VIP
+    val email: String = "",
+    val role: String = "member",
+    val blueBadge: Boolean = false,
+    @get:PropertyName("isVerified") @field:PropertyName("isVerified") val isVerified: Boolean = false,
+    val profileVerificationStatus: String = "unverified",
+    val featureOverrides: Map<String, Boolean> = emptyMap(),
+    val vipStatus: String = "none",
+    val vipGrantType: String? = null,
+    val vipExpiresAt: Timestamp? = null,
+    val vipReason: String? = null,
+    // Social privacy & cosmetic title (ZERO admin/mod privileges)
+    @get:PropertyName("isPrivateAccount") @field:PropertyName("isPrivateAccount") val isPrivateAccount: Boolean = false,
+    val visitorLogEnabled: Boolean = true,
+    val cosmeticTitle: String = "NONE",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -107,6 +131,8 @@ data class Post(
     val likesCount: Long = 0L,
     val commentsCount: Long = 0L,
     val hidden: Boolean = false,
+    val profileOnly: Boolean = false,
+    val pinned: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -137,6 +163,13 @@ data class Story(
     val mediaPreset: String = "sprint",
     val photoBase64: String? = null,
     val likesCount: Long = 0L,
+    val durationHours: Int = 24,
+    val priorityBoost: Boolean = false,
+    val highlightsOnly: Boolean = false,
+    val audienceUids: List<String> = emptyList(),
+    val fontStyle: String = "DEFAULT",
+    val superLikesCount: Long = 0L,
+    val watchAlertUid: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null
 )
 
@@ -246,6 +279,7 @@ data class DirectMessage(
     val senderUid: String = "",
     val senderName: String = "",
     val text: String = "",
+    val fontStyle: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null
 )
 
@@ -304,11 +338,13 @@ data class VerificationRequest(
     @DocumentId val id: String = "",
     val team: String = "JLSN",
     val userId: String = "",
+    val uid: String = "",
+    val email: String = "",
     val displayName: String = "",
     val requestedRole: String = "COACH",
     val licenseId: String? = null,
     val note: String = "",
-    val status: String = "PENDING",
+    val status: String = "pending",
     val reviewReason: String? = null,
     val reviewedByUid: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,

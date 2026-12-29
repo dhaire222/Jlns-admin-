@@ -124,7 +124,15 @@ fun FeedScreen(
     val strings = LocalAppStrings.current
     val adminStrings = remember(strings.language) { adminStringsFor(strings.language) }
     var reportTargetPost by remember { mutableStateOf<Post?>(null) }
-    val stories = (storiesState as? UiState.Success)?.data.orEmpty()
+    val rawStories = (storiesState as? UiState.Success)?.data.orEmpty()
+    val stories = remember(rawStories, currentUserId, isVerifiedCoach) {
+        rawStories
+            .filter { st ->
+                !st.highlightsOnly &&
+                    (st.authorUid == currentUserId || isVerifiedCoach || st.audienceUids.isEmpty() || st.audienceUids.contains(currentUserId))
+            }
+            .sortedByDescending { it.priorityBoost }
+    }
 
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
@@ -233,7 +241,9 @@ fun FeedScreen(
                     }
                 }
                 is UiState.Success -> {
-                    val posts = postsState.data.filter { !it.hidden || isVerifiedCoach || it.authorUid == currentUserId }
+                    val posts = postsState.data.filter { post ->
+                        (!post.hidden || isVerifiedCoach || post.authorUid == currentUserId) && !post.profileOnly
+                    }
                     if (posts.isEmpty()) {
                         item(key = "empty_feed") {
                             EmptyFeedCard(
@@ -244,11 +254,14 @@ fun FeedScreen(
                         }
                     } else {
                         items(posts, key = { it.id }) { post ->
-                            val authorAvatar = athletesMap[post.authorUid]?.avatarBase64
+                            val authorProfile = athletesMap[post.authorUid]
+                            val authorAvatar = authorProfile?.avatarBase64
+                            val authorHasBlueBadge = authorProfile?.let { it.blueBadge || it.isVerified || it.verifiedBadge } == true
                             PostCard(
                                 post = post,
                                 authorAvatarBase64 = authorAvatar,
                                 isAuthorCoach = coachUids.contains(post.authorUid),
+                                authorHasBlueBadge = authorHasBlueBadge,
                                 isLiked = likedIds.contains(post.id),
                                 isSaved = savedIds.contains(post.id),
                                 canDelete = post.authorUid == currentUserId || isVerifiedCoach,
@@ -270,31 +283,16 @@ fun FeedScreen(
     }
 
     reportTargetPost?.let { target ->
-        var reason by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { reportTargetPost = null },
-            title = { Text(adminStrings.reportDialogTitle, fontWeight = FontWeight.Bold) },
-            text = {
-                OutlinedTextField(
-                    value = reason,
-                    onValueChange = { if (it.length <= 220) reason = it },
-                    label = { Text(adminStrings.reportReasonLabel) },
-                    maxLines = 3,
-                    modifier = Modifier.fillMaxWidth().testTag("report_post_reason_input")
-                )
+        val finalStrings = remember(strings.language) { com.example.localization.finalPackageStringsFor(strings.language) }
+        com.example.ui.components.QuickReportDialog(
+            strings = finalStrings,
+            sendLabel = strings.send,
+            cancelLabel = strings.cancel,
+            onSubmit = { reason ->
+                onReportPost(target, reason)
+                reportTargetPost = null
             },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onReportPost(target, reason.trim())
-                        reportTargetPost = null
-                    },
-                    enabled = reason.trim().length >= 2
-                ) { Text(strings.send) }
-            },
-            dismissButton = {
-                TextButton(onClick = { reportTargetPost = null }) { Text(strings.cancel) }
-            }
+            onDismiss = { reportTargetPost = null }
         )
     }
 }
@@ -367,13 +365,22 @@ private fun StoriesTray(
                     .clickable { onOpenStory(story) }
                     .testTag("story_item_${story.id}")
             ) {
-                AthleteAvatar(
-                    name = story.authorName.ifBlank { "J" },
-                    avatarPreset = story.authorAvatarPreset,
-                    avatarBase64 = athletesMap[story.authorUid]?.avatarBase64,
-                    size = 64.dp,
-                    hasStoryRing = true
-                )
+                Box(
+                    modifier = if (story.priorityBoost) {
+                        Modifier
+                            .clip(CircleShape)
+                            .border(2.dp, com.example.ui.theme.StadiumGoldBright, CircleShape)
+                            .padding(2.dp)
+                    } else Modifier
+                ) {
+                    AthleteAvatar(
+                        name = story.authorName.ifBlank { "J" },
+                        avatarPreset = story.authorAvatarPreset,
+                        avatarBase64 = athletesMap[story.authorUid]?.avatarBase64,
+                        size = 64.dp,
+                        hasStoryRing = !story.priorityBoost
+                    )
+                }
                 Spacer(Modifier.height(6.dp))
                 Text(
                     text = story.authorName.split(" ").firstOrNull() ?: story.authorName,
@@ -392,6 +399,7 @@ fun PostCard(
     post: Post,
     authorAvatarBase64: String? = null,
     isAuthorCoach: Boolean = false,
+    authorHasBlueBadge: Boolean = false,
     isLiked: Boolean,
     isSaved: Boolean,
     canDelete: Boolean,
@@ -470,7 +478,7 @@ fun PostCard(
                     )
                     if (isAuthorCoach) {
                         CoachVerifiedBadge(label = strings.coachBadge)
-                    } else {
+                    } else if (authorHasBlueBadge) {
                         VerifiedJlsnBadge()
                     }
                 }

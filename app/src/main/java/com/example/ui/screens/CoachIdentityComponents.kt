@@ -9,6 +9,8 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -51,7 +53,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -108,8 +112,8 @@ fun CoachIdentityPhotoSlots(
                     ImageUtils.compressDocumentToBase64(
                         context = context,
                         uri = uri,
-                        maxDimension = 1080,
-                        maxBase64Length = 420_000
+                        maxDimension = 1280,
+                        maxBase64Length = 600_000
                     )
             }
             processingSlot = null
@@ -316,26 +320,47 @@ private fun CaptureSlotCard(
                         .crossfade(true)
                         .build()
                 }
+                var showZoom by remember { mutableStateOf(false) }
                 Box(
                     modifier = Modifier.fillMaxWidth(),
                     contentAlignment = Alignment.Center
                 ) {
-                    AsyncImage(
-                        model = request,
-                        contentDescription = title,
-                        contentScale = ContentScale.Crop,
-                        modifier = if (isPortraitSquare) {
-                            Modifier
+                    if (isPortraitSquare) {
+                        AsyncImage(
+                            model = request,
+                            contentDescription = title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
                                 .size(116.dp)
                                 .clip(CircleShape)
                                 .border(2.dp, LaneTeal, CircleShape)
-                        } else {
-                            Modifier
+                                .clickable { showZoom = true }
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
                                 .fillMaxWidth()
-                                .aspectRatio(1.6f)
+                                .aspectRatio(1.58f)
                                 .clip(RoundedCornerShape(12.dp))
+                                .background(Color(0xFF0A0B0E))
                                 .border(1.dp, LaneTeal, RoundedCornerShape(12.dp))
+                                .clickable { showZoom = true },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            AsyncImage(
+                                model = request,
+                                contentDescription = title,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize()
+                            )
                         }
+                    }
+                }
+                if (showZoom) {
+                    FullScreenDocumentZoomDialog(
+                        title = title,
+                        imageBytes = decoded,
+                        onDismiss = { showZoom = false }
                     )
                 }
             }
@@ -380,12 +405,15 @@ private fun CaptureSlotCard(
 @Composable
 fun PrivateVerificationViewerDialog(
     docs: CoachPrivateVerification,
+    onDeleteDocs: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val strings = LocalAppStrings.current
     val context = LocalContext.current
     val faceBytes = remember(docs.coachPhotoBase64) { ImageUtils.decodeBase64Bytes(docs.coachPhotoBase64) }
     val idBytes = remember(docs.nationalIdPhotoBase64) { ImageUtils.decodeBase64Bytes(docs.nationalIdPhotoBase64) }
+    var zoomedImage by remember { mutableStateOf<Pair<String, ByteArray>?>(null) }
+    var confirmDelete by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -411,27 +439,34 @@ fun PrivateVerificationViewerDialog(
                             .size(132.dp)
                             .clip(CircleShape)
                             .border(2.dp, StadiumGold, CircleShape)
+                            .clickable { zoomedImage = strings.coachPhotoStepTitle to faceBytes }
+                            .testTag("private_coach_portrait_preview")
                     )
                 }
                 Text(strings.nationalIdStepTitle, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                 if (idBytes != null) {
-                    AsyncImage(
-                        model = ImageRequest.Builder(context).data(idBytes).crossfade(true).build(),
-                        contentDescription = strings.nationalIdStepTitle,
-                        contentScale = ContentScale.Crop,
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .aspectRatio(1.6f)
+                            .aspectRatio(1.58f)
                             .clip(RoundedCornerShape(12.dp))
+                            .background(Color(0xFF0A0B0E))
                             .border(1.dp, StadiumGold, RoundedCornerShape(12.dp))
-                    )
+                            .clickable { zoomedImage = strings.nationalIdStepTitle to idBytes }
+                            .testTag("private_national_id_preview"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AsyncImage(
+                            model = ImageRequest.Builder(context).data(idBytes).crossfade(true).build(),
+                            contentDescription = strings.nationalIdStepTitle,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                 }
-                // TODO(backend-security): Replace inline Base64 document preview with a
-                // short-lived signed URL fetched from a private Cloud Storage bucket
-                // (e.g., gs://<bucket>/coach_verifications/{uid}/) restricted by server-side
-                // RBAC (owner + verified admin reviewer only). Trigger automatic deletion
-                // of raw national ID images via a Cloud Function / Storage TTL policy once
-                // the verification decision (APPROVED/REJECTED) is finalized.
+                // SECURITY: Private docs remain readable only to account owner & verified jlns-admin.
+                // Production deployments should replace Base64 previews with short-lived signed URLs
+                // from private Cloud Storage and auto-TTL delete after review concludes.
                 Surface(
                     color = LaneTeal.copy(alpha = 0.12f),
                     shape = RoundedCornerShape(10.dp),
@@ -446,9 +481,128 @@ fun PrivateVerificationViewerDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text(strings.close)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (onDeleteDocs != null) {
+                    TextButton(
+                        onClick = { confirmDelete = true },
+                        modifier = Modifier.testTag("private_docs_delete_btn")
+                    ) {
+                        Text(
+                            text = com.example.localization.socialVaultStringsFor(strings.language).deleteAfterReviewBtn,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+                TextButton(onClick = onDismiss) {
+                    Text(strings.close)
+                }
             }
         }
     )
+
+    zoomedImage?.let { (label, bytes) ->
+        FullScreenDocumentZoomDialog(
+            title = label,
+            imageBytes = bytes,
+            onDismiss = { zoomedImage = null }
+        )
+    }
+
+    if (confirmDelete && onDeleteDocs != null) {
+        val sv = remember(strings.language) { com.example.localization.socialVaultStringsFor(strings.language) }
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text(sv.deleteAfterReviewBtn, fontWeight = FontWeight.Bold) },
+            text = { Text(sv.deleteAfterReviewConfirm) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmDelete = false
+                    onDeleteDocs()
+                    onDismiss()
+                }) {
+                    Text(sv.confirmDeleteLabel, color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) { Text(strings.close) }
+            }
+        )
+    }
+}
+
+@Composable
+private fun FullScreenDocumentZoomDialog(
+    title: String,
+    imageBytes: ByteArray,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val strings = LocalAppStrings.current
+    var scale by remember { mutableStateOf(1f) }
+    var offsetX by remember { mutableStateOf(0f) }
+    var offsetY by remember { mutableStateOf(0f) }
+
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.96f))
+                .pointerInput(Unit) {
+                    detectTransformGestures { _, pan, zoom, _ ->
+                        val next = (scale * zoom).coerceIn(1f, 4f)
+                        scale = next
+                        if (next > 1f) {
+                            offsetX = (offsetX + pan.x).coerceIn(-600f, 600f)
+                            offsetY = (offsetY + pan.y).coerceIn(-600f, 600f)
+                        } else {
+                            offsetX = 0f
+                            offsetY = 0f
+                        }
+                    }
+                }
+        ) {
+            AsyncImage(
+                model = ImageRequest.Builder(context).data(imageBytes).crossfade(true).build(),
+                contentDescription = title,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(16.dp)
+                    .graphicsLayer(
+                        scaleX = scale,
+                        scaleY = scale,
+                        translationX = offsetX,
+                        translationY = offsetY
+                    )
+                    .clickable {
+                        if (scale > 1.2f) {
+                            scale = 1f; offsetX = 0f; offsetY = 0f
+                        } else {
+                            scale = 2.2f
+                        }
+                    }
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 18.dp)
+                    .align(Alignment.TopCenter),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold
+                )
+                TextButton(onClick = onDismiss) {
+                    Text(strings.close, color = StadiumGold)
+                }
+            }
+        }
+    }
 }

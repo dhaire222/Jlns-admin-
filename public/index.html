@@ -1,0 +1,483 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>JLNS Track — Web Auth</title>
+  <style>
+    :root {
+      --bg: #0b0d11;
+      --surface: #13161d;
+      --surface-2: #1a1e28;
+      --border: rgba(255, 196, 61, 0.35);
+      --border-soft: rgba(255, 255, 255, 0.12);
+      --gold: #ffb300;
+      --ember: #ff6a1a;
+      --text: #f5f7fa;
+      --muted: #9ba3b4;
+      --teal: #2dd4bf;
+      --danger: #f87171;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: 20px;
+      background: radial-gradient(circle at top, #1d160c 0%, var(--bg) 52%);
+      color: var(--text);
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    }
+    .card {
+      width: 100%;
+      max-width: 420px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 22px;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+    }
+    .top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .brand {
+      font-weight: 800;
+      font-size: 1.25rem;
+      letter-spacing: 0.04em;
+      color: var(--gold);
+    }
+    .brand span { color: var(--ember); }
+    .langs {
+      display: flex;
+      gap: 6px;
+    }
+    .lang-btn {
+      background: var(--surface-2);
+      color: var(--muted);
+      border: 1px solid var(--border-soft);
+      border-radius: 8px;
+      padding: 6px 10px;
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 0.78rem;
+    }
+    .lang-btn.active {
+      color: #141005;
+      background: var(--gold);
+      border-color: var(--gold);
+    }
+    .tabs {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+    .tab {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border-soft);
+      border-radius: 10px;
+      padding: 10px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .tab.active {
+      border-color: var(--ember);
+      color: var(--gold);
+      background: rgba(255, 106, 26, 0.14);
+    }
+    label {
+      display: block;
+      font-size: 0.82rem;
+      color: var(--muted);
+      margin-bottom: 6px;
+      margin-top: 12px;
+    }
+    input {
+      width: 100%;
+      padding: 11px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border-soft);
+      background: #0e1117;
+      color: var(--text);
+      font-size: 0.95rem;
+      outline: none;
+    }
+    input:focus {
+      border-color: var(--gold);
+    }
+    .primary-btn {
+      width: 100%;
+      margin-top: 16px;
+      padding: 12px;
+      border: none;
+      border-radius: 12px;
+      background: linear-gradient(90deg, var(--ember), var(--gold));
+      color: #161105;
+      font-weight: 800;
+      font-size: 0.95rem;
+      cursor: pointer;
+    }
+    .primary-btn:disabled {
+      opacity: 0.6;
+      cursor: wait;
+    }
+    .ghost-btn {
+      width: 100%;
+      margin-top: 10px;
+      padding: 10px;
+      border-radius: 10px;
+      border: 1px solid var(--border-soft);
+      background: transparent;
+      color: var(--gold);
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .msg {
+      margin-top: 14px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      font-size: 0.85rem;
+      line-height: 1.45;
+      display: none;
+    }
+    .msg.show { display: block; }
+    .msg.error {
+      background: rgba(248, 113, 113, 0.12);
+      border: 1px solid rgba(248, 113, 113, 0.45);
+      color: #fecaca;
+    }
+    .msg.ok {
+      background: rgba(45, 212, 191, 0.12);
+      border: 1px solid rgba(45, 212, 191, 0.45);
+      color: #ccfbf1;
+    }
+    .session-box {
+      display: none;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px;
+      margin-top: 10px;
+    }
+    .session-box.show { display: block; }
+    .badge {
+      display: inline-block;
+      margin-top: 8px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      background: rgba(255, 179, 0, 0.18);
+      color: var(--gold);
+      border: 1px solid rgba(255, 179, 0, 0.5);
+    }
+    .note {
+      margin-top: 14px;
+      font-size: 0.76rem;
+      color: var(--muted);
+      text-align: center;
+    }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="top">
+      <div class="brand">JLNS <span>TRACK</span></div>
+      <div class="langs" role="group" aria-label="Language">
+        <button class="lang-btn active" data-lang="ar" type="button">AR</button>
+        <button class="lang-btn" data-lang="fr" type="button">FR</button>
+        <button class="lang-btn" data-lang="en" type="button">EN</button>
+      </div>
+    </div>
+
+    <section id="auth-section">
+      <div class="tabs">
+        <button id="tab-signin" class="tab active" type="button"></button>
+        <button id="tab-signup" class="tab" type="button"></button>
+      </div>
+
+      <form id="auth-form" novalidate>
+        <label for="email" id="lbl-email"></label>
+        <input id="email" type="email" autocomplete="email" required placeholder="name@gmail.com" />
+
+        <label for="password" id="lbl-password"></label>
+        <input id="password" type="password" autocomplete="current-password" required minlength="6" />
+
+        <div id="confirm-wrap" class="hidden">
+          <label for="confirm-password" id="lbl-confirm"></label>
+          <input id="confirm-password" type="password" autocomplete="new-password" minlength="6" />
+        </div>
+
+        <button id="submit-btn" class="primary-btn" type="submit"></button>
+      </form>
+
+      <button id="reset-btn" class="ghost-btn" type="button"></button>
+    </section>
+
+    <section id="session-section" class="session-box">
+      <div id="session-email" style="font-weight:700;word-break:break-all;"></div>
+      <div id="session-status" style="font-size:0.84rem;color:var(--muted);margin-top:6px;"></div>
+      <div id="admin-badge" class="badge hidden">jlns-admin</div>
+      <button id="resend-btn" class="ghost-btn hidden" type="button"></button>
+      <button id="signout-btn" class="primary-btn" type="button"></button>
+    </section>
+
+    <div id="status-msg" class="msg" role="alert"></div>
+    <p id="footer-note" class="note"></p>
+  </main>
+
+  <script type="module">
+    import {
+      analyticsPromise,
+      signInWithEmail,
+      signUpWithEmail,
+      resendVerificationEmail,
+      requestPasswordReset,
+      signOutWeb,
+      watchAuthState,
+      isJlnsAdminHint
+    } from "./firebase-config.js";
+
+    // Trigger browser-safe Analytics initialization if supported
+    analyticsPromise.catch(() => null);
+
+    const I18N = {
+      ar: {
+        dir: "rtl",
+        signin: "تسجيل الدخول",
+        signup: "إنشاء حساب",
+        email: "البريد الإلكتروني",
+        password: "كلمة المرور",
+        confirm: "تأكيد كلمة المرور",
+        reset: "نسيت كلمة السر؟",
+        resend: "إعادة إرسال رابط التحقق",
+        signout: "تسجيل الخروج",
+        verified: "البريد مؤكّد",
+        unverified: "البريد غير مؤكّد — تحقق من صندوق الوارد",
+        badEmail: "أدخل بريداً إلكترونياً صحيحاً (مثل name@gmail.com).",
+        mismatch: "كلمتا المرور غير متطابقتين.",
+        weakPass: "كلمة المرور يجب أن تكون 6 أحرف على الأقل.",
+        resetSent: "إذا كان البريد مسجلاً فسيصلك رابط إعادة تعيين كلمة المرور.",
+        verifySent: "تم إرسال رابط التحقق إلى بريدك الإلكتروني.",
+        errDisabled: "مزوّد البريد/كلمة المرور غير مفعّل في Firebase Console.",
+        errCreds: "البريد الإلكتروني أو كلمة المرور غير صحيحة.",
+        errRate: "محاولات كثيرة جداً، انتظر قليلاً ثم حاول مجدداً.",
+        errExists: "هذا البريد مسجّل مسبقاً.",
+        errGeneric: "تعذّر إتمام العملية، تحقق من الاتصال وحاول مجدداً.",
+        footer: "واجهة ويب خفيفة مرتبطة بنفس مشروع Firebase لتطبيق JLNS Track."
+      },
+      fr: {
+        dir: "ltr",
+        signin: "Connexion",
+        signup: "Créer un compte",
+        email: "Adresse e-mail",
+        password: "Mot de passe",
+        confirm: "Confirmer le mot de passe",
+        reset: "Mot de passe oublié ?",
+        resend: "Renvoyer l'e-mail de vérification",
+        signout: "Déconnexion",
+        verified: "E-mail vérifié",
+        unverified: "E-mail non vérifié — vérifiez votre boîte de réception",
+        badEmail: "Saisissez une adresse e-mail valide (ex. name@gmail.com).",
+        mismatch: "Les mots de passe ne correspondent pas.",
+        weakPass: "Le mot de passe doit contenir au moins 6 caractères.",
+        resetSent: "Si cette adresse existe, un lien de réinitialisation a été envoyé.",
+        verifySent: "Un lien de vérification a été envoyé à votre adresse e-mail.",
+        errDisabled: "Le fournisseur E-mail/Mot de passe est désactivé dans Firebase Console.",
+        errCreds: "E-mail ou mot de passe incorrect.",
+        errRate: "Trop de tentatives. Patientez un moment et réessayez.",
+        errExists: "Cette adresse e-mail est déjà utilisée.",
+        errGeneric: "Impossible de terminer l'opération. Vérifiez votre connexion.",
+        footer: "Interface web légère connectée au projet Firebase de JLNS Track."
+      },
+      en: {
+        dir: "ltr",
+        signin: "Sign In",
+        signup: "Create Account",
+        email: "Email address",
+        password: "Password",
+        confirm: "Confirm password",
+        reset: "Forgot password?",
+        resend: "Resend verification email",
+        signout: "Sign Out",
+        verified: "Email verified",
+        unverified: "Email not verified — please check your inbox",
+        badEmail: "Enter a valid email address (e.g. name@gmail.com).",
+        mismatch: "Passwords do not match.",
+        weakPass: "Password must be at least 6 characters.",
+        resetSent: "If this email is registered, a password reset link has been sent.",
+        verifySent: "Verification email sent.",
+        errDisabled: "Email/Password provider is disabled in Firebase Console.",
+        errCreds: "Invalid email or password.",
+        errRate: "Too many attempts. Please wait and try again.",
+        errExists: "This email is already registered.",
+        errGeneric: "Could not complete request. Check your connection and retry.",
+        footer: "Lightweight web auth page linked to the JLNS Track Firebase project."
+      }
+    };
+
+    let lang = "ar";
+    let mode = "signin";
+    let resetCooldown = 0;
+    let cooldownTimer = null;
+
+    const $ = (id) => document.getElementById(id);
+
+    function showMessage(text, kind) {
+      const box = $("status-msg");
+      box.textContent = text;
+      box.className = `msg show ${kind}`;
+    }
+
+    function clearMessage() {
+      const box = $("status-msg");
+      box.textContent = "";
+      box.className = "msg";
+    }
+
+    function mapAuthError(err) {
+      const t = I18N[lang];
+      const code = err?.code || "";
+      if (code === "auth/operation-not-allowed") return t.errDisabled;
+      if (code === "auth/invalid-credential" || code === "auth/wrong-password" || code === "auth/user-not-found") return t.errCreds;
+      if (code === "auth/too-many-requests") return t.errRate;
+      if (code === "auth/email-already-in-use") return t.errExists;
+      if (code === "auth/invalid-email") return t.badEmail;
+      if (code === "auth/weak-password") return t.weakPass;
+      return t.errGeneric;
+    }
+
+    function isValidEmail(value) {
+      return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(value.trim());
+    }
+
+    function renderTexts() {
+      const t = I18N[lang];
+      document.documentElement.lang = lang;
+      document.documentElement.dir = t.dir;
+      $("tab-signin").textContent = t.signin;
+      $("tab-signup").textContent = t.signup;
+      $("lbl-email").textContent = t.email;
+      $("lbl-password").textContent = t.password;
+      $("lbl-confirm").textContent = t.confirm;
+      $("submit-btn").textContent = mode === "signin" ? t.signin : t.signup;
+      $("reset-btn").textContent = resetCooldown > 0 ? `${t.reset} (${resetCooldown}s)` : t.reset;
+      $("reset-btn").disabled = resetCooldown > 0;
+      $("resend-btn").textContent = t.resend;
+      $("signout-btn").textContent = t.signout;
+      $("footer-note").textContent = t.footer;
+      $("tab-signin").classList.toggle("active", mode === "signin");
+      $("tab-signup").classList.toggle("active", mode === "signup");
+      $("confirm-wrap").classList.toggle("hidden", mode === "signin");
+      $("reset-btn").classList.toggle("hidden", mode !== "signin");
+      document.querySelectorAll(".lang-btn").forEach((btn) => {
+        btn.classList.toggle("active", btn.dataset.lang === lang);
+      });
+    }
+
+    document.querySelectorAll(".lang-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        lang = btn.dataset.lang;
+        renderTexts();
+      });
+    });
+
+    $("tab-signin").addEventListener("click", () => {
+      mode = "signin";
+      clearMessage();
+      renderTexts();
+    });
+
+    $("tab-signup").addEventListener("click", () => {
+      mode = "signup";
+      clearMessage();
+      renderTexts();
+    });
+
+    $("auth-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      clearMessage();
+      const t = I18N[lang];
+      const email = $("email").value.trim();
+      const password = $("password").value;
+      const confirm = $("confirm-password").value;
+
+      if (!isValidEmail(email)) return showMessage(t.badEmail, "error");
+      if (password.length < 6) return showMessage(t.weakPass, "error");
+      if (mode === "signup" && password !== confirm) return showMessage(t.mismatch, "error");
+
+      $("submit-btn").disabled = true;
+      try {
+        if (mode === "signin") {
+          await signInWithEmail(email, password);
+        } else {
+          await signUpWithEmail(email, password);
+          showMessage(t.verifySent, "ok");
+        }
+      } catch (err) {
+        showMessage(mapAuthError(err), "error");
+      } finally {
+        $("submit-btn").disabled = false;
+      }
+    });
+
+    $("reset-btn").addEventListener("click", async () => {
+      clearMessage();
+      const t = I18N[lang];
+      const email = $("email").value.trim();
+      if (!isValidEmail(email)) return showMessage(t.badEmail, "error");
+      try {
+        await requestPasswordReset(email);
+        showMessage(t.resetSent, "ok");
+        resetCooldown = 45;
+        renderTexts();
+        clearInterval(cooldownTimer);
+        cooldownTimer = setInterval(() => {
+          resetCooldown -= 1;
+          if (resetCooldown <= 0) clearInterval(cooldownTimer);
+          renderTexts();
+        }, 1000);
+      } catch (err) {
+        showMessage(mapAuthError(err), "error");
+      }
+    });
+
+    $("resend-btn").addEventListener("click", async () => {
+      clearMessage();
+      try {
+        await resendVerificationEmail();
+        showMessage(I18N[lang].verifySent, "ok");
+      } catch (err) {
+        showMessage(mapAuthError(err), "error");
+      }
+    });
+
+    $("signout-btn").addEventListener("click", async () => {
+      clearMessage();
+      await signOutWeb();
+    });
+
+    watchAuthState((user) => {
+      const t = I18N[lang];
+      const signedIn = Boolean(user);
+      $("auth-section").classList.toggle("hidden", signedIn);
+      $("session-section").classList.toggle("show", signedIn);
+      if (signedIn) {
+        $("session-email").textContent = user.email || user.uid;
+        $("session-status").textContent = user.emailVerified ? t.verified : t.unverified;
+        $("resend-btn").classList.toggle("hidden", Boolean(user.emailVerified));
+        $("admin-badge").classList.toggle("hidden", !isJlnsAdminHint(user));
+      }
+    });
+
+    renderTexts();
+  </script>
+</body>
+</html>

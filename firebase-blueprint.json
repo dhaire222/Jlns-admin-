@@ -22,6 +22,8 @@
         "identityConfirmed": { "type": "boolean", "description": "Whether the athlete completed one-tap identity confirmation." },
         "identityConfirmedAt": { "type": "string", "format": "date-time" },
         "accountStatus": { "type": "string", "enum": ["ACTIVE", "SUSPENDED", "REMOVED"] },
+        "suspendedUntil": { "type": "string", "format": "date-time" },
+        "suspensionReason": { "type": "string" },
         "verifiedBadge": { "type": "boolean" },
         "warningsCount": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -540,6 +542,36 @@
     "/emergency_contacts/{contactId}": {
       "schema": { "$ref": "#/entities/EmergencyContact" },
       "description": "Quick emergency and services contact directory."
+    },
+    "/jl_wallets/{userId}": {
+      "description": "Internal JL Coins, rare customization token, draw tickets, daily earned tracker, and streak counter (server/jlns-admin managed)."
+    },
+    "/jl_transactions/{txId}": {
+      "description": "Immutable JL transaction receipts with reference ID, delta, mandatory reason, and server timestamp."
+    },
+    "/jl_task_claims/{claimId}": {
+      "description": "Create-once idempotency lock keyed as uid_taskId_YYYY-MM-DD."
+    },
+    "/subscriptions/{userId}": {
+      "description": "Subscription tier, expiry timestamp, displayModePaused toggle, and server-only reminder3dSentAt/expiredNoticeSentAt fields."
+    },
+    "/system_config/{docId}": {
+      "description": "Feature flags, economy freeze switch, moderator discount %, canary UIDs, loot probability config, and urgent banner."
+    },
+    "/reels/{reelId}": {
+      "description": "Short video clips with pagination, likes/comments counters, moderator quality tags, and soft-hide."
+    },
+    "/users/{userId}/custom_items/{itemId}": {
+      "description": "Lightweight IDs of rare-token visual customization items owned by the user."
+    },
+    "/draw_results/{drawId}": {
+      "description": "Audit-logged controlled JL loot draw results."
+    },
+    "/users/{userId}/coach_inbox/{msgId}": {
+      "description": "Private coach announcements sent directly to athletes' inbox."
+    },
+    "/chat_groups/{groupId}": {
+      "description": "Coach-created interactive team chat rooms."
     }
   }
 }

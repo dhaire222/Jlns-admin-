@@ -81,10 +81,36 @@ fun CreatePostScreen(
         mediaPreset: String,
         photoBase64: String?
     ) -> Unit,
+    jlnsPlusActive: Boolean = false,
+    defaultStoryFontKey: String = "DEFAULT",
+    teammates: List<com.example.data.AthleteProfile> = emptyList(),
+    onOpenJlnsPlusPlans: () -> Unit = {},
+    onPublishPostEx: ((
+        caption: String,
+        discipline: TrackDiscipline,
+        location: String,
+        statLabel: String,
+        mediaPreset: String,
+        photoBase64: String?,
+        profileOnly: Boolean
+    ) -> Unit)? = null,
+    onPublishStoryEx: ((
+        caption: String,
+        discipline: TrackDiscipline,
+        mediaPreset: String,
+        photoBase64: String?,
+        durationHours: Int,
+        priorityBoost: Boolean,
+        highlightsOnly: Boolean,
+        audienceUids: List<String>,
+        fontStyle: String,
+        watchAlertUid: String?
+    ) -> Unit)? = null,
     onValidationError: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
+    val jpStrings = remember(strings.language) { com.example.localization.jlnsPlusStringsFor(strings.language) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -96,6 +122,17 @@ fun CreatePostScreen(
     var selectedPreset by remember { mutableStateOf(ImageUtils.PRESET_SPRINT) }
     var pickedBase64 by remember { mutableStateOf<String?>(null) }
     var isCompressing by remember { mutableStateOf(false) }
+
+    // JLNS ++ post/story controls
+    var profileOnly by remember { mutableStateOf(false) }
+    var storyDurationHours by remember { mutableStateOf(24) }
+    var priorityBoost by remember { mutableStateOf(false) }
+    var highlightsOnly by remember { mutableStateOf(false) }
+    var storyFontStyle by remember(defaultStoryFontKey) { mutableStateOf(defaultStoryFontKey) }
+    var customAudienceUids by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var watchAlertUid by remember { mutableStateOf<String?>(null) }
+    var showAudienceDialog by remember { mutableStateOf(false) }
+    var showWatchAlertDialog by remember { mutableStateOf(false) }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -329,6 +366,101 @@ fun CreatePostScreen(
                         .fillMaxWidth()
                         .testTag("create_stat_input")
                 )
+
+                // JLNS ++ Profile-only post toggle
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("${jpStrings.profileOnlyToggle} · ${jpStrings.badgeLabel}", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                            Text(jpStrings.profileOnlyDesc, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        androidx.compose.material3.Switch(
+                            checked = jlnsPlusActive && profileOnly,
+                            onCheckedChange = { if (jlnsPlusActive) profileOnly = it else onOpenJlnsPlusPlans() },
+                            modifier = Modifier.testTag("create_post_profile_only_switch")
+                        )
+                    }
+                }
+            } else {
+                // JLNS ++ Story Controls
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("${jpStrings.badgeLabel} · ${jpStrings.storyDurationLabel}", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(24 to jpStrings.duration24h, 48 to jpStrings.duration48h, 72 to jpStrings.duration72h).forEach { (hrs, lbl) ->
+                                androidx.compose.material3.FilterChip(
+                                    selected = storyDurationHours == hrs,
+                                    onClick = {
+                                        if (hrs == 24 || jlnsPlusActive) storyDurationHours = hrs else onOpenJlnsPlusPlans()
+                                    },
+                                    label = { Text(lbl) }
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(jpStrings.priorityBoostToggle, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                                Text(jpStrings.priorityBoostDesc, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            androidx.compose.material3.Switch(
+                                checked = jlnsPlusActive && priorityBoost,
+                                onCheckedChange = { if (jlnsPlusActive) priorityBoost = it else onOpenJlnsPlusPlans() }
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(jpStrings.highlightsOnlyToggle, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                                Text(jpStrings.highlightsOnlyDesc, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            androidx.compose.material3.Switch(
+                                checked = jlnsPlusActive && highlightsOnly,
+                                onCheckedChange = { if (jlnsPlusActive) highlightsOnly = it else onOpenJlnsPlusPlans() }
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = { if (jlnsPlusActive) showAudienceDialog = true else onOpenJlnsPlusPlans() },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    text = if (customAudienceUids.isEmpty()) jpStrings.audienceEveryone
+                                    else String.format(jpStrings.audienceSelectedFormat, customAudienceUids.size),
+                                    maxLines = 1
+                                )
+                            }
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = { if (jlnsPlusActive) showWatchAlertDialog = true else onOpenJlnsPlusPlans() },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                val targetName = teammates.firstOrNull { (it.userId.ifBlank { it.id }) == watchAlertUid }?.displayName
+                                Text(text = targetName ?: jpStrings.watchAlertNone, maxLines = 1)
+                            }
+                        }
+                    }
+                }
             }
 
             Button(
@@ -339,27 +471,59 @@ fun CreatePostScreen(
                         return@Button
                     }
                     if (isStoryMode) {
-                        onPublishStory(
-                            caption,
-                            selectedDiscipline,
-                            presetToSave,
-                            pickedBase64
-                        )
+                        if (onPublishStoryEx != null) {
+                            onPublishStoryEx(
+                                caption,
+                                selectedDiscipline,
+                                presetToSave,
+                                pickedBase64,
+                                if (jlnsPlusActive) storyDurationHours else 24,
+                                jlnsPlusActive && priorityBoost,
+                                jlnsPlusActive && highlightsOnly,
+                                if (jlnsPlusActive) customAudienceUids.toList() else emptyList(),
+                                if (jlnsPlusActive) storyFontStyle else "DEFAULT",
+                                if (jlnsPlusActive) watchAlertUid else null
+                            )
+                        } else {
+                            onPublishStory(
+                                caption,
+                                selectedDiscipline,
+                                presetToSave,
+                                pickedBase64
+                            )
+                        }
                     } else {
-                        onPublishPost(
-                            caption,
-                            selectedDiscipline,
-                            location,
-                            statLabel,
-                            presetToSave,
-                            pickedBase64
-                        )
+                        if (onPublishPostEx != null) {
+                            onPublishPostEx(
+                                caption,
+                                selectedDiscipline,
+                                location,
+                                statLabel,
+                                presetToSave,
+                                pickedBase64,
+                                jlnsPlusActive && profileOnly
+                            )
+                        } else {
+                            onPublishPost(
+                                caption,
+                                selectedDiscipline,
+                                location,
+                                statLabel,
+                                presetToSave,
+                                pickedBase64
+                            )
+                        }
                     }
                     caption = ""
                     location = ""
                     statLabel = ""
                     pickedBase64 = null
                     selectedPreset = ImageUtils.PRESET_SPRINT
+                    profileOnly = false
+                    priorityBoost = false
+                    highlightsOnly = false
+                    customAudienceUids = emptySet()
+                    watchAlertUid = null
                 },
                 enabled = !isBusy && !isCompressing,
                 shape = RoundedCornerShape(16.dp),
@@ -386,5 +550,100 @@ fun CreatePostScreen(
             }
             Spacer(Modifier.height(16.dp))
         }
+    }
+
+    if (showAudienceDialog) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showAudienceDialog = false },
+            title = { Text(jpStrings.customAudienceLabel, fontWeight = FontWeight.Bold) },
+            text = {
+                androidx.compose.foundation.lazy.LazyColumn(
+                    modifier = Modifier.fillMaxWidth().height(240.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    items(teammates.size) { idx ->
+                        val m = teammates[idx]
+                        val uid = m.userId.ifBlank { m.id }
+                        val checked = customAudienceUids.contains(uid)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    customAudienceUids = if (checked) customAudienceUids - uid else customAudienceUids + uid
+                                }
+                                .padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            androidx.compose.material3.Checkbox(
+                                checked = checked,
+                                onCheckedChange = {
+                                    customAudienceUids = if (it) customAudienceUids + uid else customAudienceUids - uid
+                                }
+                            )
+                            Text(m.displayName.ifBlank { m.handle })
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = { showAudienceDialog = false }) {
+                    Text(jpStrings.confirmBtn)
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    customAudienceUids = emptySet()
+                    showAudienceDialog = false
+                }) {
+                    Text(jpStrings.audienceEveryone)
+                }
+            }
+        )
+    }
+
+    if (showWatchAlertDialog) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showWatchAlertDialog = false },
+            title = { Text(jpStrings.watchAlertLabel, fontWeight = FontWeight.Bold) },
+            text = {
+                androidx.compose.foundation.lazy.LazyColumn(
+                    modifier = Modifier.fillMaxWidth().height(240.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    items(teammates.size) { idx ->
+                        val m = teammates[idx]
+                        val uid = m.userId.ifBlank { m.id }
+                        val selected = watchAlertUid == uid
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    watchAlertUid = uid
+                                    showWatchAlertDialog = false
+                                }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            androidx.compose.material3.RadioButton(
+                                selected = selected,
+                                onClick = {
+                                    watchAlertUid = uid
+                                    showWatchAlertDialog = false
+                                }
+                            )
+                            Text(m.displayName.ifBlank { m.handle })
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    watchAlertUid = null
+                    showWatchAlertDialog = false
+                }) {
+                    Text(jpStrings.watchAlertNone)
+                }
+            }
+        )
     }
 }

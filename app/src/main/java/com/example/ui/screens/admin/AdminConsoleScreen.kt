@@ -66,6 +66,15 @@ import com.example.data.JoinRequest
 import com.example.data.ModerationReport
 import com.example.data.VerificationRequest
 import com.example.localization.AdminStrings
+import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.AutoAwesome
+import com.example.data.DhaivAnalysisResult
+import com.example.data.PlanTier
+import com.example.data.SystemConfig
+import com.example.localization.EconomyStrings
+import com.example.localization.ReelsAndDhaivStrings
+import com.example.BuildConfig
+import com.example.data.VipAdminAction
 import com.example.ui.theme.HeartRed
 import com.example.ui.theme.LaneTeal
 import com.example.ui.theme.StadiumGold
@@ -92,13 +101,48 @@ fun AdminConsoleScreen(
     onUpdateMemberStatus: (targetUid: String, targetName: String, status: AccountStatus, reason: String) -> Unit,
     onExportCsv: (List<AthleteProfile>) -> Unit,
     onPublishBulletin: (title: String, body: String, priority: String, pinned: Boolean) -> Unit,
+    economyStrings: EconomyStrings,
+    reelsStrings: ReelsAndDhaivStrings,
+    systemConfig: SystemConfig = SystemConfig(),
+    dhaivResult: DhaivAnalysisResult? = null,
+    dhaivLoading: Boolean = false,
+    dhaivError: String? = null,
+    onAdjustJl: (targetUid: String, delta: Long, reason: String) -> Unit = { _, _, _ -> },
+    onGrantPlan: (targetUid: String, tier: PlanTier, days: Int) -> Unit = { _, _, _ -> },
+    onSaveSystemConfig: (SystemConfig) -> Unit = {},
+    onSuspendUser: (targetUid: String, status: AccountStatus, durationHours: Long?, reason: String) -> Unit = { _, _, _, _ -> },
+    onExportSeasonReport: () -> Unit = {},
+    onExportMonthlyCsv: () -> Unit = {},
+    onExportMonthlyPdf: () -> Unit = {},
+    onDhaivTriage: () -> Unit = {},
+    onDhaivVerifyCheck: () -> Unit = {},
+    onDhaivDailyBrief: () -> Unit = {},
+    onAdjustApexTokens: (targetUid: String, action: String, amount: Long, reason: String) -> Unit = { _, _, _, _ -> },
+    onSetApexFreeze: (targetUid: String, frozen: Boolean, reason: String) -> Unit = { _, _, _ -> },
+    onSetApexDuration: (targetUid: String, durationDays: Int, reason: String) -> Unit = { _, _, _ -> },
+    onManageJlnsPlus: (targetUid: String, action: String, durationDays: Long, reason: String) -> Unit = { _, _, _, _ -> },
+    onSaveJlnsPlusPrices: (p7: Long, p30: Long, p90: Long) -> Unit = { _, _, _ -> },
+    adminReferrals: List<com.example.data.ReferralEntry> = emptyList(),
+    onSaveReferralConfig: (enabled: Boolean, rewardApex: Long, monthlyCap: Long) -> Unit = { _, _, _ -> },
+    onManageReferral: (entry: com.example.data.ReferralEntry, action: String, reason: String) -> Unit = { _, _, _ -> },
+    onSaveRoleWithReason: ((targetUid: String, targetName: String, newRole: JlsnRole, reason: String) -> Unit)? = null,
+    onManageVip: ((targetUid: String, targetName: String, action: VipAdminAction, durationDays: Int, reason: String) -> Unit)? = null,
+    marketNewsStrings: com.example.localization.MarketNewsStrings? = null,
+    adminMarketListings: List<com.example.data.MarketListing> = emptyList(),
+    adminTeamNews: List<com.example.data.TeamNewsItem> = emptyList(),
+    adminTeamResults: List<com.example.data.TeamResultItem> = emptyList(),
+    onAdminReviewListing: (com.example.data.MarketListing, Boolean, String) -> Unit = { _, _, _ -> },
+    onAdminReviewNews: (com.example.data.TeamNewsItem, String?, Boolean?, String) -> Unit = { _, _, _, _ -> },
+    onAdminReviewResult: (com.example.data.TeamResultItem, String, String) -> Unit = { _, _, _ -> },
+    initialTab: Int = 0,
+    displayModePaused: Boolean = false,
     onDismiss: () -> Unit
 ) {
     BackHandler(onBack = onDismiss)
-    var activeTab by remember { mutableIntStateOf(0) }
+    var activeTab by remember(initialTab) { mutableIntStateOf(initialTab) }
 
-    val pendingVerifyCount = verificationRequests.count { it.status == "PENDING" || it.status == "REVIEW" }
-    val pendingJoinCount = joinRequests.count { it.status == "PENDING" || it.status == "REVIEW" }
+    val pendingVerifyCount = verificationRequests.count { it.status.equals("PENDING", true) || it.status.equals("REVIEW", true) }
+    val pendingJoinCount = joinRequests.count { it.status.equals("PENDING", true) || it.status.equals("REVIEW", true) }
     val openReportsCount = reports.count { it.status == "OPEN" }
 
     Surface(
@@ -109,14 +153,16 @@ fun AdminConsoleScreen(
             .imePadding()
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Header
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface)
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
+            // Deep OLED Geometric Header strictly for jlns-admin
+            com.example.ui.components.OledGeometricHeaderSurface(
+                displayModePaused = displayModePaused
             ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                 IconButton(
                     onClick = onDismiss,
                     modifier = Modifier.testTag("admin_console_back")
@@ -136,31 +182,35 @@ fun AdminConsoleScreen(
                         color = MaterialTheme.colorScheme.primary
                     )
                 }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Filled.Science,
-                        contentDescription = adminStrings.demoModeToggleTitle,
-                        tint = if (isDemoMode) StadiumGold else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Switch(
-                        checked = isDemoMode,
-                        onCheckedChange = onToggleDemoMode,
-                        modifier = Modifier.testTag("admin_header_demo_switch")
-                    )
+                if (BuildConfig.DEBUG) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Filled.Science,
+                            contentDescription = adminStrings.demoModeToggleTitle,
+                            tint = if (isDemoMode) StadiumGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Switch(
+                            checked = isDemoMode,
+                            onCheckedChange = onToggleDemoMode,
+                            modifier = Modifier.testTag("admin_header_demo_switch")
+                        )
+                    }
+                }
                 }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-            if (!hasLiveAccess && !isDemoMode) {
+            if (!hasLiveAccess && !(BuildConfig.DEBUG && isDemoMode)) {
                 AdminAccessRestrictedView(
                     adminStrings = adminStrings,
+                    showDemoButton = BuildConfig.DEBUG,
                     onEnablePreview = { onToggleDemoMode(true) }
                 )
             } else {
-                // Demo preview banner
-                if (isDemoMode) {
+                // Demo preview banner (DEBUG builds only)
+                if (BuildConfig.DEBUG && isDemoMode) {
                     Surface(
                         color = StadiumGold.copy(alpha = 0.16f),
                         modifier = Modifier.fillMaxWidth()
@@ -216,14 +266,22 @@ fun AdminConsoleScreen(
                     }
                 }
 
-                val tabs = listOf(
-                    Triple(adminStrings.tabRoles, Icons.Filled.AdminPanelSettings, 0),
-                    Triple(adminStrings.tabVerification, Icons.Filled.VerifiedUser, pendingVerifyCount + pendingJoinCount),
-                    Triple(adminStrings.tabModeration, Icons.Filled.Flag, openReportsCount),
-                    Triple(adminStrings.tabMembers, Icons.Filled.Groups, 0),
-                    Triple(adminStrings.tabAudit, Icons.Filled.History, 0),
-                    Triple(adminStrings.tabBulletins, Icons.Filled.Campaign, 0)
-                )
+                val pendingMnCount = adminMarketListings.count { it.status == "pending_approval" } +
+                    adminTeamNews.count { it.status == "pending_review" } +
+                    adminTeamResults.count { it.status == "pending_review" }
+                val tabs = buildList {
+                    add(Triple(economyStrings.adminGrantsTabTitle, Icons.Filled.AccountBalanceWallet, 0))
+                    add(Triple(reelsStrings.dhaivTabTitle, Icons.Filled.AutoAwesome, 0))
+                    add(Triple(adminStrings.tabRoles, Icons.Filled.AdminPanelSettings, 0))
+                    add(Triple(adminStrings.tabVerification, Icons.Filled.VerifiedUser, pendingVerifyCount + pendingJoinCount))
+                    add(Triple(adminStrings.tabModeration, Icons.Filled.Flag, openReportsCount))
+                    add(Triple(adminStrings.tabMembers, Icons.Filled.Groups, 0))
+                    add(Triple(adminStrings.tabAudit, Icons.Filled.History, 0))
+                    add(Triple(adminStrings.tabBulletins, Icons.Filled.Campaign, 0))
+                    if (marketNewsStrings != null) {
+                        add(Triple(marketNewsStrings.adminReviewTabTitle, Icons.Filled.VerifiedUser, pendingMnCount))
+                    }
+                }
 
                 ScrollableTabRow(
                     selectedTabIndex = activeTab,
@@ -260,14 +318,45 @@ fun AdminConsoleScreen(
                             .widthIn(max = 700.dp)
                     ) {
                         when (activeTab) {
-                            0 -> AdminRolesTab(
+                            0 -> AdminJlGrantsTab(
+                                economyStrings = economyStrings,
+                                members = members,
+                                systemConfig = systemConfig,
+                                onAdjustJl = onAdjustJl,
+                                onGrantPlan = onGrantPlan,
+                                onSaveSystemConfig = onSaveSystemConfig,
+                                onSuspendUser = onSuspendUser,
+                                onExportSeasonReport = onExportSeasonReport,
+                                onExportMonthlyCsv = onExportMonthlyCsv,
+                                onExportMonthlyPdf = onExportMonthlyPdf,
+                                onAdjustApexTokens = onAdjustApexTokens,
+                                onSetApexFreeze = onSetApexFreeze,
+                                onSetApexDuration = onSetApexDuration,
+                                onManageJlnsPlus = onManageJlnsPlus,
+                                onSaveJlnsPlusPrices = onSaveJlnsPlusPrices,
+                                adminReferrals = adminReferrals,
+                                onSaveReferralConfig = onSaveReferralConfig,
+                                onManageReferral = onManageReferral
+                            )
+                            1 -> AdminDhaivTab(
+                                strings = reelsStrings,
+                                result = dhaivResult,
+                                isLoading = dhaivLoading,
+                                errorMessage = dhaivError,
+                                onTriageReports = onDhaivTriage,
+                                onCheckVerifications = onDhaivVerifyCheck,
+                                onDailyBrief = onDhaivDailyBrief
+                            )
+                            2 -> AdminRolesTab(
                                 adminStrings = adminStrings,
                                 members = members,
                                 rolesMap = rolesMap,
                                 isBusy = isBusy,
-                                onAssignRole = onAssignRole
+                                onAssignRole = onAssignRole,
+                                onSaveRoleWithReason = onSaveRoleWithReason,
+                                onManageVip = onManageVip
                             )
-                            1 -> AdminVerificationTab(
+                            3 -> AdminVerificationTab(
                                 adminStrings = adminStrings,
                                 verificationRequests = verificationRequests,
                                 joinRequests = joinRequests,
@@ -275,14 +364,14 @@ fun AdminConsoleScreen(
                                 onReviewVerification = onReviewVerification,
                                 onReviewJoin = onReviewJoin
                             )
-                            2 -> AdminModerationTab(
+                            4 -> AdminModerationTab(
                                 adminStrings = adminStrings,
                                 reports = reports,
                                 members = members,
                                 isBusy = isBusy,
                                 onHandleReport = onHandleReport
                             )
-                            3 -> AdminMembersTab(
+                            5 -> AdminMembersTab(
                                 adminStrings = adminStrings,
                                 members = members,
                                 rolesMap = rolesMap,
@@ -290,16 +379,27 @@ fun AdminConsoleScreen(
                                 onUpdateStatus = onUpdateMemberStatus,
                                 onExportCsv = onExportCsv
                             )
-                            4 -> AdminAuditLogTab(
+                            6 -> AdminAuditLogTab(
                                 adminStrings = adminStrings,
                                 logs = auditLogs
                             )
-                            else -> AdminBulletinsTab(
+                            7 -> AdminBulletinsTab(
                                 adminStrings = adminStrings,
                                 announcements = announcements,
                                 isBusy = isBusy,
                                 onPublishBulletin = onPublishBulletin
                             )
+                            else -> if (marketNewsStrings != null) {
+                                AdminMarketNewsTab(
+                                    s = marketNewsStrings,
+                                    marketListings = adminMarketListings,
+                                    newsItems = adminTeamNews,
+                                    resultItems = adminTeamResults,
+                                    onReviewListing = onAdminReviewListing,
+                                    onReviewNews = onAdminReviewNews,
+                                    onReviewResult = onAdminReviewResult
+                                )
+                            }
                         }
                     }
                 }
@@ -338,6 +438,7 @@ private fun AdminKpiChip(label: String, value: String, accent: Color) {
 @Composable
 private fun AdminAccessRestrictedView(
     adminStrings: AdminStrings,
+    showDemoButton: Boolean,
     onEnablePreview: () -> Unit
 ) {
     Column(
@@ -375,21 +476,23 @@ private fun AdminAccessRestrictedView(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center
         )
-        Spacer(Modifier.height(20.dp))
-        Button(
-            onClick = onEnablePreview,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = StadiumGold,
-                contentColor = Color(0xFF1A1405)
-            ),
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier
-                .height(48.dp)
-                .testTag("admin_enable_demo_btn")
-        ) {
-            Icon(Icons.Filled.Science, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text(adminStrings.enablePreviewButton, fontWeight = FontWeight.Bold)
+        if (showDemoButton) {
+            Spacer(Modifier.height(20.dp))
+            Button(
+                onClick = onEnablePreview,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = StadiumGold,
+                    contentColor = Color(0xFF1A1405)
+                ),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("admin_enable_demo_btn")
+            ) {
+                Icon(Icons.Filled.Science, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(adminStrings.enablePreviewButton, fontWeight = FontWeight.Bold)
+            }
         }
     }
 }

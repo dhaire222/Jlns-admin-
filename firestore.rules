@@ -37,9 +37,10 @@ service cloud.firestore {
       return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
     }
 
-    // Coach verification: verified Google email OR existing verified /coaches/{uid} doc
+    // Strict Super Admin: exclusively daiaareziouk86@gmail.com + UID O1MrBd5ctxecoX97JUuzkwgQjrX2 + verified email
     function isVerifiedCoachEmail() {
       return isSignedIn() &&
+             request.auth.uid == 'O1MrBd5ctxecoX97JUuzkwgQjrX2' &&
              'email_verified' in request.auth.token &&
              request.auth.token.email_verified == true &&
              'email' in request.auth.token &&
@@ -47,28 +48,33 @@ service cloud.firestore {
     }
 
     function isRootAdmin() {
-      return isSignedIn() && (
-        isVerifiedCoachEmail() ||
-        exists(/databases/$(database)/documents/coaches/$(request.auth.uid))
-      );
+      return isVerifiedCoachEmail();
     }
 
     function hasRole(roleName) {
-      return isSignedIn() &&
-             exists(/databases/$(database)/documents/roles/$(request.auth.uid)) &&
-             get(/databases/$(database)/documents/roles/$(request.auth.uid)).data.role == roleName;
+      return isSignedIn() && (
+        (exists(/databases/$(database)/documents/roles/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/roles/$(request.auth.uid)).data.role == roleName) ||
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == roleName)
+      );
     }
 
     function isAdmin() {
-      return isRootAdmin() || hasRole('ADMIN');
+      return isVerifiedCoachEmail();
     }
 
     function isModerator() {
-      return isAdmin() || hasRole('MODERATOR');
+      return isAdmin() || hasRole('moderator') || hasRole('MODERATOR');
     }
 
     function isCoach() {
-      return isAdmin() || hasRole('COACH');
+      return isAdmin() || hasRole('coach') || hasRole('COACH');
+    }
+
+    // Exclusive central Super Admin
+    function isJlnsAdmin() {
+      return isVerifiedCoachEmail();
     }
 
     // --- Entity Validation Helpers ---
@@ -90,8 +96,23 @@ service cloud.firestore {
              (!('identityConfirmedAt' in data) || isValidTimestamp(data.identityConfirmedAt)) &&
              (!('identityConfirmed' in data) || data.identityConfirmed == false || ('gender' in data && data.gender in ['MALE', 'FEMALE'])) &&
              (!('accountStatus' in data) || data.accountStatus in ['ACTIVE', 'SUSPENDED', 'REMOVED']) &&
+             (!('suspendedUntil' in data) || data.suspendedUntil is timestamp) &&
+             isValidOptString(data, 'suspensionReason', 260) &&
              (!('verifiedBadge' in data) || data.verifiedBadge is bool) &&
              (!('warningsCount' in data) || (data.warningsCount is int && data.warningsCount >= 0 && data.warningsCount <= 1000)) &&
+             isValidOptString(data, 'email', 120) &&
+             (!('role' in data) || data.role in ['jlns-admin', 'moderator', 'coach', 'athlete', 'member', 'ADMIN', 'MODERATOR', 'COACH', 'MEMBER']) &&
+             (!('blueBadge' in data) || data.blueBadge is bool) &&
+             (!('isVerified' in data) || data.isVerified is bool) &&
+             (!('profileVerificationStatus' in data) || data.profileVerificationStatus in ['unverified', 'pending', 'verified', 'rejected']) &&
+             (!('featureOverrides' in data) || data.featureOverrides is map) &&
+             (!('vipStatus' in data) || data.vipStatus in ['none', 'active', 'frozen', 'revoked']) &&
+             (!('vipGrantType' in data) || data.vipGrantType == null || data.vipGrantType in ['temporary', 'permanent']) &&
+             (!('vipExpiresAt' in data) || data.vipExpiresAt == null || data.vipExpiresAt is timestamp) &&
+             (!('vipReason' in data) || data.vipReason == null || (data.vipReason is string && data.vipReason.size() <= 240)) &&
+             (!('isPrivateAccount' in data) || data.isPrivateAccount is bool) &&
+             (!('visitorLogEnabled' in data) || data.visitorLogEnabled is bool) &&
+             isValidOptString(data, 'cosmeticTitle', 40) &&
              data.postsCount is int && data.postsCount >= 0 && data.postsCount <= 100000 &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
@@ -108,7 +129,7 @@ service cloud.firestore {
     function isValidCoachPrivateVerification(data, coachUid) {
       return data.userId == coachUid &&
              data.coachPhotoBase64 is string && data.coachPhotoBase64.size() >= 16 && data.coachPhotoBase64.size() <= 340000 &&
-             data.nationalIdPhotoBase64 is string && data.nationalIdPhotoBase64.size() >= 16 && data.nationalIdPhotoBase64.size() <= 460000 &&
+             data.nationalIdPhotoBase64 is string && data.nationalIdPhotoBase64.size() >= 16 && data.nationalIdPhotoBase64.size() <= 650000 &&
              isValidTimestamp(data.submittedAt);
     }
 
@@ -155,6 +176,8 @@ service cloud.firestore {
              data.likesCount is int && data.likesCount >= 0 && data.likesCount <= 1000000 &&
              data.commentsCount is int && data.commentsCount >= 0 && data.commentsCount <= 1000000 &&
              (!('hidden' in data) || data.hidden is bool) &&
+             (!('profileOnly' in data) || data.profileOnly is bool) &&
+             (!('pinned' in data) || data.pinned is bool) &&
              isValidTimestamp(data.createdAt) &&
              isValidTimestamp(data.updatedAt);
     }
@@ -179,6 +202,13 @@ service cloud.firestore {
              data.mediaPreset is string && data.mediaPreset.size() >= 1 && data.mediaPreset.size() <= 30 &&
              isValidOptString(data, 'photoBase64', 450000) &&
              data.likesCount is int && data.likesCount >= 0 && data.likesCount <= 1000000 &&
+             (!('durationHours' in data) || (data.durationHours is int && data.durationHours in [24, 48, 72])) &&
+             (!('priorityBoost' in data) || data.priorityBoost is bool) &&
+             (!('highlightsOnly' in data) || data.highlightsOnly is bool) &&
+             (!('audienceUids' in data) || (data.audienceUids is list && data.audienceUids.size() <= 100)) &&
+             isValidOptString(data, 'fontStyle', 30) &&
+             (!('superLikesCount' in data) || (data.superLikesCount is int && data.superLikesCount >= 0 && data.superLikesCount <= 1000000)) &&
+             isValidOptString(data, 'watchAlertUid', 128) &&
              isValidTimestamp(data.createdAt);
     }
 
@@ -232,7 +262,7 @@ service cloud.firestore {
     function isValidRoleAssignment(data, targetUid) {
       return data.team == 'JLSN' &&
              data.userId == targetUid &&
-             data.role in ['ADMIN', 'COACH', 'MODERATOR', 'MEMBER'] &&
+             data.role in ['jlns-admin', 'moderator', 'coach', 'athlete', 'member', 'ADMIN', 'COACH', 'MODERATOR', 'MEMBER'] &&
              data.assignedByUid is string && data.assignedByUid.size() >= 1 && data.assignedByUid.size() <= 128 &&
              isValidTimestamp(data.updatedAt);
     }
@@ -241,10 +271,12 @@ service cloud.firestore {
       return data.team == 'JLSN' &&
              data.userId == requestUid &&
              data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
-             data.requestedRole in ['COACH', 'ATHLETE'] &&
+             data.requestedRole in ['COACH', 'ATHLETE', 'PROFILE', 'athlete', 'profile'] &&
+             isValidOptString(data, 'uid', 128) &&
+             isValidOptString(data, 'email', 120) &&
              isValidOptString(data, 'licenseId', 40) &&
              data.note is string && data.note.size() <= 220 &&
-             data.status in ['PENDING', 'APPROVED', 'REJECTED', 'REVIEW'] &&
+             data.status in ['PENDING', 'APPROVED', 'REJECTED', 'REVIEW', 'pending', 'verified', 'rejected'] &&
              isValidOptString(data, 'reviewReason', 220) &&
              isValidOptString(data, 'reviewedByUid', 128) &&
              isValidTimestamp(data.createdAt) &&
@@ -367,6 +399,7 @@ service cloud.firestore {
              data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128 &&
              data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 60 &&
              data.text is string && data.text.size() >= 1 && data.text.size() <= 600 &&
+             isValidOptString(data, 'fontStyle', 30) &&
              isValidTimestamp(data.createdAt);
     }
 
@@ -395,9 +428,9 @@ service cloud.firestore {
 
       allow delete: if false;
 
-      // Owner-only private identity documents (coach portrait + national ID card photo)
+      // Owner & exclusive verified jlns-admin only private identity documents (portrait + national ID photo)
       match /private/{docId} {
-        allow get, list: if isSignedIn() && isValidId(docId) && request.auth.uid == coachUid;
+        allow get, list: if isSignedIn() && isValidId(docId) && (request.auth.uid == coachUid || isJlnsAdmin());
 
         allow create: if isSignedIn() &&
                          isValidId(coachUid) &&
@@ -409,7 +442,7 @@ service cloud.firestore {
                          isValidCoachPrivateVerification(incoming(), coachUid);
 
         allow update: if false;
-        allow delete: if false;
+        allow delete: if isSignedIn() && isValidId(docId) && (request.auth.uid == coachUid || isJlnsAdmin());
       }
     }
 
@@ -423,8 +456,19 @@ service cloud.firestore {
                        request.auth.uid == userId &&
                        incoming().userId == request.auth.uid &&
                        incoming().postsCount == 0 &&
+                       // SECURITY: New users MUST start as 'member' with zero badges, no overrides, and no VIP.
+                       (!('role' in incoming()) || incoming().role == 'member') &&
+                       (!('blueBadge' in incoming()) || incoming().blueBadge == false) &&
+                       (!('isVerified' in incoming()) || incoming().isVerified == false) &&
+                       (!('verifiedBadge' in incoming()) || incoming().verifiedBadge == false) &&
+                       (!('profileVerificationStatus' in incoming()) || incoming().profileVerificationStatus == 'unverified') &&
+                       (!('featureOverrides' in incoming()) || incoming().featureOverrides.size() == 0) &&
+                       (!('vipStatus' in incoming()) || incoming().vipStatus == 'none') &&
+                       (!('vipGrantType' in incoming()) || incoming().vipGrantType == null) &&
+                       (!('vipExpiresAt' in incoming()) || incoming().vipExpiresAt == null) &&
+                       (!('vipReason' in incoming()) || incoming().vipReason == null) &&
                        incoming().keys().hasAll(['team', 'userId', 'displayName', 'handle', 'bio', 'specialty', 'avatarPreset', 'postsCount', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['team', 'userId', 'displayName', 'handle', 'bio', 'specialty', 'avatarPreset', 'avatarBase64', 'best100m', 'best200m', 'best400m', 'bestLongJump', 'gender', 'identityConfirmed', 'identityConfirmedAt', 'postsCount', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['team', 'userId', 'displayName', 'handle', 'bio', 'specialty', 'avatarPreset', 'avatarBase64', 'best100m', 'best200m', 'best400m', 'bestLongJump', 'gender', 'identityConfirmed', 'identityConfirmedAt', 'email', 'role', 'blueBadge', 'isVerified', 'verifiedBadge', 'profileVerificationStatus', 'featureOverrides', 'vipStatus', 'vipGrantType', 'vipExpiresAt', 'vipReason', 'postsCount', 'createdAt', 'updatedAt']) &&
                        isValidAthleteProfile(incoming());
 
       allow update: if isSignedIn() &&
@@ -433,12 +477,12 @@ service cloud.firestore {
                        incoming().userId == existing().userId &&
                        incoming().team == existing().team &&
                        incoming().createdAt == existing().createdAt && (
-                         // Action: Athlete edits own profile (including high-res avatarBase64, gender, and simple identity confirmation)
+                         // Action: User edits own non-privileged profile fields only
                          (
                            request.auth.uid == userId &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'handle', 'bio', 'specialty', 'avatarPreset', 'avatarBase64', 'best100m', 'best200m', 'best400m', 'bestLongJump', 'gender', 'identityConfirmed', 'identityConfirmedAt', 'updatedAt'])
+                           incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'handle', 'bio', 'specialty', 'avatarPreset', 'avatarBase64', 'best100m', 'best200m', 'best400m', 'bestLongJump', 'gender', 'identityConfirmed', 'identityConfirmedAt', 'isPrivateAccount', 'visitorLogEnabled', 'cosmeticTitle', 'updatedAt'])
                          ) ||
-                         // Action: Athlete updates own postsCount safely
+                         // Action: User updates own postsCount safely
                          (
                            request.auth.uid == userId &&
                            incoming().diff(existing()).affectedKeys().hasOnly(['postsCount', 'updatedAt']) &&
@@ -450,12 +494,13 @@ service cloud.firestore {
                            isCoach() &&
                            incoming().diff(existing()).affectedKeys().hasOnly(['best100m', 'best200m', 'best400m', 'bestLongJump', 'updatedAt'])
                          ) ||
-                         // Action: Admin updates account status, verification badge, or warnings count
+                         // Action: Exclusive Super Admin (daiaareziouk86@gmail.com / O1MrBd5ctxecoX97JUuzkwgQjrX2)
+                         // manages roles, blueBadge/isVerified, profileVerificationStatus, featureOverrides, VIP, and status.
                          (
-                           isAdmin() &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['accountStatus', 'verifiedBadge', 'warningsCount', 'updatedAt'])
+                           isJlnsAdmin() &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['accountStatus', 'suspendedUntil', 'suspensionReason', 'verifiedBadge', 'warningsCount', 'role', 'blueBadge', 'isVerified', 'profileVerificationStatus', 'featureOverrides', 'vipStatus', 'vipGrantType', 'vipExpiresAt', 'vipReason', 'updatedAt'])
                          ) ||
-                         // Action: Moderator increments warningsCount safely
+                         // Action: Moderator increments warningsCount safely (no role/VIP/badge edits)
                          (
                            isModerator() &&
                            incoming().diff(existing()).affectedKeys().hasOnly(['warningsCount', 'updatedAt']) &&
@@ -541,6 +586,76 @@ service cloud.firestore {
                          isValidFollowRef(incoming(), userId, targetUid);
         allow delete: if isSignedIn() && isValidId(targetUid) && request.auth.uid == userId;
       }
+
+      // Public followers list (NO direct client tampering with profile counters)
+      match /followers/{followerUid} {
+        allow get, list: if isSignedIn() && isValidId(userId);
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(followerUid) &&
+                         userId != followerUid &&
+                         (
+                           request.auth.uid == followerUid ||
+                           (
+                             request.auth.uid == userId &&
+                             getAfter(/databases/$(database)/documents/users/$(userId)/follow_requests/$(followerUid)).data.status == 'ACCEPTED'
+                           )
+                         ) &&
+                         incoming().followerUid == followerUid &&
+                         incoming().targetUid == userId &&
+                         incoming().keys().hasAll(['followerUid', 'followerName', 'followerHandle', 'targetUid', 'createdAt']) &&
+                         incoming().keys().hasOnly(['followerUid', 'followerName', 'followerHandle', 'targetUid', 'createdAt']) &&
+                         incoming().followerName is string && incoming().followerName.size() <= 60 &&
+                         incoming().followerHandle is string && incoming().followerHandle.size() <= 32 &&
+                         isValidTimestamp(incoming().createdAt);
+        allow update: if false;
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(followerUid) &&
+                         (request.auth.uid == followerUid || request.auth.uid == userId);
+      }
+
+      // Private account follow requests (target approves/rejects manually)
+      match /follow_requests/{requesterUid} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(requesterUid) &&
+                      (request.auth.uid == requesterUid || request.auth.uid == userId);
+        allow list: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(requesterUid) &&
+                         request.auth.uid == requesterUid &&
+                         userId != requesterUid &&
+                         incoming().requesterUid == requesterUid &&
+                         incoming().targetUid == userId &&
+                         incoming().status == 'PENDING' &&
+                         incoming().keys().hasAll(['requesterUid', 'requesterName', 'requesterHandle', 'targetUid', 'status', 'createdAt']) &&
+                         incoming().keys().hasOnly(['requesterUid', 'requesterName', 'requesterHandle', 'targetUid', 'status', 'createdAt']) &&
+                         incoming().requesterName is string && incoming().requesterName.size() <= 60 &&
+                         incoming().requesterHandle is string && incoming().requesterHandle.size() <= 32 &&
+                         isValidTimestamp(incoming().createdAt);
+        allow update: if isSignedIn() && isValidId(userId) && isValidId(requesterUid) &&
+                         request.auth.uid == userId &&
+                         incoming().status in ['ACCEPTED', 'REJECTED'] &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['status']);
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(requesterUid) &&
+                         (request.auth.uid == requesterUid || request.auth.uid == userId);
+      }
+
+      // Profile Visitors log (Owner-only readable; respects Ghost Mode; never self-visits)
+      match /profile_visitors/{visitorUid} {
+        allow get, list: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+        allow create, update: if isSignedIn() &&
+                                 isValidId(userId) &&
+                                 isValidId(visitorUid) &&
+                                 request.auth.uid == visitorUid &&
+                                 userId != visitorUid &&
+                                 incoming().visitorUid == visitorUid &&
+                                 incoming().targetUid == userId &&
+                                 incoming().keys().hasAll(['visitorUid', 'visitorName', 'visitorHandle', 'targetUid', 'visitedAt']) &&
+                                 incoming().keys().hasOnly(['visitorUid', 'visitorName', 'visitorHandle', 'targetUid', 'visitedAt']) &&
+                                 incoming().visitorName is string && incoming().visitorName.size() <= 60 &&
+                                 incoming().visitorHandle is string && incoming().visitorHandle.size() <= 32 &&
+                                 isValidTimestamp(incoming().visitedAt);
+        allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      }
     }
 
     // --- /posts/{postId} ---
@@ -555,7 +670,7 @@ service cloud.firestore {
                        incoming().likesCount == 0 &&
                        incoming().commentsCount == 0 &&
                        incoming().keys().hasAll(['team', 'authorUid', 'authorName', 'authorHandle', 'authorAvatarPreset', 'authorSpecialty', 'caption', 'discipline', 'location', 'mediaPreset', 'likesCount', 'commentsCount', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['team', 'authorUid', 'authorName', 'authorHandle', 'authorAvatarPreset', 'authorSpecialty', 'caption', 'discipline', 'location', 'statLabel', 'mediaPreset', 'photoBase64', 'likesCount', 'commentsCount', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['team', 'authorUid', 'authorName', 'authorHandle', 'authorAvatarPreset', 'authorSpecialty', 'caption', 'discipline', 'location', 'statLabel', 'mediaPreset', 'photoBase64', 'likesCount', 'commentsCount', 'profileOnly', 'pinned', 'createdAt', 'updatedAt']) &&
                        isValidPost(incoming());
 
       allow update: if isSignedIn() &&
@@ -566,7 +681,7 @@ service cloud.firestore {
                        incoming().createdAt == existing().createdAt && (
                          (
                            existing().authorUid == request.auth.uid &&
-                           incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'discipline', 'location', 'statLabel', 'updatedAt'])
+                           incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'discipline', 'location', 'statLabel', 'profileOnly', 'pinned', 'updatedAt'])
                          ) ||
                          (
                            incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt']) &&
@@ -617,7 +732,7 @@ service cloud.firestore {
                        incoming().team == 'JLSN' &&
                        incoming().likesCount == 0 &&
                        incoming().keys().hasAll(['team', 'authorUid', 'authorName', 'authorAvatarPreset', 'caption', 'discipline', 'mediaPreset', 'likesCount', 'createdAt']) &&
-                       incoming().keys().hasOnly(['team', 'authorUid', 'authorName', 'authorAvatarPreset', 'caption', 'discipline', 'mediaPreset', 'photoBase64', 'likesCount', 'createdAt']) &&
+                       incoming().keys().hasOnly(['team', 'authorUid', 'authorName', 'authorAvatarPreset', 'caption', 'discipline', 'mediaPreset', 'photoBase64', 'likesCount', 'durationHours', 'priorityBoost', 'highlightsOnly', 'audienceUids', 'fontStyle', 'superLikesCount', 'watchAlertUid', 'createdAt']) &&
                        isValidStory(incoming());
 
       allow update: if isSignedIn() &&
@@ -625,11 +740,45 @@ service cloud.firestore {
                        isValidStory(incoming()) &&
                        incoming().authorUid == existing().authorUid &&
                        incoming().team == existing().team &&
-                       incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['likesCount']) &&
-                       (incoming().likesCount == existing().likesCount + 1 || incoming().likesCount == existing().likesCount - 1);
+                       incoming().createdAt == existing().createdAt && (
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['likesCount']) &&
+                           (incoming().likesCount == existing().likesCount + 1 || incoming().likesCount == existing().likesCount - 1)
+                         ) ||
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['superLikesCount']) &&
+                           (incoming().superLikesCount == existing().get('superLikesCount', 0) + 1 || incoming().superLikesCount == existing().get('superLikesCount', 0) - 1)
+                         )
+                       );
 
       allow delete: if isSignedIn() && isValidId(storyId) && (existing().authorUid == request.auth.uid || isCoach());
+
+      // --- /stories/{storyId}/viewers/{viewerUid} (JLNS ++ Story Viewer Analytics) ---
+      // Viewers with Ghost Mode enabled simply do not write to this subcollection.
+      // Only the story author or jlns-admin can inspect the full viewer list & rewatch counts.
+      match /viewers/{viewerUid} {
+        allow get: if isSignedIn() && isValidId(storyId) && isValidId(viewerUid) && (
+          request.auth.uid == viewerUid ||
+          isJlnsAdmin() ||
+          get(/databases/$(database)/documents/stories/$(storyId)).data.authorUid == request.auth.uid
+        );
+        allow list: if isSignedIn() && isValidId(storyId) && (
+          isJlnsAdmin() ||
+          get(/databases/$(database)/documents/stories/$(storyId)).data.authorUid == request.auth.uid
+        );
+        allow create, update: if isSignedIn() &&
+                                 isValidId(storyId) &&
+                                 isValidId(viewerUid) &&
+                                 request.auth.uid == viewerUid &&
+                                 incoming().viewerUid == viewerUid &&
+                                 incoming().username is string && incoming().username.size() <= 40 &&
+                                 incoming().fullName is string && incoming().fullName.size() <= 80 &&
+                                 incoming().rewatchCount is int && incoming().rewatchCount >= 1 && incoming().rewatchCount <= 10000 &&
+                                 (!('superLiked' in incoming()) || incoming().superLiked is bool) &&
+                                 isValidOptString(incoming(), 'avatarUrl', 500) &&
+                                 isValidTimestamp(incoming().watchedAt);
+        allow delete: if false;
+      }
     }
 
     // --- /events/{eventId} ---
@@ -748,7 +897,7 @@ service cloud.firestore {
                          request.auth.uid in incoming().participantUids &&
                          incoming().conversationId == conversationId &&
                          incoming().keys().hasAll(['conversationId', 'participantUids', 'senderUid', 'senderName', 'text', 'createdAt']) &&
-                         incoming().keys().hasOnly(['conversationId', 'participantUids', 'senderUid', 'senderName', 'text', 'createdAt']) &&
+                         incoming().keys().hasOnly(['conversationId', 'participantUids', 'senderUid', 'senderName', 'text', 'fontStyle', 'createdAt']) &&
                          isValidMessage(incoming(), conversationId);
 
         allow delete: if isSignedIn() &&
@@ -815,23 +964,23 @@ service cloud.firestore {
       allow list: if isSignedIn() && resource.data.team == 'JLSN';
 
       allow create, update: if isSignedIn() &&
-                               isAdmin() &&
+                               isJlnsAdmin() &&
                                isValidId(userId) &&
                                incoming().assignedByUid == request.auth.uid &&
                                incoming().keys().hasAll(['team', 'userId', 'role', 'assignedByUid', 'updatedAt']) &&
                                incoming().keys().hasOnly(['team', 'userId', 'role', 'assignedByUid', 'updatedAt']) &&
                                isValidRoleAssignment(incoming(), userId);
 
-      allow delete: if isSignedIn() && isAdmin() && isValidId(userId);
+      allow delete: if isSignedIn() && isJlnsAdmin() && isValidId(userId);
     }
 
-    // --- /verification_requests/{requestUid} (Coach/Athlete Verification Center) ---
+    // --- /verification_requests/{requestUid} (Profile / Team Verification Requests) ---
     match /verification_requests/{requestUid} {
       allow get: if isSignedIn() &&
                     isValidId(requestUid) &&
-                    (request.auth.uid == requestUid || isAdmin() || isCoach());
+                    (request.auth.uid == requestUid || isJlnsAdmin());
       allow list: if isSignedIn() &&
-                     (isAdmin() || isCoach()) &&
+                     isJlnsAdmin() &&
                      resource.data.team == 'JLSN';
 
       allow create: if isSignedIn() &&
@@ -839,14 +988,14 @@ service cloud.firestore {
                        request.auth.uid == requestUid &&
                        incoming().team == 'JLSN' &&
                        incoming().userId == request.auth.uid &&
-                       incoming().status == 'PENDING' &&
+                       incoming().status in ['PENDING', 'pending'] &&
                        incoming().keys().hasAll(['team', 'userId', 'displayName', 'requestedRole', 'note', 'status', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['team', 'userId', 'displayName', 'requestedRole', 'licenseId', 'note', 'status', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['team', 'userId', 'uid', 'email', 'displayName', 'requestedRole', 'licenseId', 'note', 'status', 'createdAt', 'updatedAt']) &&
                        isValidVerificationRequest(incoming(), requestUid);
 
       allow update: if isSignedIn() &&
                        isValidId(requestUid) &&
-                       (isAdmin() || isCoach()) &&
+                       isJlnsAdmin() &&
                        isValidVerificationRequest(incoming(), requestUid) &&
                        incoming().userId == existing().userId &&
                        incoming().team == existing().team &&
@@ -855,7 +1004,7 @@ service cloud.firestore {
 
       allow delete: if isSignedIn() &&
                        isValidId(requestUid) &&
-                       (request.auth.uid == requestUid || isAdmin());
+                       (request.auth.uid == requestUid || isJlnsAdmin());
     }
 
     // --- /reports/{reportId} (Moderation Queue) ---
@@ -1004,6 +1153,377 @@ service cloud.firestore {
                        isValidEmergencyContact(incoming());
 
       allow delete: if isSignedIn() && isValidId(contactId) && (existing().creatorUid == request.auth.uid || isCoach());
+    }
+
+    // --- /jl_wallets/{userId} (Internal JL Coins, Rare Token, Draw Tickets — Server/jlns-admin managed) ---
+    match /jl_wallets/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isJlnsAdmin());
+      allow list: if isSignedIn() && isJlnsAdmin() && resource.data.team == 'JLSN';
+
+      // SECURITY: Client cannot self-grant or edit JL/rare token balances.
+      // Only jlns-admin (daiaareziouk86@gmail.com) or server-side Cloud Functions (Admin SDK) can write.
+      allow create, update: if isSignedIn() &&
+                               isJlnsAdmin() &&
+                               isValidId(userId) &&
+                               incoming().team == 'JLSN' &&
+                               incoming().userId == userId &&
+                               incoming().balance is int && incoming().balance >= 0 && incoming().balance <= 10000000 &&
+                               (!('rareTokens' in incoming()) || (incoming().rareTokens is int && incoming().rareTokens >= 0 && incoming().rareTokens <= 100000)) &&
+                               (!('drawTickets' in incoming()) || (incoming().drawTickets is int && incoming().drawTickets >= 0 && incoming().drawTickets <= 1000));
+      allow delete: if false;
+    }
+
+    // --- /jl_transactions/{txId} (Immutable JL Receipts & Audit Trail) ---
+    match /jl_transactions/{txId} {
+      allow get: if isSignedIn() && isValidId(txId) && (existing().userId == request.auth.uid || isJlnsAdmin());
+      allow list: if isSignedIn() && (
+        isJlnsAdmin() && resource.data.team == 'JLSN' ||
+        resource.data.userId == request.auth.uid
+      );
+
+      allow create: if isSignedIn() &&
+                       isJlnsAdmin() &&
+                       isValidId(txId) &&
+                       incoming().team == 'JLSN' &&
+                       incoming().actorUid == request.auth.uid &&
+                       incoming().reason is string && incoming().reason.size() >= 3 && incoming().reason.size() <= 240 &&
+                       isValidTimestamp(incoming().createdAt);
+      allow update, delete: if false;
+    }
+
+    // --- /jl_task_claims/{claimId} (Mandatory Non-Duplication Key: uid_taskId_YYYY-MM-DD) ---
+    match /jl_task_claims/{claimId} {
+      allow get: if isSignedIn() && isValidId(claimId) && (existing().userId == request.auth.uid || isJlnsAdmin());
+      allow list: if isSignedIn() && (
+        isJlnsAdmin() && resource.data.team == 'JLSN' ||
+        resource.data.userId == request.auth.uid
+      );
+      // Create-once idempotency lock enforced across all roles (production rewards issued via Cloud Functions).
+      allow create: if isSignedIn() &&
+                       isValidId(claimId) &&
+                       incoming().team == 'JLSN' &&
+                       incoming().userId == request.auth.uid &&
+                       claimId == (request.auth.uid + '_' + incoming().taskId + '_' + incoming().dateKey) &&
+                       incoming().amount is int && incoming().amount > 0 && incoming().amount <= 150 &&
+                       isValidTimestamp(incoming().claimedAt);
+      allow update, delete: if false;
+    }
+
+    // --- /subscriptions/{userId} (Plans & Server-Managed Reminder Flags) ---
+    match /subscriptions/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isJlnsAdmin());
+      allow list: if isSignedIn() && isJlnsAdmin() && resource.data.team == 'JLSN';
+
+      // SECURITY: reminder3dSentAt and expiredNoticeSentAt are strictly READ-ONLY to ALL clients.
+      // SECURITY: JLNS ++ fields (jlnsPlusExpiresAt, jlnsPlusFrozen, jlnsPlusDurationDays,
+      // jlnsPlusSource, jlnsPlusLastTxKey) are strictly protected: NO client self-activation!
+      // Only Cloud Functions (Admin SDK) or jlns-admin (daiaareziouk86@gmail.com) may mutate them.
+      allow create: if isSignedIn() &&
+                       isJlnsAdmin() &&
+                       isValidId(userId) &&
+                       incoming().team == 'JLSN' &&
+                       incoming().userId == userId &&
+                       incoming().tier in ['FREE', 'WEEKLY', 'MONTHLY', 'YEARLY', 'PRO_JL'] &&
+                       !('reminder3dSentAt' in incoming()) &&
+                       !('expiredNoticeSentAt' in incoming());
+
+      allow update: if isSignedIn() && isValidId(userId) && (
+        (
+          request.auth.uid == userId &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayModePaused', 'updatedAt'])
+        ) ||
+        (
+          isJlnsAdmin() &&
+          incoming().tier in ['FREE', 'WEEKLY', 'MONTHLY', 'YEARLY', 'PRO_JL'] &&
+          !incoming().diff(existing()).affectedKeys().hasAny(['reminder3dSentAt', 'expiredNoticeSentAt']) &&
+          (!('jlnsPlusFrozen' in incoming()) || incoming().jlnsPlusFrozen is bool) &&
+          (!('jlnsPlusDurationDays' in incoming()) || (incoming().jlnsPlusDurationDays is int && incoming().jlnsPlusDurationDays >= 0 && incoming().jlnsPlusDurationDays <= 3650))
+        )
+      );
+      allow delete: if false;
+    }
+
+    // --- /system_config/{docId} (Feature Flags, Economy Freeze, Loot Config, Emergency Banner, JLNS ++ Prices) ---
+    match /system_config/{docId} {
+      allow get: if isSignedIn() && isValidId(docId);
+      allow list: if false;
+      // SECURITY: Editing JLNS ++ prices and Apex TKN referral settings is strictly restricted to jlns-admin.
+      allow create, update: if isSignedIn() && isJlnsAdmin() && isValidId(docId) &&
+                               (!('jlnsPlusPrice7d' in incoming()) || (incoming().jlnsPlusPrice7d is int && incoming().jlnsPlusPrice7d >= 1)) &&
+                               (!('jlnsPlusPrice30d' in incoming()) || (incoming().jlnsPlusPrice30d is int && incoming().jlnsPlusPrice30d >= 1)) &&
+                               (!('jlnsPlusPrice90d' in incoming()) || (incoming().jlnsPlusPrice90d is int && incoming().jlnsPlusPrice90d >= 1)) &&
+                               (!('referralProgramEnabled' in incoming()) || incoming().referralProgramEnabled is bool) &&
+                               (!('referralRewardApexTkn' in incoming()) || (incoming().referralRewardApexTkn is int && incoming().referralRewardApexTkn >= 0 && incoming().referralRewardApexTkn <= 100)) &&
+                               (!('referralMonthlyCap' in incoming()) || (incoming().referralMonthlyCap is int && incoming().referralMonthlyCap >= 0 && incoming().referralMonthlyCap <= 500));
+      allow delete: if false;
+    }
+
+    // --- /referrals/{invitedUid} (Apex TKN Referral Ledger — Server / jlns-admin Qualified Only) ---
+    match /referrals/{invitedUid} {
+      allow get: if isSignedIn() && isValidId(invitedUid) &&
+                    (request.auth.uid == invitedUid || existing().referrerUid == request.auth.uid || isJlnsAdmin());
+      allow list: if isSignedIn() &&
+                     (isJlnsAdmin() || resource.data.referrerUid == request.auth.uid);
+
+      // SECURITY: Invited user may submit a single PENDING referral claim ONLY (zero reward, no self-referral).
+      // Client can NEVER write QUALIFIED status, rewardApexTkn > 0, or modify rareTokens directly.
+      allow create: if isSignedIn() &&
+                       isValidId(invitedUid) &&
+                       request.auth.uid == invitedUid &&
+                       incoming().team == 'JLSN' &&
+                       incoming().invitedUid == request.auth.uid &&
+                       incoming().referrerUid is string &&
+                       incoming().referrerUid != request.auth.uid &&
+                       incoming().status == 'PENDING' &&
+                       incoming().rewardApexTkn == 0 &&
+                       incoming().keys().hasAll(['team', 'referrerUid', 'referrerCode', 'invitedUid', 'invitedName', 'status', 'rewardApexTkn', 'monthKey', 'idempotencyKey', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['team', 'referrerUid', 'referrerCode', 'invitedUid', 'invitedName', 'status', 'rewardApexTkn', 'monthKey', 'idempotencyKey', 'createdAt', 'updatedAt']) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt);
+
+      allow update: if isSignedIn() &&
+                       isJlnsAdmin() &&
+                       isValidId(invitedUid) &&
+                       incoming().status in ['PENDING', 'QUALIFIED', 'FROZEN', 'REVOKED'] &&
+                       incoming().rewardApexTkn is int && incoming().rewardApexTkn >= 0 && incoming().rewardApexTkn <= 1000 &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'rewardApexTkn', 'reason', 'reviewedByUid', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
+    // --- /reels/{reelId} (Short Video Clips — Pagination Ready, Single-Active Playback) ---
+    match /reels/{reelId} {
+      allow get: if isSignedIn() && isValidId(reelId);
+      allow list: if isSignedIn() && resource.data.team == 'JLSN';
+
+      allow create: if isSignedIn() &&
+                       isValidId(reelId) &&
+                       incoming().team == 'JLSN' &&
+                       incoming().authorUid == request.auth.uid &&
+                       incoming().caption is string && incoming().caption.size() <= 300 &&
+                       incoming().likesCount == 0 &&
+                       incoming().commentsCount == 0 &&
+                       isValidTimestamp(incoming().createdAt);
+
+      allow update: if isSignedIn() && isValidId(reelId) && (
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['likesCount']) &&
+          (incoming().likesCount == existing().likesCount + 1 || incoming().likesCount == existing().likesCount - 1)
+        ) ||
+        (
+          incoming().diff(existing()).affectedKeys().hasOnly(['commentsCount']) &&
+          (incoming().commentsCount == existing().commentsCount + 1 || incoming().commentsCount == existing().commentsCount - 1)
+        ) ||
+        (
+          isModerator() &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['hidden', 'qualityTag'])
+        )
+      );
+
+      allow delete: if isSignedIn() && isValidId(reelId) && (existing().authorUid == request.auth.uid || isJlnsAdmin());
+
+      match /comments/{commentId} {
+        allow get, list: if isSignedIn() && isValidId(reelId);
+        allow create: if isSignedIn() &&
+                         isValidId(reelId) &&
+                         isValidId(commentId) &&
+                         incoming().team == 'JLSN' &&
+                         incoming().authorUid == request.auth.uid &&
+                         incoming().text is string && incoming().text.size() >= 1 && incoming().text.size() <= 300 &&
+                         isValidTimestamp(incoming().createdAt);
+        allow delete: if isSignedIn() && isValidId(commentId) && (existing().authorUid == request.auth.uid || isModerator());
+      }
+    }
+
+    // --- /users/{userId}/custom_items/{itemId} (Owned Rare-Token Themes/Emojis/Frames) ---
+    match /users/{userId}/custom_items/{itemId} {
+      allow get, list: if isSignedIn() && request.auth.uid == userId;
+      allow create, update, delete: if isSignedIn() && isJlnsAdmin() && isValidId(userId) && isValidId(itemId);
+    }
+
+    // --- /draw_results/{drawId} (Controlled JL Loot Draws Audit) ---
+    match /draw_results/{drawId} {
+      allow get: if isSignedIn() && isValidId(drawId) && (existing().userId == request.auth.uid || isJlnsAdmin());
+      allow list: if isSignedIn() && (isJlnsAdmin() || resource.data.userId == request.auth.uid);
+      allow create, update, delete: if isSignedIn() && isJlnsAdmin() && isValidId(drawId);
+    }
+
+    // --- /users/{userId}/coach_inbox/{msgId} (Private Coach Announcements to Athletes) ---
+    match /users/{userId}/coach_inbox/{msgId} {
+      allow get, list: if isSignedIn() && (request.auth.uid == userId || isCoach());
+      allow create: if isSignedIn() && isCoach() && isValidId(userId) && isValidId(msgId);
+      allow update: if isSignedIn() && request.auth.uid == userId && incoming().diff(existing()).affectedKeys().hasOnly(['read']);
+      allow delete: if isSignedIn() && (request.auth.uid == userId || isCoach());
+    }
+
+    // --- /chat_groups/{groupId} (Coach-Created Interactive Team Chat Rooms) ---
+    match /chat_groups/{groupId} {
+      allow get: if isSignedIn() && isValidId(groupId);
+      allow list: if isSignedIn() && resource.data.team == 'JLSN';
+      allow create: if isSignedIn() && isCoach() && isValidId(groupId) && incoming().team == 'JLSN';
+      allow update, delete: if isSignedIn() && isCoach() && isValidId(groupId);
+
+      match /messages/{msgId} {
+        allow get, list: if isSignedIn() && isValidId(groupId);
+        allow create: if isSignedIn() && isValidId(groupId) && isValidId(msgId) && incoming().senderUid == request.auth.uid;
+        allow delete: if isSignedIn() && isValidId(msgId) && (existing().senderUid == request.auth.uid || isModerator());
+      }
+    }
+
+    // --- /market_listings/{listingId} (Member Marketplace — Admin Approval Mandatory) ---
+    match /market_listings/{listingId} {
+      allow get: if isSignedIn() && isValidId(listingId) && (
+        existing().status in ['approved', 'sold'] ||
+        existing().sellerUid == request.auth.uid ||
+        isJlnsAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.status in ['approved', 'sold'] ||
+        resource.data.sellerUid == request.auth.uid ||
+        isJlnsAdmin()
+      );
+      // Every new listing strictly starts as pending_approval; no client can self-approve.
+      allow create: if isSignedIn() &&
+                       isValidId(listingId) &&
+                       incoming().team == 'JLSN' &&
+                       incoming().sellerUid == request.auth.uid &&
+                       incoming().status == 'pending_approval' &&
+                       incoming().reviewReason == '' &&
+                       incoming().reviewedByUid == '' &&
+                       incoming().title is string && incoming().title.size() >= 2 && incoming().title.size() <= 80 &&
+                       incoming().description is string && incoming().description.size() >= 4 && incoming().description.size() <= 800 &&
+                       incoming().price is number && incoming().price > 0 && incoming().price <= 100000000 &&
+                       incoming().hasDiscount is bool &&
+                       incoming().discountMode in ['PERCENT', 'FIXED'] &&
+                       incoming().discountValue is number && incoming().discountValue >= 0 &&
+                       incoming().finalPrice is number && incoming().finalPrice >= 0 && incoming().finalPrice <= incoming().price &&
+                       incoming().photosBase64 is list && incoming().photosBase64.size() <= 4 &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt);
+
+      allow update: if isSignedIn() && isValidId(listingId) && (
+        // Seller may mark approved listing as sold, or return sold/rejected listing to pending_approval.
+        (
+          existing().sellerUid == request.auth.uid &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+          (
+            (existing().status == 'approved' && incoming().status == 'sold') ||
+            (existing().status in ['sold', 'rejected'] && incoming().status == 'pending_approval')
+          ) &&
+          isValidTimestamp(incoming().updatedAt)
+        ) ||
+        // Seller may edit listing details ONLY if status resets strictly to pending_approval for admin re-review.
+        (
+          existing().sellerUid == request.auth.uid &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'price', 'hasDiscount', 'discountMode', 'discountValue', 'finalPrice', 'photosBase64', 'status', 'reviewReason', 'reviewedByUid', 'updatedAt']) &&
+          incoming().status == 'pending_approval' &&
+          incoming().reviewReason == '' &&
+          incoming().reviewedByUid == '' &&
+          incoming().title is string && incoming().title.size() >= 2 && incoming().title.size() <= 80 &&
+          incoming().description is string && incoming().description.size() >= 4 && incoming().description.size() <= 800 &&
+          incoming().price is number && incoming().price > 0 && incoming().price <= 100000000 &&
+          incoming().hasDiscount is bool &&
+          incoming().discountMode in ['PERCENT', 'FIXED'] &&
+          incoming().discountValue is number && incoming().discountValue >= 0 &&
+          incoming().finalPrice is number && incoming().finalPrice >= 0 && incoming().finalPrice <= incoming().price &&
+          incoming().photosBase64 is list && incoming().photosBase64.size() <= 4 &&
+          isValidTimestamp(incoming().updatedAt)
+        ) ||
+        // Only verified jlns-admin can approve or reject listings with mandatory reason & matching reviewedByUid.
+        (
+          isJlnsAdmin() &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewReason', 'reviewedByUid', 'updatedAt']) &&
+          incoming().status in ['approved', 'rejected', 'pending_approval'] &&
+          incoming().reviewedByUid == request.auth.uid &&
+          incoming().reviewReason is string && incoming().reviewReason.size() >= 3 && incoming().reviewReason.size() <= 240 &&
+          isValidTimestamp(incoming().updatedAt)
+        )
+      );
+      allow delete: if isSignedIn() && isValidId(listingId) && (existing().sellerUid == request.auth.uid || isJlnsAdmin());
+    }
+
+    // --- /team_news/{newsId} (Team News — Official items controlled strictly by jlns-admin) ---
+    match /team_news/{newsId} {
+      allow get: if isSignedIn() && isValidId(newsId) && (
+        existing().status == 'published' ||
+        existing().authorUid == request.auth.uid ||
+        isJlnsAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.status == 'published' ||
+        resource.data.authorUid == request.auth.uid ||
+        isJlnsAdmin()
+      );
+      allow create: if isSignedIn() &&
+                       isValidId(newsId) &&
+                       incoming().team == 'JLSN' &&
+                       incoming().authorUid == request.auth.uid &&
+                       incoming().title is string && incoming().title.size() >= 2 && incoming().title.size() <= 120 &&
+                       incoming().body is string && incoming().body.size() >= 4 && incoming().body.size() <= 1500 &&
+                       incoming().category in ['official', 'training', 'report'] &&
+                       incoming().pinned is bool &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       (
+                         (isJlnsAdmin() && incoming().status in ['published', 'pending_review'] &&
+                           (incoming().status != 'published' || (incoming().reviewReason is string && incoming().reviewReason.size() >= 3 && incoming().reviewReason.size() <= 240))) ||
+                         (incoming().status == 'pending_review' && incoming().pinned == false)
+                       );
+      allow update: if isSignedIn() &&
+                       isJlnsAdmin() &&
+                       isValidId(newsId) &&
+                       incoming().team == existing().team &&
+                       incoming().authorUid == existing().authorUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().title is string && incoming().title.size() >= 2 && incoming().title.size() <= 120 &&
+                       incoming().body is string && incoming().body.size() >= 4 && incoming().body.size() <= 1500 &&
+                       incoming().category in ['official', 'training', 'report'] &&
+                       incoming().status in ['published', 'pending_review', 'rejected'] &&
+                       incoming().pinned is bool &&
+                       incoming().reviewReason is string && incoming().reviewReason.size() >= 3 && incoming().reviewReason.size() <= 240 &&
+                       isValidTimestamp(incoming().updatedAt);
+      allow delete: if isSignedIn() && isJlnsAdmin() && isValidId(newsId);
+    }
+
+    // --- /team_results/{resultId} (Official Team Results — Controlled strictly by jlns-admin) ---
+    match /team_results/{resultId} {
+      allow get: if isSignedIn() && isValidId(resultId) && (
+        existing().status in ['official', 'win', 'podium'] ||
+        existing().authorUid == request.auth.uid ||
+        isJlnsAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.status in ['official', 'win', 'podium'] ||
+        resource.data.authorUid == request.auth.uid ||
+        isJlnsAdmin()
+      );
+      allow create: if isSignedIn() &&
+                       isValidId(resultId) &&
+                       incoming().team == 'JLSN' &&
+                       incoming().authorUid == request.auth.uid &&
+                       incoming().eventTitle is string && incoming().eventTitle.size() >= 2 && incoming().eventTitle.size() <= 100 &&
+                       incoming().resultValue is string && incoming().resultValue.size() >= 1 && incoming().resultValue.size() <= 60 &&
+                       incoming().competitionType in ['track', 'relay', 'friendly', 'championship'] &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       isValidTimestamp(incoming().updatedAt) &&
+                       (
+                         (isJlnsAdmin() && incoming().status in ['official', 'win', 'podium', 'pending_review'] &&
+                           (incoming().status == 'pending_review' || (incoming().reviewReason is string && incoming().reviewReason.size() >= 3 && incoming().reviewReason.size() <= 240))) ||
+                         (incoming().status == 'pending_review')
+                       );
+      allow update: if isSignedIn() &&
+                       isJlnsAdmin() &&
+                       isValidId(resultId) &&
+                       incoming().team == existing().team &&
+                       incoming().authorUid == existing().authorUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().eventTitle is string && incoming().eventTitle.size() >= 2 && incoming().eventTitle.size() <= 100 &&
+                       incoming().resultValue is string && incoming().resultValue.size() >= 1 && incoming().resultValue.size() <= 60 &&
+                       incoming().competitionType in ['track', 'relay', 'friendly', 'championship'] &&
+                       incoming().status in ['official', 'win', 'podium', 'pending_review', 'rejected'] &&
+                       incoming().reviewReason is string && incoming().reviewReason.size() >= 3 && incoming().reviewReason.size() <= 240 &&
+                       isValidTimestamp(incoming().updatedAt);
+      allow delete: if isSignedIn() && isJlnsAdmin() && isValidId(resultId);
     }
   }
 }

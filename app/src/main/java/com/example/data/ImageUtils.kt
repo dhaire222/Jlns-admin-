@@ -208,8 +208,8 @@ object ImageUtils {
     suspend fun compressDocumentToBase64(
         context: Context,
         uri: Uri,
-        maxDimension: Int = 1080,
-        maxBase64Length: Int = 400_000
+        maxDimension: Int = 1280,
+        maxBase64Length: Int = 600_000
     ): String? = withContext(Dispatchers.IO) {
         try {
             val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -276,14 +276,15 @@ object ImageUtils {
             }
 
             val output = ByteArrayOutputStream()
-            var quality = 88
-            var encoded: String
-            do {
+            // Try crisp 85% -> 82% -> 80% JPEG quality first so ID text remains razor sharp.
+            val qualitySteps = intArrayOf(85, 82, 80, 72, 64, 56)
+            var encoded = ""
+            for (q in qualitySteps) {
                 output.reset()
-                finalBitmap.compress(Bitmap.CompressFormat.JPEG, quality, output)
+                finalBitmap.compress(Bitmap.CompressFormat.JPEG, q, output)
                 encoded = Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP)
-                quality -= 8
-            } while (encoded.length > maxBase64Length && quality >= 32)
+                if (encoded.length <= maxBase64Length) break
+            }
 
             finalBitmap.recycle()
             if (encoded.length <= maxBase64Length) encoded else null

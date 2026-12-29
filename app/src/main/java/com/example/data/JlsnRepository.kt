@@ -13,6 +13,7 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
@@ -151,11 +152,8 @@ class JlsnRepository(
         )
     }
 
-    fun isEligibleCoachEmail(): Boolean {
-        val user = auth.currentUser ?: return false
-        return user.isEmailVerified &&
-            user.email.equals(OFFICIAL_COACH_EMAIL, ignoreCase = true)
-    }
+    fun isEligibleCoachEmail(): Boolean =
+        SuperAdminPolicy.isSuperAdminUser(auth.currentUser)
 
     fun observeCoaches(): Flow<List<CoachVerification>> = flow {
         val uid = requireUserId()
@@ -336,7 +334,7 @@ class JlsnRepository(
                     .ifBlank { "jlsn_${uid.take(6)}" }
                     .take(28)
 
-                val profilePayload = mapOf(
+                val profilePayload = mutableMapOf<String, Any>(
                     "team" to TEAM_JLSN,
                     "userId" to uid,
                     "displayName" to cleanName,
@@ -344,10 +342,21 @@ class JlsnRepository(
                     "bio" to "Team JLSN Athletics",
                     "specialty" to TrackDiscipline.SPRINT.key,
                     "avatarPreset" to "flame",
+                    // RBAC & VIP defaults — enforced server-side in firestore.rules create rule
+                    "role" to JlsnRole.MEMBER.key,
+                    "blueBadge" to false,
+                    "isVerified" to false,
+                    "verifiedBadge" to false,
+                    "profileVerificationStatus" to ProfileVerificationStatus.UNVERIFIED.key,
+                    "featureOverrides" to emptyMap<String, Boolean>(),
+                    "vipStatus" to VipStatus.NONE.key,
                     "postsCount" to 0L,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
+                user.email?.trim()?.takeIf { it.isNotBlank() && it.length <= 120 }?.let {
+                    profilePayload["email"] = it
+                }
                 docRef.set(profilePayload).await()
             }
 
@@ -504,7 +513,8 @@ class JlsnRepository(
         location: String,
         statLabel: String,
         mediaPreset: String,
-        photoBase64: String?
+        photoBase64: String?,
+        profileOnly: Boolean = false
     ): Result<Unit> {
         var path = "posts"
         return try {
@@ -524,6 +534,8 @@ class JlsnRepository(
                 "mediaPreset" to mediaPreset.ifBlank { ImageUtils.PRESET_SPRINT }.take(30),
                 "likesCount" to 0L,
                 "commentsCount" to 0L,
+                "profileOnly" to profileOnly,
+                "pinned" to false,
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -721,18 +733,41 @@ class JlsnRepository(
         }
     }
 
+    suspend fun togglePinPost(postId: String, pinned: Boolean): Result<Unit> {
+        val path = "posts/$postId"
+        return try {
+            requireUserId()
+            db.collection("posts").document(postId)
+                .update(mapOf("pinned" to pinned, "updatedAt" to FieldValue.serverTimestamp()))
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun createStory(
         author: AthleteProfile,
         caption: String,
         discipline: TrackDiscipline,
         mediaPreset: String,
-        photoBase64: String?
+        photoBase64: String?,
+        durationHours: Int = 24,
+        priorityBoost: Boolean = false,
+        highlightsOnly: Boolean = false,
+        audienceUids: List<String> = emptyList(),
+        fontStyle: String = "DEFAULT",
+        watchAlertUid: String? = null
     ): Result<Unit> {
         var path = "stories"
         return try {
             val uid = requireUserId()
             val ref = db.collection("stories").document()
             path = ref.path
+            val safeDuration = if (durationHours in listOf(24, 48, 72)) durationHours else 24
             val payload = mutableMapOf<String, Any>(
                 "team" to TEAM_JLSN,
                 "authorUid" to uid,
@@ -742,8 +777,17 @@ class JlsnRepository(
                 "discipline" to discipline.key,
                 "mediaPreset" to mediaPreset.ifBlank { ImageUtils.PRESET_SPRINT }.take(30),
                 "likesCount" to 0L,
+                "durationHours" to safeDuration,
+                "priorityBoost" to priorityBoost,
+                "highlightsOnly" to highlightsOnly,
+                "audienceUids" to audienceUids.distinct().take(100),
+                "fontStyle" to fontStyle.take(30),
+                "superLikesCount" to 0L,
                 "createdAt" to FieldValue.serverTimestamp()
             )
+            if (!watchAlertUid.isNullOrBlank()) {
+                payload["watchAlertUid"] = watchAlertUid.trim().take(128)
+            }
             if (!photoBase64.isNullOrBlank() && photoBase64.length <= 450_000) {
                 payload["photoBase64"] = photoBase64
             }
@@ -772,6 +816,76 @@ class JlsnRepository(
             Result.failure(e)
         }
     }
+
+    suspend fun superLikeStory(storyId: String, increment: Boolean): Result<Unit> {
+        val path = "stories/$storyId"
+        return try {
+            requireUserId()
+            db.collection("stories").document(storyId)
+                .update(mapOf("superLikesCount" to FieldValue.increment(if (increment) 1L else -1L)))
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Records a story view with exact server timestamp & rewatch count.
+     * Strictly skips writing when Ghost Story View is enabled by the viewer.
+     */
+    suspend fun recordStoryView(
+        storyId: String,
+        viewer: AthleteProfile,
+        isGhostMode: Boolean,
+        superLiked: Boolean = false
+    ): Result<Unit> {
+        if (isGhostMode) return Result.success(Unit)
+        val path = "stories/$storyId/viewers"
+        return try {
+            val uid = requireUserId()
+            val viewerRef = db.collection("stories").document(storyId).collection("viewers").document(uid)
+            db.runTransaction { tx ->
+                val snap = tx.get(viewerRef)
+                val prevCount = snap.getLong("rewatchCount") ?: 0L
+                val prevSuper = snap.getBoolean("superLiked") ?: false
+                val payload = mutableMapOf<String, Any>(
+                    "viewerUid" to uid,
+                    "username" to viewer.handle.ifBlank { "jlsn_user" }.take(40),
+                    "fullName" to viewer.displayName.ifBlank { "JLSN Athlete" }.take(80),
+                    "rewatchCount" to (prevCount + 1L).coerceAtMost(10_000L),
+                    "superLiked" to (prevSuper || superLiked),
+                    "watchedAt" to FieldValue.serverTimestamp()
+                )
+                tx.set(viewerRef, payload)
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    fun observeStoryViewers(storyId: String): kotlinx.coroutines.flow.Flow<List<StoryViewerEntry>> =
+        kotlinx.coroutines.flow.callbackFlow {
+            val reg = db.collection("stories").document(storyId).collection("viewers")
+                .limit(100)
+                .addSnapshotListener { snap, err ->
+                    if (err != null) {
+                        trySend(emptyList())
+                        return@addSnapshotListener
+                    }
+                    val list = snap?.documents?.mapNotNull { it.toObject(StoryViewerEntry::class.java) }.orEmpty()
+                        .sortedByDescending { it.watchedAt?.toDate()?.time ?: 0L }
+                    trySend(list)
+                }
+            awaitClose { reg.remove() }
+        }
 
     suspend fun deleteStory(storyId: String): Result<Unit> {
         val path = "stories/$storyId"
@@ -1084,7 +1198,7 @@ class JlsnRepository(
         return try {
             val uid = requireUserId()
             require(coachPhotoBase64.length in 16..340_000) { "Valid coach portrait photo required" }
-            require(nationalIdPhotoBase64.length in 16..460_000) { "Valid national ID card photo required" }
+            require(nationalIdPhotoBase64.length in 16..650_000) { "Valid national ID card photo required" }
             val privateRef = db.collection("coaches").document(uid)
                 .collection("private").document("verification")
             path = privateRef.path
@@ -1101,6 +1215,28 @@ class JlsnRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Deletes private identity verification images after review completes.
+     * Restricted in `/firestore.rules` strictly to document owner or verified `jlns-admin`.
+     */
+    suspend fun deleteCoachPrivateVerification(targetUid: String): Result<Unit> {
+        var path = "coaches/$targetUid/private/verification"
+        return try {
+            val uid = requireUserId()
+            val ownerUid = targetUid.ifBlank { uid }
+            val privateRef = db.collection("coaches").document(ownerUid)
+                .collection("private").document("verification")
+            path = privateRef.path
+            privateRef.delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, path)
             Result.failure(e)
         }
     }
@@ -1233,7 +1369,8 @@ class JlsnRepository(
         otherName: String,
         myProfile: AthleteProfile,
         text: String,
-        conversationKnownToExist: Boolean
+        conversationKnownToExist: Boolean,
+        fontStyle: String? = null
     ): Result<Unit> {
         var path = "conversations"
         return try {
@@ -1251,7 +1388,7 @@ class JlsnRepository(
             val myName = myProfile.displayName.ifBlank { "JLSN Athlete" }.take(60)
             val safeOtherName = otherName.ifBlank { "JLSN Athlete" }.take(60)
             val participantNames = mapOf(uid to myName, otherUid to safeOtherName)
-            val messagePayload = mapOf(
+            val messagePayload = mutableMapOf<String, Any>(
                 "conversationId" to conversationId,
                 "participantUids" to sortedUids,
                 "senderUid" to uid,
@@ -1259,6 +1396,9 @@ class JlsnRepository(
                 "text" to cleanText,
                 "createdAt" to FieldValue.serverTimestamp()
             )
+            if (!fontStyle.isNullOrBlank() && fontStyle != "DEFAULT") {
+                messagePayload["fontStyle"] = fontStyle.take(30)
+            }
             val lastMsgPreview = cleanText.take(300)
 
             suspend fun writeCreateBatch() {
@@ -1526,9 +1666,73 @@ class JlsnRepository(
         }
     }
 
+    fun observeMyVerificationRequest(userId: String): Flow<VerificationRequest?> = flow {
+        val path = "verification_requests/$userId"
+        emitAll(
+            db.collection("verification_requests").document(userId)
+                .snapshots()
+                .map { snap ->
+                    if (snap.exists()) {
+                        snap.toObject(VerificationRequest::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    } else {
+                        null
+                    }
+                }
+                .logAndRethrow(userId, OperationType.GET, path)
+        )
+    }
+
+    /**
+     * Submits a profile verification request into `verification_requests/{uid}`.
+     * Strictly independent from Blue Badge (`blueBadge`/`isVerified`), roles, and VIP.
+     * Reviewed exclusively by `jlns-admin`.
+     */
+    suspend fun submitProfileVerificationRequest(
+        profile: AthleteProfile,
+        note: String = ""
+    ): Result<Unit> {
+        var path = "verification_requests"
+        return try {
+            val user = auth.currentUser ?: throw IllegalStateException("Not signed in")
+            val uid = user.uid
+            val ref = db.collection("verification_requests").document(uid)
+            path = ref.path
+            val existing = ref.get().await()
+            if (existing.exists()) {
+                val curStatus = existing.getString("status").orEmpty().lowercase()
+                if (curStatus == "pending" || curStatus == "verified" || curStatus == "approved") {
+                    return Result.success(Unit)
+                }
+                // Previous request was rejected — delete so the user can cleanly submit a new pending doc
+                ref.delete().await()
+            }
+            val payload = mutableMapOf<String, Any>(
+                "team" to TEAM_JLSN,
+                "userId" to uid,
+                "uid" to uid,
+                "displayName" to profile.displayName.ifBlank { "JLSN Member" }.take(60),
+                "requestedRole" to "profile",
+                "note" to note.trim().take(220),
+                "status" to ProfileVerificationStatus.PENDING.key,
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            user.email?.trim()?.takeIf { it.isNotBlank() && it.length <= 120 }?.let {
+                payload["email"] = it
+            }
+            ref.set(payload).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
     companion object {
         const val TEAM_JLSN = "JLSN"
-        const val OFFICIAL_COACH_EMAIL = "daiaareziouk86@gmail.com"
+        const val OFFICIAL_COACH_EMAIL = SuperAdminPolicy.SUPER_ADMIN_EMAIL
 
         fun conversationIdFor(uidA: String, uidB: String): String =
             listOf(uidA, uidB).sorted().joinToString("_")

@@ -1,0 +1,258 @@
+package com.example.localization
+
+data class FinalPackageStrings(
+    // 1. Terms & Fair Play
+    val termsTitle: String,
+    val termsAcceptBtn: String,
+    val termsReviewLink: String,
+    val termsAgreeCheckbox: String,
+    val termsIntro: String,
+    val termsBulletJl: String,
+    val termsBulletPlans: String,
+    val termsBulletFairPlay: String,
+    val termsBulletPrivacy: String,
+    val termsSettingsRow: String,
+    val termsSettingsHint: String,
+    val termsMustAcceptError: String,
+
+    // 2. Quick Report
+    val reportQuickTitle: String,
+    val reportReasonHarassment: String,
+    val reportReasonSpam: String,
+    val reportReasonFake: String,
+    val reportReasonInappropriate: String,
+    val reportReasonOther: String,
+    val reportOptionalNoteHint: String,
+    val reportRoutingNote: String,
+    val reportActionLabel: String,
+
+    // 3. Active Sessions
+    val sessionsTitle: String,
+    val sessionsCurrentDevice: String,
+    val sessionsSignOutAllBtn: String,
+    val sessionsSignOutAllConfirmTitle: String,
+    val sessionsSignOutAllConfirmBody: String,
+    val sessionsRevokedToast: String,
+    val sessionsActiveNow: String,
+
+    // 4. Backup / Export (jlns-admin only)
+    val backupSectionTitle: String,
+    val backupExportCsvBtn: String,
+    val backupExportPdfBtn: String,
+    val backupExportHint: String,
+    val backupExportedToast: String,
+    val backupExportError: String,
+
+    // 5. Offline Cache Banner
+    val offlineBannerText: String,
+    val offlineActionBlockedToast: String,
+
+    // 6. Release Checklist / Guardrails
+    val releaseChecklistTitle: String,
+    val checkDemoDisabledRelease: String,
+    val checkClientNoBalanceEdit: String,
+    val checkAdminStrictEmail: String,
+    val checkCurrentBuildMode: String,
+
+    // 7. Ask AI about this profile
+    val profileAiButton: String,
+    val profileAiTitle: String,
+    val profileAiReadOnlyNotice: String,
+    val profileAiChipAttendance: String,
+    val profileAiChipStreak: String,
+    val profileAiChipPlan: String,
+    val profileAiInputHint: String,
+    val profileAiSendBtn: String,
+    val profileAiOfflineError: String,
+    val profileAiPermissionError: String,
+    val profileAiLoading: String,
+    val profileAiNoDataNote: String
+)
+
+fun finalPackageStringsFor(language: AppLanguage): FinalPackageStrings = when (language) {
+    AppLanguage.AR -> FinalPackageStrings(
+        termsTitle = "سياسة الاستخدام والتأكيدات",
+        termsAcceptBtn = "موافق والمتابعة",
+        termsReviewLink = "مراجعة سياسة الاستخدام",
+        termsAgreeCheckbox = "أوافق على سياسة الاستخدام وقواعد اللعب النزيه",
+        termsIntro = "حفاظاً على نزاهة مجتمع JLSN Track ووضوح الحقوق، يُرجى تأكيد النقاط التالية:",
+        termsBulletJl = "عملة JL والتوكن النادر داخلية فقط داخل التطبيق، وليست مالاً حقيقياً ولا يمكن استبدالها بنقد أو تحويلها خارج المنصة.",
+        termsBulletPlans = "الباقات والستريك اليومي تخضع لقواعد المنصة وتدقيق الإدارة المركزية jlns-admin.",
+        termsBulletFairPlay = "أي تحايل أو إساءة أو انتحال يعرّض الحساب للمراجعة أو الإيقاف المؤقت أو التعطيل.",
+        termsBulletPrivacy = "تُحمى بيانات الأعضاء ولا يُكشف البريد الإلكتروني أو رقم الهاتف أو الجلسات النشطة لغير أصحاب الصلاحية.",
+        termsSettingsRow = "سياسة الاستخدام والتأكيدات",
+        termsSettingsHint = "عملة JL داخلية فقط • قواعد اللعب النزيه والباقات",
+        termsMustAcceptError = "يرجى الموافقة على سياسة الاستخدام قبل المتابعة",
+
+        reportQuickTitle = "إبلاغ سريع",
+        reportReasonHarassment = "إساءة أو تنمّر",
+        reportReasonSpam = "محتوى مزعج / سبام",
+        reportReasonFake = "معلومات مضللة",
+        reportReasonInappropriate = "محتوى غير لائق",
+        reportReasonOther = "سبب آخر",
+        reportOptionalNoteHint = "تعليق اختياري يوضح البلاغ",
+        reportRoutingNote = "يصل البلاغ للمشرفين للفرز الأولي ثم إلى صندوق jlns-admin مع ملخص استشاري من dhaiv دون تنفيذ تلقائي.",
+        reportActionLabel = "إبلاغ",
+
+        sessionsTitle = "إدارة الجلسات والأجهزة",
+        sessionsCurrentDevice = "الجلسة الحالية",
+        sessionsSignOutAllBtn = "تسجيل الخروج من جميع الأجهزة",
+        sessionsSignOutAllConfirmTitle = "إبطال جميع الجلسات؟",
+        sessionsSignOutAllConfirmBody = "سيتم تسجيل الخروج من هذا الجهاز وإبطال الجلسات الأخرى فوراً، مع تسجيل العملية في سجل التدقيق.",
+        sessionsRevokedToast = "تم إبطال الجلسات وتسجيل الخروج بنجاح",
+        sessionsActiveNow = "نشطة الآن",
+
+        backupSectionTitle = "النسخ الاحتياطي والتصدير الشهري (jlns-admin)",
+        backupExportCsvBtn = "تصدير ملخص شهري CSV",
+        backupExportPdfBtn = "تصدير ملخص شهري PDF",
+        backupExportHint = "يشمل: الحضور، عمليات JL، الباقات النشطة، وطلبات استرجاع الستريك (يُسجّل في audit_logs).",
+        backupExportedToast = "تم إنشاء الملف وتجهيزه للمشاركة",
+        backupExportError = "تعذر إنشاء ملف التصدير",
+
+        offlineBannerText = "لا يوجد اتصال — عرض البيانات المحفوظة",
+        offlineActionBlockedToast = "لا يوجد اتصال: تم تعطيل تعديل الحضور وعمليات JL والشراء حتى عودة الإنترنت",
+
+        releaseChecklistTitle = "فحص جاهزية الإطلاق (Guardrails)",
+        checkDemoDisabledRelease = "وضع Demo Mode مخفي ومعطّل تلقائياً في نسخة Release",
+        checkClientNoBalanceEdit = "منع تعديل رصيد JL أو الستريك من العميل (الخادم فقط)",
+        checkAdminStrictEmail = "لوحة jlns-admin وخصائصها محصورة في daiaareziouk86@gmail.com",
+        checkCurrentBuildMode = "وضع البناء الحالي",
+
+        profileAiButton = "اسأل AI عن الملف",
+        profileAiTitle = "تحليل الملف بالذكاء الاصطناعي (قراءة فقط)",
+        profileAiReadOnlyNotice = "للقراءة والتحليل فقط ضمن الصلاحيات المسموح بها — بدون كشف بيانات خاصة وبدون أي تعديل تلقائي.",
+        profileAiChipAttendance = "ملخص الحضور",
+        profileAiChipStreak = "حالة الستريك",
+        profileAiChipPlan = "الباقة الحالية",
+        profileAiInputHint = "اكتب سؤالاً مختصراً عن هذا الملف",
+        profileAiSendBtn = "تحليل",
+        profileAiOfflineError = "لا يوجد اتصال بالإنترنت. يرجى إعادة المحاولة عند عودة الشبكة.",
+        profileAiPermissionError = "لا تملك صلاحية عرض التفاصيل الخاصة لهذا الملف.",
+        profileAiLoading = "جارٍ التحليل ضمن البيانات المسموح بها…",
+        profileAiNoDataNote = "يعتمد الرد حصراً على البيانات المتاحة لدورك الحالي."
+    )
+
+    AppLanguage.FR -> FinalPackageStrings(
+        termsTitle = "Conditions d'utilisation & Fair-Play",
+        termsAcceptBtn = "Accepter et continuer",
+        termsReviewLink = "Consulter la politique",
+        termsAgreeCheckbox = "J'accepte les conditions et les règles de fair-play",
+        termsIntro = "Pour préserver l'intégrité de JLSN Track, veuillez confirmer les points suivants :",
+        termsBulletJl = "La monnaie JL et le jeton rare sont strictement internes à l'application (aucune valeur monétaire réelle ni échange en espèces).",
+        termsBulletPlans = "Les forfaits et le streak quotidien suivent les règles de la plateforme et la validation de jlns-admin.",
+        termsBulletFairPlay = "Tout abus, fraude ou usurpation entraîne une vérification, une suspension temporaire ou une désactivation.",
+        termsBulletPrivacy = "Les données privées (e-mail, téléphone, sessions actives) restent protégées et masquées aux comptes non autorisés.",
+        termsSettingsRow = "Conditions & Fair-Play",
+        termsSettingsHint = "JL interne uniquement • Règles et forfaits",
+        termsMustAcceptError = "Veuillez accepter les conditions avant de continuer",
+
+        reportQuickTitle = "Signalement rapide",
+        reportReasonHarassment = "Harcèlement / abus",
+        reportReasonSpam = "Spam / contenu répété",
+        reportReasonFake = "Fausses informations",
+        reportReasonInappropriate = "Contenu inapproprié",
+        reportReasonOther = "Autre motif",
+        reportOptionalNoteHint = "Commentaire optionnel",
+        reportRoutingNote = "Envoyé aux modérateurs pour tri initial puis à jlns-admin avec un résumé consultatif dhaiv sans action automatique.",
+        reportActionLabel = "Signaler",
+
+        sessionsTitle = "Sessions et appareils actifs",
+        sessionsCurrentDevice = "Session actuelle",
+        sessionsSignOutAllBtn = "Déconnecter tous les appareils",
+        sessionsSignOutAllConfirmTitle = "Révoquer toutes les sessions ?",
+        sessionsSignOutAllConfirmBody = "Cette action ferme cette session, révoque les autres et journalise l'opération dans audit_logs.",
+        sessionsRevokedToast = "Sessions révoquées et déconnexion effectuée",
+        sessionsActiveNow = "Active maintenant",
+
+        backupSectionTitle = "Sauvegarde et export mensuel (jlns-admin)",
+        backupExportCsvBtn = "Exporter résumé mensuel CSV",
+        backupExportPdfBtn = "Exporter résumé mensuel PDF",
+        backupExportHint = "Inclut : présence, opérations JL, forfaits actifs et demandes de streak (journalisé dans audit_logs).",
+        backupExportedToast = "Export mensuel prêt à partager",
+        backupExportError = "Échec de la création du fichier",
+
+        offlineBannerText = "Hors ligne — affichage des données en cache",
+        offlineActionBlockedToast = "Hors ligne : présence, achats JL et forfaits bloqués jusqu'au retour du réseau",
+
+        releaseChecklistTitle = "Contrôle de mise en production",
+        checkDemoDisabledRelease = "Mode Démo masqué et désactivé en version Release",
+        checkClientNoBalanceEdit = "Aucune modification JL/streak côté client (serveur uniquement)",
+        checkAdminStrictEmail = "Console jlns-admin réservée à daiaareziouk86@gmail.com",
+        checkCurrentBuildMode = "Type de build actif",
+
+        profileAiButton = "Demander à l'IA",
+        profileAiTitle = "Analyse IA du profil (lecture seule)",
+        profileAiReadOnlyNotice = "Lecture et analyse uniquement selon vos droits — aucune donnée privée exposée ni modification automatique.",
+        profileAiChipAttendance = "Résumé présence",
+        profileAiChipStreak = "État du streak",
+        profileAiChipPlan = "Forfait actuel",
+        profileAiInputHint = "Posez une question courte sur ce profil",
+        profileAiSendBtn = "Analyser",
+        profileAiOfflineError = "Aucune connexion Internet. Réessayez une fois connecté.",
+        profileAiPermissionError = "Autorisation insuffisante pour voir les détails privés de ce profil.",
+        profileAiLoading = "Analyse en cours selon vos droits…",
+        profileAiNoDataNote = "La réponse utilise uniquement les données accessibles à votre rôle."
+    )
+
+    AppLanguage.EN -> FinalPackageStrings(
+        termsTitle = "Terms & Fair Play Policy",
+        termsAcceptBtn = "Agree & Continue",
+        termsReviewLink = "Review Terms Policy",
+        termsAgreeCheckbox = "I agree to the Terms & Fair Play rules",
+        termsIntro = "To keep JLSN Track fair and transparent, please confirm the following:",
+        termsBulletJl = "JL currency and Rare Tokens are strictly internal in-app units (not real money and never redeemable for cash).",
+        termsBulletPlans = "Plans and daily streaks are governed by platform rules and jlns-admin review.",
+        termsBulletFairPlay = "Abuse, manipulation, or impersonation may result in review, temporary suspension, or account disablement.",
+        termsBulletPrivacy = "Private fields (full email, phone number, active sessions) are never exposed to unauthorized accounts.",
+        termsSettingsRow = "Terms & Fair Play",
+        termsSettingsHint = "Internal-only JL • Fair play & plan rules",
+        termsMustAcceptError = "Please agree to the Terms & Fair Play policy first",
+
+        reportQuickTitle = "Quick Report",
+        reportReasonHarassment = "Harassment / Abuse",
+        reportReasonSpam = "Spam",
+        reportReasonFake = "False info",
+        reportReasonInappropriate = "Inappropriate",
+        reportReasonOther = "Other",
+        reportOptionalNoteHint = "Optional note for moderators",
+        reportRoutingNote = "Sent to moderators for initial triage, then jlns-admin with an advisory dhaiv summary (no auto-execution).",
+        reportActionLabel = "Report",
+
+        sessionsTitle = "Active Sessions & Devices",
+        sessionsCurrentDevice = "Current session",
+        sessionsSignOutAllBtn = "Sign out from all devices",
+        sessionsSignOutAllConfirmTitle = "Revoke all sessions?",
+        sessionsSignOutAllConfirmBody = "This signs out this device, invalidates other sessions, and logs the action in audit_logs.",
+        sessionsRevokedToast = "Sessions revoked and signed out",
+        sessionsActiveNow = "Active now",
+
+        backupSectionTitle = "Monthly Backup & Export (jlns-admin)",
+        backupExportCsvBtn = "Export Monthly CSV",
+        backupExportPdfBtn = "Export Monthly PDF",
+        backupExportHint = "Includes: attendance, JL operations, active plans, and streak recovery requests (logged in audit_logs).",
+        backupExportedToast = "Monthly export ready to share",
+        backupExportError = "Could not create export file",
+
+        offlineBannerText = "No connection — showing saved data",
+        offlineActionBlockedToast = "Offline: JL deductions, purchases, and attendance edits are paused until online",
+
+        releaseChecklistTitle = "Release Readiness Guardrails",
+        checkDemoDisabledRelease = "Demo Mode hidden & disabled in Release builds",
+        checkClientNoBalanceEdit = "No client-side JL balance or streak mutations",
+        checkAdminStrictEmail = "jlns-admin strictly locked to daiaareziouk86@gmail.com",
+        checkCurrentBuildMode = "Active build mode",
+
+        profileAiButton = "Ask AI about profile",
+        profileAiTitle = "AI Profile Insights (Read-Only)",
+        profileAiReadOnlyNotice = "Read-only analysis scoped to your permissions — no private PII exposed and no automatic edits.",
+        profileAiChipAttendance = "Attendance summary",
+        profileAiChipStreak = "Streak status",
+        profileAiChipPlan = "Current plan",
+        profileAiInputHint = "Ask a quick question about this profile",
+        profileAiSendBtn = "Analyze",
+        profileAiOfflineError = "You appear to be offline. Please try again when connected.",
+        profileAiPermissionError = "You do not have permission to view private details for this profile.",
+        profileAiLoading = "Analyzing permitted profile data…",
+        profileAiNoDataNote = "Answers strictly use data your current role is allowed to see."
+    )
+}

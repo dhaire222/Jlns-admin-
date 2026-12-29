@@ -60,6 +60,7 @@ fun CommentsBottomSheet(
     commentsState: UiState<List<Comment>>,
     athletesMap: Map<String, AthleteProfile>,
     coachUids: Set<String>,
+    adminUids: Set<String> = emptySet(),
     isVerifiedCoach: Boolean,
     currentUserId: String,
     onAddComment: (String) -> Unit,
@@ -139,10 +140,15 @@ fun CommentsBottomSheet(
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             items(list, key = { it.id }) { comment ->
+                                val isAdminComment = adminUids.contains(comment.authorUid)
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.Top
                                 ) {
+                                    if (isAdminComment) {
+                                        com.example.ui.components.OfficialAdminAccentBar(heightDp = 38.dp)
+                                        Spacer(Modifier.width(6.dp))
+                                    }
                                     val commentAuthor = athletesMap[comment.authorUid]
                                     AthleteAvatar(
                                         name = comment.authorName.ifBlank { "J" },
@@ -161,7 +167,9 @@ fun CommentsBottomSheet(
                                                 style = MaterialTheme.typography.labelLarge,
                                                 fontWeight = FontWeight.Bold
                                             )
-                                            if (coachUids.contains(comment.authorUid)) {
+                                            if (isAdminComment) {
+                                                com.example.ui.components.SuperAdminVectorBadge()
+                                            } else if (coachUids.contains(comment.authorUid)) {
                                                 CoachVerifiedBadge(label = strings.coachBadge)
                                             }
                                             Text(
@@ -248,31 +256,16 @@ fun CommentsBottomSheet(
     }
 
     reportTarget?.let { cmt ->
-        var reason by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { reportTarget = null },
-            title = { Text(adminStrings.reportDialogTitle, fontWeight = FontWeight.Bold) },
-            text = {
-                OutlinedTextField(
-                    value = reason,
-                    onValueChange = { if (it.length <= 220) reason = it },
-                    label = { Text(adminStrings.reportReasonLabel) },
-                    maxLines = 3,
-                    modifier = Modifier.fillMaxWidth()
-                )
+        val finalStrings = remember(strings.language) { com.example.localization.finalPackageStringsFor(strings.language) }
+        com.example.ui.components.QuickReportDialog(
+            strings = finalStrings,
+            sendLabel = strings.send,
+            cancelLabel = strings.cancel,
+            onSubmit = { reason ->
+                onReportComment(cmt, reason)
+                reportTarget = null
             },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        onReportComment(cmt, reason.trim())
-                        reportTarget = null
-                    },
-                    enabled = reason.trim().length >= 2
-                ) { Text(strings.send) }
-            },
-            dismissButton = {
-                TextButton(onClick = { reportTarget = null }) { Text(strings.cancel) }
-            }
+            onDismiss = { reportTarget = null }
         )
     }
 }

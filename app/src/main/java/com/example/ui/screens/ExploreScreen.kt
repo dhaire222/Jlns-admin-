@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Search
@@ -81,6 +82,9 @@ fun ExploreScreen(
     onToggleSave: (Post) -> Unit,
     onOpenComments: (Post) -> Unit,
     onDeletePost: (Post) -> Unit,
+    onAskAiForAthlete: ((AthleteProfile) -> Unit)? = null,
+    onToggleFollowProfile: ((AthleteProfile, Boolean) -> Unit)? = null,
+    onRecordProfileVisit: ((AthleteProfile) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -89,6 +93,7 @@ fun ExploreScreen(
     var roleFilter by remember { mutableStateOf("ALL") } // ALL, COACH, RUNNER, VERIFIED
     var activeOnly by remember { mutableStateOf(false) }
     var focusedPost by remember { mutableStateOf<Post?>(null) }
+    var focusedAthlete by remember { mutableStateOf<AthleteProfile?>(null) }
 
     val allPosts = (postsState as? UiState.Success)?.data.orEmpty()
     val allAthletes = (athletesState as? UiState.Success)?.data.orEmpty()
@@ -257,8 +262,16 @@ fun ExploreScreen(
                                 isMe = isMe,
                                 isCoach = coachUids.contains(targetUid),
                                 isFollowing = isFollowing,
-                                onToggleFollow = { onToggleFollow(targetUid) },
-                                onMessage = { onMessageAthlete(targetUid) }
+                                onToggleFollow = {
+                                    if (onToggleFollowProfile != null) onToggleFollowProfile(athlete, isFollowing)
+                                    else onToggleFollow(targetUid)
+                                },
+                                onMessage = { onMessageAthlete(targetUid) },
+                                onAskAi = onAskAiForAthlete?.let { cb -> { cb(athlete) } },
+                                onOpenProfile = {
+                                    focusedAthlete = athlete
+                                    if (!isMe) onRecordProfileVisit?.invoke(athlete)
+                                }
                             )
                         }
                     }
@@ -386,6 +399,78 @@ fun ExploreScreen(
             }
         }
     }
+
+    focusedAthlete?.let { member ->
+        val memberUid = member.userId.ifBlank { member.id }
+        val isMe = memberUid == currentUserId
+        val isFollowing = followingIds.contains(memberUid)
+        val sv = remember(strings.language) { com.example.localization.socialVaultStringsFor(strings.language) }
+        val titleEnum = remember(member.cosmeticTitle) { com.example.data.CosmeticTitle.fromKey(member.cosmeticTitle) }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { focusedAthlete = null },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    AthleteAvatar(
+                        name = member.displayName.ifBlank { "J" },
+                        avatarPreset = member.avatarPreset,
+                        avatarBase64 = member.avatarBase64,
+                        size = 44.dp,
+                        hasStoryRing = false
+                    )
+                    Column {
+                        Text(member.displayName.ifBlank { "JLSN" }, fontWeight = FontWeight.Bold)
+                        Text("@${member.handle}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (titleEnum != com.example.data.CosmeticTitle.NONE) {
+                        Text(
+                            text = "✦ ${sv.cosmeticTitleLabel(titleEnum)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = com.example.ui.theme.StadiumGoldBright,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    if (member.isPrivateAccount && !isMe && !isFollowing) {
+                        Text(sv.privateAccountLockedNote, style = MaterialTheme.typography.bodySmall, color = com.example.ui.theme.StadiumGold)
+                    } else if (member.bio.isNotBlank()) {
+                        Text(member.bio, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                if (!isMe) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = {
+                            if (onToggleFollowProfile != null) onToggleFollowProfile(member, isFollowing)
+                            else onToggleFollow(memberUid)
+                        }) {
+                            Text(
+                                when {
+                                    isFollowing -> sv.unfollowBtn
+                                    member.isPrivateAccount -> sv.requestedBtn
+                                    else -> sv.followBtn
+                                }
+                            )
+                        }
+                        OutlinedButton(onClick = {
+                            focusedAthlete = null
+                            onMessageAthlete(memberUid)
+                        }) {
+                            Text(strings.messageAthlete)
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { focusedAthlete = null }) {
+                    Text(strings.close)
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -395,7 +480,9 @@ private fun AthleteDirectoryCard(
     isCoach: Boolean,
     isFollowing: Boolean,
     onToggleFollow: () -> Unit,
-    onMessage: () -> Unit
+    onMessage: () -> Unit,
+    onAskAi: (() -> Unit)? = null,
+    onOpenProfile: () -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
     val discipline = remember(athlete.specialty) { TrackDiscipline.fromKey(athlete.specialty) }
@@ -406,6 +493,7 @@ private fun AthleteDirectoryCard(
         modifier = Modifier
             .width(164.dp)
             .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp))
+            .clickable { onOpenProfile() }
     ) {
         Column(
             modifier = Modifier.padding(12.dp),
@@ -502,6 +590,25 @@ private fun AthleteDirectoryCard(
                 }
             } else {
                 Spacer(Modifier.height(48.dp))
+            }
+            if (onAskAi != null) {
+                Spacer(Modifier.height(4.dp))
+                androidx.compose.material3.TextButton(
+                    onClick = onAskAi,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("explore_ask_ai_$targetUid")
+                ) {
+                    Icon(
+                        imageVector = androidx.compose.material.icons.Icons.Filled.AutoAwesome,
+                        contentDescription = null,
+                        tint = com.example.ui.theme.StadiumGold,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text("AI", style = MaterialTheme.typography.labelSmall, color = com.example.ui.theme.StadiumGold)
+                }
             }
         }
     }

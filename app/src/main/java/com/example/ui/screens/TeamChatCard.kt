@@ -62,6 +62,7 @@ fun TeamQuickChatCard(
     messages: List<TeamChatMessage>,
     athletesMap: Map<String, AthleteProfile>,
     coachUids: Set<String>,
+    adminUids: Set<String> = emptySet(),
     currentUserId: String,
     isVerifiedCoach: Boolean,
     isBusy: Boolean,
@@ -138,11 +139,16 @@ fun TeamQuickChatCard(
                     displayed.forEach { msg ->
                         val senderProfile = athletesMap[msg.senderUid]
                         val isAuthorCoach = coachUids.contains(msg.senderUid)
+                        val isAuthorAdmin = adminUids.contains(msg.senderUid)
                         val canDelete = msg.senderUid == currentUserId || isVerifiedCoach
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.Top
                         ) {
+                            if (isAuthorAdmin) {
+                                com.example.ui.components.OfficialAdminAccentBar(heightDp = 42.dp)
+                                Spacer(Modifier.width(6.dp))
+                            }
                             AthleteAvatar(
                                 name = msg.senderName.ifBlank { "J" },
                                 avatarPreset = msg.senderAvatarPreset,
@@ -157,7 +163,13 @@ fun TeamQuickChatCard(
                                     MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
                                 },
                                 shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .then(
+                                        if (isAuthorAdmin) {
+                                            Modifier.border(1.dp, StadiumGold.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                                        } else Modifier
+                                    )
                             ) {
                                 Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
                                     Row(

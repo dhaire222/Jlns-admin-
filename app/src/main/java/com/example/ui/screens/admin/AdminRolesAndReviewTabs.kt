@@ -51,8 +51,10 @@ import com.example.data.JlsnRole
 import com.example.data.JoinRequest
 import com.example.data.TrackDiscipline
 import com.example.data.VerificationRequest
+import com.example.data.VipAdminAction
 import com.example.localization.AdminStrings
 import com.example.localization.LocalAppStrings
+import com.example.localization.rbacStringsFor
 import com.example.ui.components.AthleteAvatar
 import com.example.ui.theme.HeartRed
 import com.example.ui.theme.LaneTeal
@@ -64,13 +66,37 @@ fun AdminRolesTab(
     members: List<AthleteProfile>,
     rolesMap: Map<String, JlsnRole>,
     isBusy: Boolean,
-    onAssignRole: (targetUid: String, targetName: String, newRole: JlsnRole) -> Unit
+    onAssignRole: (targetUid: String, targetName: String, newRole: JlsnRole) -> Unit,
+    onSaveRoleWithReason: ((targetUid: String, targetName: String, newRole: JlsnRole, reason: String) -> Unit)? = null,
+    onManageVip: ((targetUid: String, targetName: String, action: VipAdminAction, durationDays: Int, reason: String) -> Unit)? = null
 ) {
+    val rbacStrings = remember(adminStrings.language) { rbacStringsFor(adminStrings.language) }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        if (onSaveRoleWithReason != null) {
+            item(key = "rbac_role_manager_card") {
+                AdminRoleManagerCard(
+                    rbacStrings = rbacStrings,
+                    members = members,
+                    rolesMap = rolesMap,
+                    isBusy = isBusy,
+                    onSaveRoleWithReason = onSaveRoleWithReason
+                )
+            }
+        }
+        if (onManageVip != null) {
+            item(key = "rbac_vip_manager_card") {
+                AdminVipManagerCard(
+                    rbacStrings = rbacStrings,
+                    members = members,
+                    isBusy = isBusy,
+                    onManageVip = onManageVip
+                )
+            }
+        }
         item(key = "permissions_matrix") {
             Surface(
                 color = MaterialTheme.colorScheme.surface,
@@ -87,6 +113,7 @@ fun AdminRolesTab(
                     PermissionLegendRow(adminStrings.roleAdmin, adminStrings.permAdminDesc, MaterialTheme.colorScheme.primary)
                     PermissionLegendRow(adminStrings.roleCoach, adminStrings.permCoachDesc, StadiumGold)
                     PermissionLegendRow(adminStrings.roleModerator, adminStrings.permModeratorDesc, LaneTeal)
+                    PermissionLegendRow(adminStrings.roleAthlete, rbacStrings.roleAthleteLabel, MaterialTheme.colorScheme.secondary)
                     PermissionLegendRow(adminStrings.roleMember, adminStrings.permMemberDesc, MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
@@ -164,6 +191,7 @@ fun RoleBadge(label: String, role: JlsnRole) {
         JlsnRole.ADMIN -> MaterialTheme.colorScheme.primary
         JlsnRole.COACH -> StadiumGold
         JlsnRole.MODERATOR -> LaneTeal
+        JlsnRole.ATHLETE -> MaterialTheme.colorScheme.secondary
         JlsnRole.MEMBER -> MaterialTheme.colorScheme.onSurfaceVariant
     }
     Surface(color = color.copy(alpha = 0.18f), shape = RoundedCornerShape(999.dp)) {
@@ -187,6 +215,7 @@ fun AdminVerificationTab(
     onReviewJoin: (JoinRequest, status: String, reason: String) -> Unit
 ) {
     val appStrings = LocalAppStrings.current
+    val rbacStrings = remember(adminStrings.language) { rbacStringsFor(adminStrings.language) }
     var pendingRejectVerif by remember { mutableStateOf<Pair<VerificationRequest, String>?>(null) }
     var pendingRejectJoin by remember { mutableStateOf<Pair<JoinRequest, String>?>(null) }
 
@@ -196,15 +225,22 @@ fun AdminVerificationTab(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item(key = "verif_header") {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Filled.VerifiedUser, contentDescription = null, tint = StadiumGold, modifier = Modifier.size(20.dp))
-                Text(adminStrings.verificationSectionTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Filled.VerifiedUser, contentDescription = null, tint = StadiumGold, modifier = Modifier.size(20.dp))
+                    Text(rbacStrings.adminVerifyRequestsTab, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                }
+                Text(
+                    rbacStrings.verificationSeparateNote,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
         if (verificationRequests.isEmpty()) {
             item(key = "verif_empty") {
                 Text(
-                    adminStrings.noVerificationRequests,
+                    rbacStrings.adminNoRequestsMsg,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
@@ -215,14 +251,14 @@ fun AdminVerificationTab(
             items(verificationRequests, key = { "vr_${it.id.ifBlank { it.userId }}" }) { req ->
                 ReviewItemCard(
                     title = req.displayName,
-                    subtitle = listOfNotNull(req.requestedRole, req.licenseId?.takeIf { it.isNotBlank() }).joinToString(" • "),
+                    subtitle = listOfNotNull(req.email.takeIf { it.isNotBlank() }, req.requestedRole, req.licenseId?.takeIf { it.isNotBlank() }).joinToString(" • "),
                     note = req.note,
                     status = req.status,
                     reviewReason = req.reviewReason,
                     adminStrings = adminStrings,
                     isBusy = isBusy,
-                    onApprove = { onReviewVerification(req, "APPROVED", "") },
-                    onReject = { pendingRejectVerif = req to "REJECTED" },
+                    onApprove = { onReviewVerification(req, "verified", "") },
+                    onReject = { pendingRejectVerif = req to "rejected" },
                     onRequestReview = { pendingRejectVerif = req to "REVIEW" }
                 )
             }
@@ -301,8 +337,8 @@ private fun ReviewItemCard(
     onRequestReview: () -> Unit
 ) {
     val appStrings = LocalAppStrings.current
-    val (statusColor, statusLabel) = when (status) {
-        "APPROVED" -> LaneTeal to appStrings.statusApproved
+    val (statusColor, statusLabel) = when (status.uppercase()) {
+        "APPROVED", "VERIFIED" -> LaneTeal to appStrings.statusApproved
         "REJECTED" -> HeartRed to appStrings.statusRejected
         "REVIEW" -> StadiumGold to adminStrings.statusReview
         else -> MaterialTheme.colorScheme.primary to appStrings.statusPending

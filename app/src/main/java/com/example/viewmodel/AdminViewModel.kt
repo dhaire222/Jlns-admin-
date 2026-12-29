@@ -13,7 +13,11 @@ import com.example.data.CoachAnnouncement
 import com.example.data.JlsnRole
 import com.example.data.JoinRequest
 import com.example.data.ModerationReport
+import com.example.data.ProfileVerificationStatus
 import com.example.data.VerificationRequest
+import com.example.data.VipAdminAction
+import com.example.data.VipGrantType
+import com.example.data.VipStatus
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -63,8 +67,11 @@ class AdminViewModel(
         _isVerifiedCoachDoc
     ) { roles, isCoachDoc ->
         when {
-            isRootCoachEmail || isCoachDoc -> JlsnRole.ADMIN
-            roles[currentUserId] != null -> roles[currentUserId] ?: JlsnRole.MEMBER
+            // SECURITY: Exclusive Super Admin (email + UID + email_verified == true)
+            isRootCoachEmail -> JlsnRole.ADMIN
+            roles[currentUserId] != null && roles[currentUserId] != JlsnRole.ADMIN ->
+                roles[currentUserId] ?: JlsnRole.MEMBER
+            isCoachDoc -> JlsnRole.COACH
             else -> JlsnRole.MEMBER
         }
     }.stateIn(
@@ -75,7 +82,7 @@ class AdminViewModel(
 
     val verificationRequests: StateFlow<List<VerificationRequest>> = currentUserRole
         .flatMapLatest { role ->
-            if (role == JlsnRole.ADMIN || role == JlsnRole.COACH) {
+            if (role == JlsnRole.ADMIN && isRootCoachEmail) {
                 adminRepo.observeVerificationRequests().safeCatch(emptyList(), "verification_requests")
             } else {
                 flowOf(emptyList())
@@ -123,6 +130,11 @@ class AdminViewModel(
     }
 
     fun syncDemoMode(enabled: Boolean, currentUser: AthleteProfile) {
+        if (!com.example.BuildConfig.DEBUG) {
+            _demoMode.value = false
+            _demoState.value = null
+            return
+        }
         _demoMode.value = enabled
         if (enabled && _demoState.value == null) {
             _demoState.value = AdminDemoData.createInitialState(currentUser)
@@ -130,6 +142,7 @@ class AdminViewModel(
     }
 
     fun ensureDemoState(currentUser: AthleteProfile) {
+        if (!com.example.BuildConfig.DEBUG) return
         if (_demoState.value == null) {
             _demoState.value = AdminDemoData.createInitialState(currentUser)
         }
@@ -143,7 +156,8 @@ class AdminViewModel(
         _adminToast.value = msg
     }
 
-    private fun isDemoActive(): Boolean = _demoMode.value || _demoState.value != null && currentUserRole.value == JlsnRole.MEMBER
+    private fun isDemoActive(): Boolean = com.example.BuildConfig.DEBUG &&
+        (_demoMode.value || _demoState.value != null && currentUserRole.value == JlsnRole.MEMBER)
 
     private fun appendDemoLog(
         actor: AthleteProfile,
@@ -191,6 +205,178 @@ class AdminViewModel(
         }
     }
 
+    fun updateUserRoleWithReason(
+        actor: AthleteProfile,
+        targetUid: String,
+        targetName: String,
+        newRole: JlsnRole,
+        reason: String,
+        successMsg: String,
+        onDone: () -> Unit = {}
+    ) {
+        if (_demoMode.value) {
+            _demoState.update { state ->
+                state?.copy(
+                    roles = state.roles + (targetUid to newRole),
+                    members = state.members.map {
+                        if (it.userId == targetUid || it.id == targetUid) it.copy(role = newRole.key) else it
+                    }
+                )
+            }
+            appendDemoLog(actor, "ROLE_CHANGED", targetName, "Role → ${newRole.key} | $reason")
+            _adminToast.value = successMsg
+            onDone()
+            return
+        }
+        _isBusy.value = true
+        viewModelScope.launch {
+            val res = adminRepo.adminUpdateUserRoleTransaction(actor, targetUid, targetName, newRole, reason)
+            _isBusy.value = false
+            res.onSuccess {
+                _adminToast.value = successMsg
+                onDone()
+            }.onFailure { _adminToast.value = it.localizedMessage ?: "Error" }
+        }
+    }
+
+    fun toggleBlueBadgeWithReason(
+        actor: AthleteProfile,
+        targetUid: String,
+        targetName: String,
+        enabled: Boolean,
+        reason: String,
+        successMsg: String,
+        onDone: () -> Unit = {}
+    ) {
+        if (_demoMode.value) {
+            _demoState.update { state ->
+                state?.copy(
+                    members = state.members.map {
+                        if (it.userId == targetUid || it.id == targetUid) {
+                            it.copy(blueBadge = enabled, isVerified = enabled, verifiedBadge = enabled)
+                        } else it
+                    }
+                )
+            }
+            appendDemoLog(actor, "BLUE_BADGE_UPDATED", targetName, "blueBadge → $enabled | $reason")
+            _adminToast.value = successMsg
+            onDone()
+            return
+        }
+        _isBusy.value = true
+        viewModelScope.launch {
+            val res = adminRepo.adminToggleBlueBadgeTransaction(actor, targetUid, targetName, enabled, reason)
+            _isBusy.value = false
+            res.onSuccess {
+                _adminToast.value = successMsg
+                onDone()
+            }.onFailure { _adminToast.value = it.localizedMessage ?: "Error" }
+        }
+    }
+
+    fun updateFeatureOverridesWithReason(
+        actor: AthleteProfile,
+        targetUid: String,
+        targetName: String,
+        overrides: Map<String, Boolean>,
+        reason: String,
+        successMsg: String,
+        onDone: () -> Unit = {}
+    ) {
+        if (_demoMode.value) {
+            _demoState.update { state ->
+                state?.copy(
+                    members = state.members.map {
+                        if (it.userId == targetUid || it.id == targetUid) {
+                            it.copy(featureOverrides = overrides)
+                        } else it
+                    }
+                )
+            }
+            appendDemoLog(actor, "FEATURE_OVERRIDES_UPDATED", targetName, "${overrides.keys} | $reason")
+            _adminToast.value = successMsg
+            onDone()
+            return
+        }
+        _isBusy.value = true
+        viewModelScope.launch {
+            val res = adminRepo.adminUpdateFeatureOverridesTransaction(actor, targetUid, targetName, overrides, reason)
+            _isBusy.value = false
+            res.onSuccess {
+                _adminToast.value = successMsg
+                onDone()
+            }.onFailure { _adminToast.value = it.localizedMessage ?: "Error" }
+        }
+    }
+
+    fun manageVipWithReason(
+        actor: AthleteProfile,
+        targetUid: String,
+        targetName: String,
+        action: VipAdminAction,
+        durationDays: Int,
+        reason: String,
+        successMsg: String,
+        onDone: () -> Unit = {}
+    ) {
+        if (_demoMode.value) {
+            val nowMs = System.currentTimeMillis()
+            val dayMs = 86_400_000L
+            _demoState.update { state ->
+                state?.copy(
+                    members = state.members.map { m ->
+                        if (m.userId == targetUid || m.id == targetUid) {
+                            when (action) {
+                                VipAdminAction.GRANT_TEMP -> m.copy(
+                                    vipStatus = VipStatus.ACTIVE.key,
+                                    vipGrantType = VipGrantType.TEMPORARY.key,
+                                    vipExpiresAt = Timestamp(Date(nowMs + durationDays.coerceIn(1, 3650) * dayMs)),
+                                    vipReason = reason
+                                )
+                                VipAdminAction.EXTEND -> {
+                                    val base = maxOf(m.vipExpiresAt?.toDate()?.time ?: 0L, nowMs)
+                                    m.copy(
+                                        vipStatus = VipStatus.ACTIVE.key,
+                                        vipGrantType = VipGrantType.TEMPORARY.key,
+                                        vipExpiresAt = Timestamp(Date(base + durationDays.coerceIn(1, 3650) * dayMs)),
+                                        vipReason = reason
+                                    )
+                                }
+                                VipAdminAction.MAKE_PERMANENT -> m.copy(
+                                    vipStatus = VipStatus.ACTIVE.key,
+                                    vipGrantType = VipGrantType.PERMANENT.key,
+                                    vipExpiresAt = null,
+                                    vipReason = reason
+                                )
+                                VipAdminAction.FREEZE -> m.copy(vipStatus = VipStatus.FROZEN.key, vipReason = reason)
+                                VipAdminAction.UNFREEZE -> m.copy(vipStatus = VipStatus.ACTIVE.key, vipReason = reason)
+                                VipAdminAction.REVOKE -> m.copy(
+                                    vipStatus = VipStatus.REVOKED.key,
+                                    vipGrantType = null,
+                                    vipExpiresAt = null,
+                                    vipReason = reason
+                                )
+                            }
+                        } else m
+                    }
+                )
+            }
+            appendDemoLog(actor, "VIP_UPDATED", targetName, "${action.name} | $reason")
+            _adminToast.value = successMsg
+            onDone()
+            return
+        }
+        _isBusy.value = true
+        viewModelScope.launch {
+            val res = adminRepo.adminManageVipTransaction(actor, targetUid, targetName, action, durationDays, reason)
+            _isBusy.value = false
+            res.onSuccess {
+                _adminToast.value = successMsg
+                onDone()
+            }.onFailure { _adminToast.value = it.localizedMessage ?: "Error" }
+        }
+    }
+
     fun reviewVerification(
         actor: AthleteProfile,
         request: VerificationRequest,
@@ -198,33 +384,39 @@ class AdminViewModel(
         reason: String,
         successMsg: String
     ) {
+        val mappedStatus = when (status.uppercase()) {
+            "APPROVED", "VERIFIED" -> ProfileVerificationStatus.VERIFIED.key
+            "REJECTED" -> ProfileVerificationStatus.REJECTED.key
+            else -> ProfileVerificationStatus.PENDING.key
+        }
         if (_demoMode.value) {
-            val reqUid = request.userId.ifBlank { request.id }
+            val reqUid = request.userId.ifBlank { request.uid }.ifBlank { request.id }
             _demoState.update { state ->
                 if (state == null) return@update null
                 val updatedReqs = state.verificationRequests.map {
                     if (it.id == request.id || it.userId == reqUid) {
                         it.copy(
-                            status = status,
+                            status = mappedStatus,
                             reviewReason = reason.trim().ifBlank { null },
                             reviewedByUid = actor.userId,
                             updatedAt = Timestamp.now()
                         )
                     } else it
                 }
+                // Separate from blueBadge / isVerified / verifiedBadge!
                 val updatedMembers = state.members.map {
                     if (it.userId == reqUid || it.id == reqUid) {
-                        it.copy(verifiedBadge = status == "APPROVED")
+                        it.copy(profileVerificationStatus = mappedStatus)
                     } else it
                 }
                 state.copy(verificationRequests = updatedReqs, members = updatedMembers)
             }
-            val act = when (status) {
-                "APPROVED" -> "VERIFICATION_APPROVED"
-                "REJECTED" -> "VERIFICATION_REJECTED"
+            val act = when (mappedStatus) {
+                ProfileVerificationStatus.VERIFIED.key -> "PROFILE_VERIFICATION_VERIFIED"
+                ProfileVerificationStatus.REJECTED.key -> "PROFILE_VERIFICATION_REJECTED"
                 else -> "VERIFICATION_REVIEW"
             }
-            appendDemoLog(actor, act, request.displayName, reason.ifBlank { status })
+            appendDemoLog(actor, act, request.displayName, reason.ifBlank { mappedStatus })
             _adminToast.value = successMsg
             return
         }
@@ -498,6 +690,36 @@ class AdminViewModel(
                     actionType = "CSV_EXPORTED",
                     targetLabel = "$count members",
                     details = "Exported JLSN roster CSV"
+                )
+            }
+        }
+    }
+
+    /**
+     * Records concise audit entries for `dhaiv` AI advisories or manual JL plan purchases.
+     * Enforces field lengths matching firestore.rules (`details` <= 300 chars, no secrets/PII).
+     */
+    fun recordCustomAudit(
+        actor: AthleteProfile,
+        actionType: String,
+        targetLabel: String,
+        details: String
+    ) {
+        val safeAction = actionType.trim().take(50).ifBlank { "ADMIN_ACTION" }
+        val safeTarget = targetLabel.trim().take(120).ifBlank { "JLSN" }
+        val safeDetails = details.trim().take(280)
+        if (_demoMode.value) {
+            appendDemoLog(actor, safeAction, safeTarget, safeDetails)
+            return
+        }
+        if (currentUserRole.value == JlsnRole.ADMIN || currentUserRole.value == JlsnRole.MODERATOR) {
+            viewModelScope.launch {
+                adminRepo.appendAuditLog(
+                    actor = actor,
+                    actorRole = currentUserRole.value,
+                    actionType = safeAction,
+                    targetLabel = safeTarget,
+                    details = safeDetails
                 )
             }
         }

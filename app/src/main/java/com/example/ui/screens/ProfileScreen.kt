@@ -69,7 +69,9 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Shield
@@ -84,6 +86,7 @@ import com.example.data.AthleteProfile
 import com.example.data.ImageUtils
 import com.example.data.Post
 import com.example.data.SavedFolder
+import com.example.data.Story
 import com.example.data.TrackDiscipline
 import com.example.data.UiState
 import com.example.localization.AppLanguage
@@ -98,9 +101,34 @@ import com.example.ui.components.IdentityConfirmedBadge
 import com.example.ui.components.LanguageSelectorPills
 import com.example.ui.components.TrackMediaImage
 import com.example.ui.components.VerifiedJlsnBadge
+import com.example.ui.components.luxuryTiltCard
 import com.example.ui.theme.BarlowCondensedFontFamily
 import com.example.ui.theme.LaneTeal
+import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Gavel
+import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.Timer
+import com.example.data.CoachInboxItem
+import com.example.data.PlanTier
+import com.example.data.RemainingCountdown
+import com.example.BuildConfig
+import com.example.data.FeatureKey
+import com.example.data.JlsnRole
+import com.example.data.ProfileVerificationStatus
+import com.example.data.hasBlueBadge
+import com.example.data.isFeatureVisible
+import com.example.data.isVipCurrentlyActive
+import com.example.data.vipRemainingDays
+import com.example.localization.economyStringsFor
+import com.example.localization.rbacStringsFor
+import com.example.localization.reelsAndDhaivStringsFor
+import com.example.ui.components.AdminProfileControlsCard
 import com.example.ui.theme.StadiumGold
+import com.example.ui.theme.StadiumGoldBright
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.material.icons.filled.WorkspacePremium
 import kotlinx.coroutines.launch
 
 @Composable
@@ -152,12 +180,72 @@ fun ProfileScreen(
     onOpenAdminConsole: () -> Unit = {},
     onCreatePostClick: () -> Unit = {},
     onExploreTeamClick: () -> Unit = {},
+    jlBalance: Long = 0L,
+    currentPlanTier: PlanTier = PlanTier.FREE,
+    planExpiresAtMs: Long? = null,
+    nowMs: Long = System.currentTimeMillis(),
+    linkedPhone: String = "",
+    phoneVerified: Boolean = false,
+    coachInbox: List<CoachInboxItem> = emptyList(),
+    onOpenJlWallet: () -> Unit = {},
+    onSaveLinkedPhone: (phone: String, verified: Boolean) -> Unit = { _, _ -> },
+    economyFrozen: Boolean = false,
+    displayModePaused: Boolean = false,
+    onToggleDisplayModePaused: (Boolean) -> Unit = {},
+    onOpenAdminTab: (Int) -> Unit = {},
+    deviceSessionId: String = "S-01",
+    sessionsRevokedAtMs: String = "",
+    onOpenTerms: () -> Unit = {},
+    onAskProfileAi: () -> Unit = {},
+    onSignOutAllDevices: () -> Unit = {},
+    jlnsPlusActive: Boolean = false,
+    bioFontKey: String = "DEFAULT",
+    highlightStories: List<Story> = emptyList(),
+    onOpenHighlightStory: (Story) -> Unit = {},
+    onTogglePinPost: (post: Post, currentPinnedCount: Int) -> Unit = { _, _ -> },
+    currentUserRole: JlsnRole = JlsnRole.MEMBER,
+    myVerificationStatus: ProfileVerificationStatus = ProfileVerificationStatus.UNVERIFIED,
+    onRequestProfileVerification: () -> Unit = {},
+    isSuperAdminControlsVisible: Boolean = false,
+    targetUserRole: JlsnRole = currentUserRole,
+    onAdminSaveRole: ((newRole: JlsnRole, reason: String) -> Unit)? = null,
+    onAdminSaveBlueBadge: ((enabled: Boolean, reason: String) -> Unit)? = null,
+    onAdminSaveFeatureOverrides: ((overrides: Map<String, Boolean>, reason: String) -> Unit)? = null,
+    followersList: List<com.example.data.FollowerEntry> = emptyList(),
+    followingProfiles: List<AthleteProfile> = emptyList(),
+    followRequests: List<com.example.data.FollowRequestEntry> = emptyList(),
+    profileVisitors: List<com.example.data.ProfileVisitorEntry> = emptyList(),
+    myReferrals: List<com.example.data.ReferralEntry> = emptyList(),
+    myTransactions: List<com.example.data.JlTransaction> = emptyList(),
+    jlnsPlusRemainingDays: Long = 0L,
+    luxuryTiltEnabled: Boolean = true,
+    selectedCosmeticTitleKey: String = profile.cosmeticTitle,
+    onSelectCosmeticTitle: (com.example.data.CosmeticTitle) -> Unit = {},
+    onTogglePrivateAccount: (Boolean) -> Unit = {},
+    onToggleVisitorLog: (Boolean) -> Unit = {},
+    onToggleLuxuryEffects: (Boolean) -> Unit = {},
+    onRespondFollowRequest: (com.example.data.FollowRequestEntry, Boolean) -> Unit = { _, _ -> },
+    onClearVisitorLog: () -> Unit = {},
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
     val adminStrings = remember(strings.language) { adminStringsFor(strings.language) }
+    val rbacStrings = remember(strings.language) { rbacStringsFor(strings.language) }
     val emptyStrings = remember(strings.language) { coachLifecycleStringsFor(strings.language) }
+    val economyStrings = remember(strings.language) { economyStringsFor(strings.language) }
+    val reelsStrings = remember(strings.language) { reelsAndDhaivStringsFor(strings.language) }
+    val vipActive = remember(profile.vipStatus, profile.vipGrantType, profile.vipExpiresAt, nowMs) {
+        profile.isVipCurrentlyActive(nowMs)
+    }
+    val vipDaysLeft = remember(profile.vipStatus, profile.vipGrantType, profile.vipExpiresAt, nowMs) {
+        profile.vipRemainingDays(nowMs)
+    }
+    val showSportsStats = remember(currentUserRole, profile.featureOverrides) {
+        isFeatureVisible(currentUserRole, profile.featureOverrides, FeatureKey.SPORTS_STATS)
+    }
+    val vipAvatarInteraction = remember { MutableInteractionSource() }
+    val vipAvatarPressed by vipAvatarInteraction.collectIsPressedAsState()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var activeTab by remember { mutableIntStateOf(0) }
@@ -167,6 +255,14 @@ fun ProfileScreen(
     var selectedFolderId by remember { mutableStateOf<String?>(null) }
     var folderAssignPost by remember { mutableStateOf<Post?>(null) }
     var isProcessingAvatar by remember { mutableStateOf(false) }
+    var showFollowersDialog by remember { mutableStateOf(false) }
+    var showFollowingDialog by remember { mutableStateOf(false) }
+    var showVisitorsDialog by remember { mutableStateOf(false) }
+    val svStrings = remember(selectedLanguage) { com.example.localization.socialVaultStringsFor(selectedLanguage) }
+    val effectiveTilt = luxuryTiltEnabled && !displayModePaused
+    val cosmeticTitle = remember(selectedCosmeticTitleKey, profile.cosmeticTitle) {
+        com.example.data.CosmeticTitle.fromKey(selectedCosmeticTitleKey.ifBlank { profile.cosmeticTitle })
+    }
 
     val avatarPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -186,7 +282,17 @@ fun ProfileScreen(
     }
 
     val allPosts = (postsState as? UiState.Success)?.data.orEmpty()
-    val myPosts = remember(allPosts, currentUserId) { allPosts.filter { it.authorUid == currentUserId } }
+    val myPosts = remember(allPosts, currentUserId) {
+        allPosts
+            .filter { it.authorUid == currentUserId }
+            .sortedByDescending { it.pinned }
+    }
+    val pinnedCount = remember(myPosts) { myPosts.count { it.pinned } }
+    val jpStrings = remember(selectedLanguage) { com.example.localization.jlnsPlusStringsFor(selectedLanguage) }
+    val bioFont = remember(jlnsPlusActive, bioFontKey) {
+        if (jlnsPlusActive) com.example.data.JlnsPlusFontStyle.fromKey(bioFontKey)
+        else com.example.data.JlnsPlusFontStyle.DEFAULT
+    }
     val savedPosts = remember(allPosts, savedIds) { allPosts.filter { savedIds.contains(it.id) } }
     val filteredSavedPosts = remember(savedPosts, selectedFolderId, savedFolderMap) {
         val fid = selectedFolderId
@@ -206,10 +312,12 @@ fun ProfileScreen(
             contentPadding = PaddingValues(bottom = 28.dp)
         ) {
             item(key = "profile_header") {
+                val isSovereignAdmin = isEligibleCoachEmail
+                val headerContent: @Composable () -> Unit = {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surface)
+                        .background(if (isSovereignAdmin) Color.Transparent else MaterialTheme.colorScheme.surface)
                         .padding(horizontal = 16.dp, vertical = 16.dp)
                 ) {
                     Row(
@@ -219,20 +327,51 @@ fun ProfileScreen(
                         Box(
                             contentAlignment = Alignment.BottomEnd,
                             modifier = Modifier
-                                .clickable(enabled = !isProcessingAvatar && !isBusy) {
+                                .clickable(
+                                    interactionSource = vipAvatarInteraction,
+                                    indication = null,
+                                    enabled = !isProcessingAvatar && !isBusy
+                                ) {
                                     avatarPicker.launch(
                                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                     )
                                 }
                                 .testTag("change_avatar_button")
                         ) {
-                            AthleteAvatar(
-                                name = profile.displayName.ifBlank { "J" },
-                                avatarPreset = profile.avatarPreset,
-                                avatarBase64 = profile.avatarBase64,
-                                size = 86.dp,
-                                hasStoryRing = true
-                            )
+                            if (isSovereignAdmin) {
+                                com.example.ui.components.SovereignAvatarFrame(
+                                    displayModePaused = displayModePaused,
+                                    size = 92.dp
+                                ) {
+                                    AthleteAvatar(
+                                        name = profile.displayName.ifBlank { "J" },
+                                        avatarPreset = profile.avatarPreset,
+                                        avatarBase64 = profile.avatarBase64,
+                                        size = 84.dp,
+                                        hasStoryRing = false
+                                    )
+                                }
+                            } else {
+                                // Subtle touch-only shimmer border for active VIP (zero blur, zero infinite loops)
+                                val vipBorderModifier = if (vipActive) {
+                                    Modifier.border(
+                                        width = if (vipAvatarPressed) 3.dp else 2.dp,
+                                        color = if (vipAvatarPressed) StadiumGoldBright else StadiumGold.copy(alpha = 0.85f),
+                                        shape = CircleShape
+                                    ).padding(3.dp)
+                                } else {
+                                    Modifier
+                                }
+                                Box(modifier = vipBorderModifier) {
+                                    AthleteAvatar(
+                                        name = profile.displayName.ifBlank { "J" },
+                                        avatarPreset = profile.avatarPreset,
+                                        avatarBase64 = profile.avatarBase64,
+                                        size = if (vipActive) 82.dp else 86.dp,
+                                        hasStoryRing = !vipActive
+                                    )
+                                }
+                            }
                             Box(
                                 modifier = Modifier
                                     .size(30.dp)
@@ -263,8 +402,15 @@ fun ProfileScreen(
                             horizontalArrangement = Arrangement.SpaceEvenly
                         ) {
                             StatColumn(value = myPosts.size.toString(), label = strings.postsStat)
-                            StatColumn(value = followingCount.toString(), label = strings.followingStat)
-                            StatColumn(value = teamCount.toString(), label = strings.teamStat)
+                            Box(modifier = Modifier.clickable { showFollowersDialog = true }.testTag("profile_followers_stat")) {
+                                StatColumn(
+                                    value = if (followRequests.isNotEmpty()) "${followersList.size}+" else followersList.size.toString(),
+                                    label = svStrings.followersStat
+                                )
+                            }
+                            Box(modifier = Modifier.clickable { showFollowingDialog = true }.testTag("profile_following_stat")) {
+                                StatColumn(value = followingCount.toString(), label = svStrings.followingStat)
+                            }
                         }
                     }
 
@@ -277,19 +423,60 @@ fun ProfileScreen(
                         Text(
                             text = profile.displayName.ifBlank { "JLSN Athlete" },
                             style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            color = if (isSovereignAdmin) Color.White else MaterialTheme.colorScheme.onSurface
                         )
-                        if (isVerifiedCoach) {
+                        if (isSovereignAdmin) {
+                            com.example.ui.components.SuperAdminVectorBadge()
+                        } else if (isVerifiedCoach) {
                             CoachVerifiedBadge(label = strings.coachBadge)
-                        } else {
+                        } else if (profile.hasBlueBadge()) {
                             VerifiedJlsnBadge()
+                        }
+                        if (vipActive) {
+                            Surface(
+                                color = StadiumGold.copy(alpha = 0.22f),
+                                shape = RoundedCornerShape(999.dp),
+                                modifier = Modifier
+                                    .border(1.dp, StadiumGoldBright.copy(alpha = 0.7f), RoundedCornerShape(999.dp))
+                                    .testTag("profile_vip_badge")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Icon(Icons.Filled.WorkspacePremium, contentDescription = rbacStrings.vipBadgeLabel, tint = StadiumGoldBright, modifier = Modifier.size(12.dp))
+                                    Text(
+                                        text = if (vipDaysLeft == -1L) rbacStrings.vipBadgeLabel else "${rbacStrings.vipBadgeLabel} • ${String.format(rbacStrings.vipDaysLeftFormat, vipDaysLeft)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = StadiumGoldBright,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                }
+                            }
                         }
                     }
                     Text(
-                        text = "@${profile.handle.ifBlank { "jlsn_athlete" }} • ${strings.disciplineLabel(discipline)}",
+                        text = buildString {
+                            append("@${profile.handle.ifBlank { "jlsn_athlete" }}")
+                            if (showSportsStats) {
+                                append(" • ${strings.disciplineLabel(discipline)}")
+                            }
+                        },
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.primary
                     )
+                    if (cosmeticTitle != com.example.data.CosmeticTitle.NONE) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "✦ ${svStrings.cosmeticTitleLabel(cosmeticTitle)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = StadiumGoldBright,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.testTag("profile_cosmetic_title_badge")
+                        )
+                    }
                     val athleteGender = remember(profile.gender) { AthleteGender.fromKey(profile.gender) }
                     if (profile.identityConfirmed || athleteGender != null) {
                         Spacer(Modifier.height(8.dp))
@@ -316,9 +503,61 @@ fun ProfileScreen(
                         Spacer(Modifier.height(6.dp))
                         Text(
                             text = profile.bio,
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontFamily = bioFont.fontFamily,
+                                fontWeight = bioFont.fontWeight,
+                                fontStyle = bioFont.fontStyle
+                            ),
                             color = MaterialTheme.colorScheme.onSurface
                         )
+                    }
+
+                    // JLNS ++ Highlights-Only Stories Strip
+                    val myHighlights = remember(highlightStories, currentUserId) {
+                        highlightStories.filter { it.highlightsOnly && it.authorUid == currentUserId }
+                    }
+                    if (myHighlights.isNotEmpty()) {
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            text = jpStrings.highlightsSectionTitle,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = StadiumGold
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            items(myHighlights, key = { it.id }) { st ->
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier
+                                        .width(64.dp)
+                                        .clickable { onOpenHighlightStory(st) }
+                                        .testTag("profile_highlight_${st.id}")
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(54.dp)
+                                            .clip(CircleShape)
+                                            .border(1.5.dp, StadiumGold, CircleShape)
+                                            .padding(2.dp)
+                                    ) {
+                                        TrackMediaImage(
+                                            mediaPreset = st.mediaPreset,
+                                            photoBase64 = st.photoBase64,
+                                            contentDescription = st.caption,
+                                            modifier = Modifier.fillMaxSize().clip(CircleShape)
+                                        )
+                                    }
+                                    Spacer(Modifier.height(3.dp))
+                                    Text(
+                                        text = st.caption.ifBlank { jpStrings.highlightsBadge },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     Spacer(Modifier.height(14.dp))
@@ -366,6 +605,241 @@ fun ProfileScreen(
                             Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
                             Text(strings.signOut, maxLines = 1)
+                        }
+                    }
+
+                    // Compact read-only "Ask AI about profile" button (zero scroll overhead)
+                    val finalPkgStrings = remember(selectedLanguage) {
+                        com.example.localization.finalPackageStringsFor(selectedLanguage)
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = onAskProfileAi,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("profile_ask_ai_button")
+                    ) {
+                        Icon(
+                            imageVector = androidx.compose.material.icons.Icons.Filled.AutoAwesome,
+                            contentDescription = null,
+                            tint = StadiumGold,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(finalPkgStrings.profileAiButton, maxLines = 1, fontWeight = FontWeight.SemiBold)
+                    }
+
+                    // Exclusive sovereign top card strictly for jlns-admin (daiaareziouk86@gmail.com)
+                    if (isSovereignAdmin) {
+                        Spacer(Modifier.height(14.dp))
+                        com.example.ui.components.ExclusiveAdminTopCard(
+                            language = selectedLanguage,
+                            economyFrozen = economyFrozen,
+                            displayModePaused = displayModePaused,
+                            onToggleDisplayModePaused = onToggleDisplayModePaused,
+                            onOpenGrantsTab = { onOpenAdminTab(0) },
+                            onOpenDhaivTab = { onOpenAdminTab(1) }
+                        )
+                    }
+
+                    // Exclusive Admin Profile Controls card (visible strictly to verified Super Admin)
+                    if (isSuperAdminControlsVisible && onAdminSaveRole != null && onAdminSaveBlueBadge != null && onAdminSaveFeatureOverrides != null) {
+                        Spacer(Modifier.height(12.dp))
+                        AdminProfileControlsCard(
+                            rbacStrings = rbacStrings,
+                            targetProfile = profile,
+                            currentRole = targetUserRole,
+                            isBusy = isBusy,
+                            onSaveRole = onAdminSaveRole,
+                            onSaveBlueBadge = onAdminSaveBlueBadge,
+                            onSaveFeatureOverrides = onAdminSaveFeatureOverrides
+                        )
+                    }
+
+                    // Profile Verification Request card (completely separate from Blue Badge, roles, and VIP)
+                    Spacer(Modifier.height(12.dp))
+                    val vColor = when (myVerificationStatus) {
+                        ProfileVerificationStatus.VERIFIED -> LaneTeal
+                        ProfileVerificationStatus.PENDING -> StadiumGold
+                        ProfileVerificationStatus.REJECTED -> MaterialTheme.colorScheme.error
+                        ProfileVerificationStatus.UNVERIFIED -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, vColor.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                            .testTag("profile_verification_status_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Icon(Icons.Filled.VerifiedUser, contentDescription = null, tint = vColor, modifier = Modifier.size(20.dp))
+                                    Text(rbacStrings.verificationTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                }
+                                Surface(color = vColor.copy(alpha = 0.16f), shape = RoundedCornerShape(999.dp)) {
+                                    Text(
+                                        text = rbacStrings.verificationLabel(myVerificationStatus),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = vColor,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = rbacStrings.verificationSeparateNote,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (myVerificationStatus == ProfileVerificationStatus.UNVERIFIED || myVerificationStatus == ProfileVerificationStatus.REJECTED) {
+                                OutlinedButton(
+                                    onClick = onRequestProfileVerification,
+                                    enabled = !isBusy,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("request_profile_verification_btn")
+                                ) {
+                                    Text(rbacStrings.requestVerificationBtn, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
+
+                    // Exposed TOP JL Balance, Live Expiry Countdown & Upgrade Card (hairline + subtle touch tilt)
+                    val planCountdown = remember(planExpiresAtMs, nowMs) { RemainingCountdown.fromExpiryMs(planExpiresAtMs, nowMs) }
+                    Spacer(Modifier.height(14.dp))
+                    Surface(
+                        onClick = onOpenJlWallet,
+                        color = StadiumGold.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .luxuryTiltCard(effectiveTilt)
+                            .border(0.8.dp, StadiumGoldBright.copy(alpha = 0.65f), RoundedCornerShape(16.dp))
+                            .testTag("profile_top_jl_card")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .background(StadiumGold.copy(alpha = 0.25f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(Icons.Filled.AccountBalanceWallet, contentDescription = null, tint = StadiumGoldBright, modifier = Modifier.size(22.dp))
+                                }
+                                Spacer(Modifier.width(10.dp))
+                                Column {
+                                    Text(
+                                        text = "$jlBalance JL • ${economyStrings.planName(currentPlanTier)}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    val subText = if (planCountdown != null && !planCountdown.expired) {
+                                        String.format(economyStrings.countdownFormat, planCountdown.days, planCountdown.hours, planCountdown.minutes)
+                                    } else {
+                                        economyStrings.noRealMoneyNote
+                                    }
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        if (planCountdown != null && !planCountdown.expired) {
+                                            Icon(Icons.Filled.Timer, contentDescription = null, tint = StadiumGoldBright, modifier = Modifier.size(12.dp))
+                                        }
+                                        Text(
+                                            text = subText,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = StadiumGoldBright,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Button(
+                                onClick = onOpenJlWallet,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.height(48.dp).testTag("profile_jl_upgrade_btn")
+                            ) {
+                                Text(economyStrings.upgradeButton, maxLines = 1)
+                            }
+                        }
+                    }
+
+                    // Apex TKN Referral Invite Card (copy/share + live counters)
+                    Spacer(Modifier.height(12.dp))
+                    com.example.ui.components.ReferralInviteCard(
+                        s = svStrings,
+                        currentUserId = currentUserId,
+                        referrals = myReferrals,
+                        tiltEnabled = effectiveTilt,
+                        onMessage = onLinkCopied
+                    )
+
+                    // Compact Privacy & Luxury Polish Controls (Private Account, Visitor Log, Touch Tilt)
+                    Spacer(Modifier.height(12.dp))
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp))
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(svStrings.privateAccountLabel, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                    Text(svStrings.privateAccountDesc, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Switch(checked = profile.isPrivateAccount, onCheckedChange = onTogglePrivateAccount)
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(svStrings.visitorLogEnabledLabel, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                    Text(svStrings.visitorLogEnabledDesc, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Switch(checked = profile.visitorLogEnabled, onCheckedChange = onToggleVisitorLog)
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(svStrings.luxuryEffectsLabel, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                    Text(svStrings.luxuryEffectsDesc, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Switch(checked = luxuryTiltEnabled, onCheckedChange = onToggleLuxuryEffects)
+                            }
+                            OutlinedButton(
+                                onClick = { showVisitorsDialog = true },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("open_profile_visitors_btn")
+                            ) {
+                                Text("${svStrings.visitorsTitle} (${profileVisitors.size})", fontWeight = FontWeight.SemiBold)
+                            }
                         }
                     }
 
@@ -592,6 +1066,95 @@ fun ProfileScreen(
                         }
                     }
 
+                    // Phone Linking & OTP confirmation inside Account Settings
+                    Spacer(Modifier.height(14.dp))
+                    var phoneInput by remember(linkedPhone) { mutableStateOf(linkedPhone) }
+                    var otpInput by remember { mutableStateOf("") }
+                    var otpSent by remember { mutableStateOf(false) }
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(Icons.Filled.PhoneAndroid, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                                Text(reelsStrings.phoneLinkTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                if (phoneVerified) {
+                                    Text(reelsStrings.phoneVerifiedBadge, style = MaterialTheme.typography.labelSmall, color = LaneTeal, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedTextField(
+                                    value = phoneInput,
+                                    onValueChange = { phoneInput = it },
+                                    label = { Text(reelsStrings.phoneInputHint) },
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedButton(
+                                    onClick = { if (phoneInput.length >= 6) otpSent = true },
+                                    modifier = Modifier.height(48.dp)
+                                ) { Text(reelsStrings.phoneSendOtp) }
+                            }
+                            if (otpSent && !phoneVerified) {
+                                val otpEcoStrings = remember(selectedLanguage) { com.example.localization.economyStringsFor(selectedLanguage) }
+                                Text(
+                                    text = otpEcoStrings.otpStatusSentHint,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = StadiumGoldBright
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    OutlinedTextField(
+                                        value = otpInput,
+                                        onValueChange = { otpInput = it.filter(Char::isDigit).take(6) },
+                                        label = { Text(reelsStrings.phoneOtpHint) },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Button(
+                                        onClick = { if (otpInput.length == 6) onSaveLinkedPhone(phoneInput, true) },
+                                        enabled = otpInput.length == 6,
+                                        modifier = Modifier.height(48.dp).testTag("phone_otp_verify_btn")
+                                    ) { Text(reelsStrings.phoneVerifyBtn) }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    TextButton(
+                                        onClick = {
+                                            otpInput = ""
+                                            otpSent = true
+                                        },
+                                        modifier = Modifier.height(48.dp).testTag("phone_otp_resend_btn")
+                                    ) { Text(otpEcoStrings.otpResendBtn) }
+                                    TextButton(
+                                        onClick = { otpSent = false },
+                                        modifier = Modifier.height(48.dp).testTag("phone_otp_continue_btn")
+                                    ) { Text(otpEcoStrings.otpContinueHint) }
+                                }
+                            }
+                        }
+                    }
+
+                    // Coach Private Inbox preview for athletes
+                    if (coachInbox.isNotEmpty()) {
+                        Spacer(Modifier.height(12.dp))
+                        Surface(
+                            color = LaneTeal.copy(alpha = 0.12f),
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth().border(1.dp, LaneTeal.copy(alpha = 0.4f), RoundedCornerShape(16.dp))
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(reelsStrings.coachInboxTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = LaneTeal)
+                                coachInbox.take(3).forEach { msg ->
+                                    Text("• ${msg.title}: ${msg.body}", style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+                    }
+
                     // Language & Theme settings card
                     Spacer(Modifier.height(16.dp))
                     Surface(
@@ -671,7 +1234,7 @@ fun ProfileScreen(
                                     modifier = Modifier.testTag("notif_activity_switch")
                                 )
                             }
-                            if (canOpenAdminConsole) {
+                            if (BuildConfig.DEBUG && canOpenAdminConsole) {
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -712,6 +1275,60 @@ fun ProfileScreen(
                             }
                         }
                     }
+
+                    // Terms & Fair Play review + Active Sessions & Revoke All Devices
+                    Spacer(Modifier.height(12.dp))
+                    Surface(
+                        onClick = onOpenTerms,
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, StadiumGold.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
+                            .testTag("settings_terms_row")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = androidx.compose.material.icons.Icons.Filled.Gavel,
+                                contentDescription = null,
+                                tint = StadiumGold,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = finalPkgStrings.termsSettingsRow,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = finalPkgStrings.termsSettingsHint,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    com.example.ui.components.ActiveSessionsCard(
+                        strings = finalPkgStrings,
+                        deviceSessionId = deviceSessionId,
+                        revokedAtMsText = sessionsRevokedAtMs,
+                        onSignOutAllDevices = onSignOutAllDevices
+                    )
+                }
+                }
+                if (isSovereignAdmin) {
+                    com.example.ui.components.OledGeometricHeaderSurface(
+                        displayModePaused = displayModePaused
+                    ) {
+                        headerContent()
+                    }
+                } else {
+                    headerContent()
                 }
             }
 
@@ -724,13 +1341,20 @@ fun ProfileScreen(
                         selected = activeTab == 0,
                         onClick = { activeTab = 0 },
                         icon = { Icon(Icons.Filled.GridOn, contentDescription = strings.tabPosts) },
-                        text = { Text(strings.tabPosts) }
+                        text = { Text(strings.tabPosts, maxLines = 1) }
                     )
                     Tab(
                         selected = activeTab == 1,
                         onClick = { activeTab = 1 },
                         icon = { Icon(Icons.Filled.Bookmark, contentDescription = strings.tabSaved) },
-                        text = { Text(strings.tabSaved) }
+                        text = { Text(strings.tabSaved, maxLines = 1) }
+                    )
+                    Tab(
+                        selected = activeTab == 2,
+                        onClick = { activeTab = 2 },
+                        icon = { Icon(Icons.Filled.WorkspacePremium, contentDescription = svStrings.tabVault) },
+                        text = { Text(svStrings.tabVault, maxLines = 1) },
+                        modifier = Modifier.testTag("profile_tab_vault")
                     )
                 }
             }
@@ -808,7 +1432,20 @@ fun ProfileScreen(
                 }
             }
 
-            if (displayedPosts.isEmpty()) {
+            if (activeTab == 2) {
+                item(key = "profile_vault_content") {
+                    com.example.ui.components.VaultSectionContent(
+                        s = svStrings,
+                        transactions = myTransactions,
+                        referrals = myReferrals,
+                        jlnsPlusActive = jlnsPlusActive,
+                        jlnsPlusRemainingDays = jlnsPlusRemainingDays,
+                        selectedCosmeticTitle = cosmeticTitle,
+                        tiltEnabled = effectiveTilt,
+                        onSelectCosmeticTitle = onSelectCosmeticTitle
+                    )
+                }
+            } else if (displayedPosts.isEmpty()) {
                 item(key = "profile_empty") {
                     Surface(
                         color = MaterialTheme.colorScheme.surface,
@@ -912,8 +1549,12 @@ fun ProfileScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .aspectRatio(1f)
-                                    .clickable(enabled = activeTab == 1) {
-                                        folderAssignPost = post
+                                    .clickable {
+                                        if (activeTab == 1) {
+                                            folderAssignPost = post
+                                        } else {
+                                            onTogglePinPost(post, pinnedCount)
+                                        }
                                     }
                             ) {
                                 TrackMediaImage(
@@ -922,6 +1563,38 @@ fun ProfileScreen(
                                     contentDescription = post.caption,
                                     modifier = Modifier.fillMaxSize()
                                 )
+                                if (activeTab == 0 && post.pinned) {
+                                    Surface(
+                                        color = Color.Black.copy(alpha = 0.68f),
+                                        shape = RoundedCornerShape(999.dp),
+                                        modifier = Modifier
+                                            .align(Alignment.TopStart)
+                                            .padding(4.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.PushPin,
+                                            contentDescription = jpStrings.pinnedBadge,
+                                            tint = StadiumGold,
+                                            modifier = Modifier.padding(4.dp).size(13.dp)
+                                        )
+                                    }
+                                }
+                                if (activeTab == 0 && post.profileOnly) {
+                                    Surface(
+                                        color = Color.Black.copy(alpha = 0.68f),
+                                        shape = RoundedCornerShape(999.dp),
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(4.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.Lock,
+                                            contentDescription = jpStrings.profileOnlyBadge,
+                                            tint = Color.White,
+                                            modifier = Modifier.padding(4.dp).size(13.dp)
+                                        )
+                                    }
+                                }
                                 if (activeTab == 1 && savedFolderMap[post.id] != null) {
                                     Surface(
                                         color = Color.Black.copy(alpha = 0.6f),
@@ -956,6 +1629,40 @@ fun ProfileScreen(
             profile = profile,
             onLinkCopied = { onLinkCopied(strings.linkCopied) },
             onDismiss = { showShareDialog = false }
+        )
+    }
+
+    if (showFollowersDialog) {
+        com.example.ui.components.FollowersAndRequestsDialog(
+            s = svStrings,
+            title = "${svStrings.followersStat} (${followersList.size})",
+            followers = followersList,
+            followingProfiles = null,
+            pendingRequests = followRequests,
+            onRespondRequest = onRespondFollowRequest,
+            onDismiss = { showFollowersDialog = false }
+        )
+    }
+
+    if (showFollowingDialog) {
+        com.example.ui.components.FollowersAndRequestsDialog(
+            s = svStrings,
+            title = "${svStrings.followingStat} (${followingCount})",
+            followers = null,
+            followingProfiles = followingProfiles,
+            pendingRequests = emptyList(),
+            onRespondRequest = { _, _ -> },
+            onDismiss = { showFollowingDialog = false }
+        )
+    }
+
+    if (showVisitorsDialog) {
+        com.example.ui.components.ProfileVisitorsDialog(
+            s = svStrings,
+            visitors = profileVisitors,
+            visitorLogEnabled = profile.visitorLogEnabled,
+            onClearLog = onClearVisitorLog,
+            onDismiss = { showVisitorsDialog = false }
         )
     }
 
@@ -1126,17 +1833,19 @@ fun ProfileScreen(
                     OutlinedTextField(
                         value = bio,
                         onValueChange = { if (it.length <= 220) bio = it },
-                        label = { Text(strings.bioLabel) },
+                        label = { Text(if (showSportsStats) strings.bioLabel else rbacStrings.bioSimpleLabel) },
                         maxLines = 2,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(TrackDiscipline.entries) { d ->
-                            FilterChip(
-                                selected = specialty == d,
-                                onClick = { specialty = d },
-                                label = { Text(strings.disciplineLabel(d)) }
-                            )
+                    if (showSportsStats) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(TrackDiscipline.entries) { d ->
+                                FilterChip(
+                                    selected = specialty == d,
+                                    onClick = { specialty = d },
+                                    label = { Text(strings.disciplineLabel(d)) }
+                                )
+                            }
                         }
                     }
                     Text(strings.genderLabel, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
@@ -1147,38 +1856,40 @@ fun ProfileScreen(
                         onSelect = { selectedGender = it },
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Text(strings.personalBests, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = best100m,
-                            onValueChange = { if (it.length <= 20) best100m = it },
-                            label = { Text(strings.best100mLabel) },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        OutlinedTextField(
-                            value = best200m,
-                            onValueChange = { if (it.length <= 20) best200m = it },
-                            label = { Text(strings.best200mLabel) },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = best400m,
-                            onValueChange = { if (it.length <= 20) best400m = it },
-                            label = { Text(strings.best400mLabel) },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        OutlinedTextField(
-                            value = bestLongJump,
-                            onValueChange = { if (it.length <= 20) bestLongJump = it },
-                            label = { Text(strings.bestLongJumpLabel) },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
+                    if (showSportsStats) {
+                        Text(strings.personalBests, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = best100m,
+                                onValueChange = { if (it.length <= 20) best100m = it },
+                                label = { Text(strings.best100mLabel) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = best200m,
+                                onValueChange = { if (it.length <= 20) best200m = it },
+                                label = { Text(strings.best200mLabel) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = best400m,
+                                onValueChange = { if (it.length <= 20) best400m = it },
+                                label = { Text(strings.best400mLabel) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedTextField(
+                                value = bestLongJump,
+                                onValueChange = { if (it.length <= 20) bestLongJump = it },
+                                label = { Text(strings.bestLongJumpLabel) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
                 }
             },

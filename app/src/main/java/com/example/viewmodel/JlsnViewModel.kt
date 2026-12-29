@@ -13,14 +13,18 @@ import com.example.data.Comment
 import com.example.data.Conversation
 import com.example.data.DirectMessage
 import com.example.data.JlsnRepository
+import com.example.data.JlnsPlusWatchAlert
 import com.example.data.JoinRequest
+import com.example.data.MAX_PINNED_POSTS
 import com.example.data.Post
 import com.example.data.SavedFolder
 import com.example.data.Story
+import com.example.data.StoryViewerEntry
 import com.example.data.TeamChatMessage
 import com.example.data.TrackDiscipline
 import com.example.data.TrainingPlan
 import com.example.data.UiState
+import com.example.data.VerificationRequest
 import com.example.localization.AppLanguage
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -132,13 +136,26 @@ class JlsnViewModel(
             initialValue = null
         )
 
+    val myVerificationRequest: StateFlow<VerificationRequest?> = repository.observeMyVerificationRequest(currentUserId)
+        .catch { error ->
+            val firestoreError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (firestoreError == null && error is CancellationException) throw error
+            Log.w(TAG, "Error observing my verification request", firestoreError ?: error)
+            emit(null)
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            initialValue = null
+        )
+
     val joinRequestsState: StateFlow<List<JoinRequest>> = coachesState
-        .flatMapLatest { state ->
-            val isCoachNow = repository.isEligibleCoachEmail() ||
-                (state as? UiState.Success)?.data.orEmpty().any {
-                    it.userId == currentUserId || it.id == currentUserId
-                }
-            if (!isCoachNow) {
+        .flatMapLatest { _ ->
+            // SECURITY: Only verified Super Admin can list all team join requests in firestore.rules
+            val isSuperAdmin = repository.isEligibleCoachEmail()
+            if (!isSuperAdmin) {
                 flowOf(emptyList())
             } else {
                 repository.observeJoinRequests()
@@ -321,6 +338,7 @@ class JlsnViewModel(
         mediaPreset: String,
         photoBase64: String?,
         successMsg: String,
+        profileOnly: Boolean = false,
         onDone: () -> Unit
     ) {
         _isBusy.value = true
@@ -332,7 +350,8 @@ class JlsnViewModel(
                 location = location,
                 statLabel = statLabel,
                 mediaPreset = mediaPreset,
-                photoBase64 = photoBase64
+                photoBase64 = photoBase64,
+                profileOnly = profileOnly
             )
             _isBusy.value = false
             result
@@ -340,6 +359,24 @@ class JlsnViewModel(
                     _toastMessage.value = successMsg
                     onDone()
                 }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Error" }
+        }
+    }
+
+    fun togglePinPost(
+        post: Post,
+        currentPinnedCount: Int,
+        maxPinnedMsg: String,
+        okMsg: String
+    ) {
+        val nextPinned = !post.pinned
+        if (nextPinned && currentPinnedCount >= MAX_PINNED_POSTS) {
+            _toastMessage.value = maxPinnedMsg
+            return
+        }
+        viewModelScope.launch {
+            repository.togglePinPost(post.id, nextPinned)
+                .onSuccess { _toastMessage.value = okMsg }
                 .onFailure { _toastMessage.value = it.localizedMessage ?: "Error" }
         }
     }
@@ -359,6 +396,12 @@ class JlsnViewModel(
         mediaPreset: String,
         photoBase64: String?,
         successMsg: String,
+        durationHours: Int = 24,
+        priorityBoost: Boolean = false,
+        highlightsOnly: Boolean = false,
+        audienceUids: List<String> = emptyList(),
+        fontStyle: String = "DEFAULT",
+        watchAlertUid: String? = null,
         onDone: () -> Unit
     ) {
         _isBusy.value = true
@@ -368,7 +411,13 @@ class JlsnViewModel(
                 caption = caption,
                 discipline = discipline,
                 mediaPreset = mediaPreset,
-                photoBase64 = photoBase64
+                photoBase64 = photoBase64,
+                durationHours = durationHours,
+                priorityBoost = priorityBoost,
+                highlightsOnly = highlightsOnly,
+                audienceUids = audienceUids,
+                fontStyle = fontStyle,
+                watchAlertUid = watchAlertUid
             )
             _isBusy.value = false
             result
@@ -386,6 +435,27 @@ class JlsnViewModel(
                 .onFailure { _toastMessage.value = it.localizedMessage ?: "Error" }
         }
     }
+
+    fun superLikeStory(story: Story, increment: Boolean, isGhostMode: Boolean) {
+        viewModelScope.launch {
+            repository.superLikeStory(story.id, increment)
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Error" }
+            if (increment && !isGhostMode) {
+                repository.recordStoryView(story.id, currentAthleteProfile(), false, superLiked = true)
+            }
+        }
+    }
+
+    fun recordStoryView(story: Story, isGhostMode: Boolean, onWatchAlert: ((JlnsPlusWatchAlert) -> Unit)? = null) {
+        val me = currentAthleteProfile()
+        if (story.authorUid == currentUserId) return
+        viewModelScope.launch {
+            repository.recordStoryView(story.id, me, isGhostMode)
+        }
+    }
+
+    fun observeStoryViewers(storyId: String): Flow<List<StoryViewerEntry>> =
+        repository.observeStoryViewers(storyId)
 
     fun deleteStory(storyId: String, onDone: () -> Unit = {}) {
         viewModelScope.launch {
@@ -526,6 +596,7 @@ class JlsnViewModel(
         otherUid: String,
         otherName: String,
         text: String,
+        fontStyle: String? = null,
         onDone: () -> Unit = {}
     ) {
         val convId = JlsnRepository.conversationIdFor(currentUserId, otherUid)
@@ -538,7 +609,8 @@ class JlsnViewModel(
                 otherName = otherName,
                 myProfile = currentAthleteProfile(),
                 text = text,
-                conversationKnownToExist = knownToExist
+                conversationKnownToExist = knownToExist,
+                fontStyle = fontStyle
             )
                 .onSuccess { onDone() }
                 .onFailure { _toastMessage.value = it.localizedMessage ?: "Error" }
@@ -703,6 +775,24 @@ class JlsnViewModel(
         _isBusy.value = true
         viewModelScope.launch {
             val result = repository.submitJoinRequest(currentAthleteProfile(), specialty, note)
+            _isBusy.value = false
+            result
+                .onSuccess {
+                    _toastMessage.value = successMsg
+                    onDone()
+                }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Error" }
+        }
+    }
+
+    fun submitProfileVerificationRequest(
+        note: String,
+        successMsg: String,
+        onDone: () -> Unit = {}
+    ) {
+        _isBusy.value = true
+        viewModelScope.launch {
+            val result = repository.submitProfileVerificationRequest(currentAthleteProfile(), note)
             _isBusy.value = false
             result
                 .onSuccess {

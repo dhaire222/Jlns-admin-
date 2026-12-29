@@ -118,6 +118,7 @@ fun CoachPanelScreen(
     isBusy: Boolean,
     onVerifyCoach: (title: String, licenseId: String, coachPhotoBase64: String, nationalIdPhotoBase64: String) -> Unit,
     onSaveMissingIdDocs: (coachPhotoBase64: String, nationalIdPhotoBase64: String) -> Unit,
+    onDeletePrivateDocs: (() -> Unit)? = null,
     onShowMessage: (String) -> Unit,
     onCreateAnnouncement: (title: String, body: String, priority: String) -> Unit,
     onToggleAnnouncementPin: (String, Boolean) -> Unit,
@@ -200,6 +201,7 @@ fun CoachPanelScreen(
                     currentUserId = currentUserId,
                     isBusy = isBusy,
                     onSaveMissingIdDocs = onSaveMissingIdDocs,
+                    onDeletePrivateDocs = onDeletePrivateDocs,
                     onShowMessage = onShowMessage,
                     onCreateAnnouncement = onCreateAnnouncement,
                     onToggleAnnouncementPin = onToggleAnnouncementPin,
@@ -599,6 +601,7 @@ private fun VerifiedCoachConsole(
     currentUserId: String,
     isBusy: Boolean,
     onSaveMissingIdDocs: (coachPhotoBase64: String, nationalIdPhotoBase64: String) -> Unit,
+    onDeletePrivateDocs: (() -> Unit)? = null,
     onShowMessage: (String) -> Unit,
     onCreateAnnouncement: (title: String, body: String, priority: String) -> Unit,
     onToggleAnnouncementPin: (String, Boolean) -> Unit,
@@ -695,6 +698,7 @@ private fun VerifiedCoachConsole(
         if (showPrivateDocsDialog && myPrivateVerification != null) {
             PrivateVerificationViewerDialog(
                 docs = myPrivateVerification,
+                onDeleteDocs = onDeletePrivateDocs,
                 onDismiss = { showPrivateDocsDialog = false }
             )
         }

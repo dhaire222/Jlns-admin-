@@ -70,9 +70,9 @@ class AdminRepository(
                     snap.toObjects(VerificationRequest::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                         .sortedWith(
                             compareBy<VerificationRequest> {
-                                when (it.status) {
-                                    "PENDING" -> 0
-                                    "REVIEW" -> 1
+                                when (it.status.lowercase()) {
+                                    "pending" -> 0
+                                    "review" -> 1
                                     else -> 2
                                 }
                             }.thenByDescending { it.updatedAt ?: it.createdAt ?: Timestamp(0, 0) }
@@ -208,6 +208,11 @@ class AdminRepository(
         }
     }
 
+    /**
+     * Reviews a profile verification request atomically inside a Firestore Transaction.
+     * Strictly separates Profile Verification (`profileVerificationStatus`) from Blue Badge
+     * (`blueBadge` / `isVerified` / `verifiedBadge`), roles, and VIP.
+     */
     suspend fun reviewVerificationRequest(
         actor: AthleteProfile,
         actorRole: JlsnRole,
@@ -215,44 +220,352 @@ class AdminRepository(
         newStatus: String,
         reason: String
     ): Result<Unit> {
-        val reqUid = request.userId.ifBlank { request.id }
+        val reqUid = request.userId.ifBlank { request.uid }.ifBlank { request.id }
         val path = "verification_requests/$reqUid"
         return try {
-            val uid = requireUserId()
-            val safeStatus = when (newStatus) {
-                "APPROVED", "REJECTED", "REVIEW" -> newStatus
-                else -> "PENDING"
+            val user = auth.currentUser ?: throw IllegalStateException("Not signed in")
+            require(SuperAdminPolicy.isSuperAdminUser(user)) { "Exclusive jlns-admin privilege required" }
+            val uid = user.uid
+            val normalizedInput = newStatus.uppercase()
+            val reqStatus = when (normalizedInput) {
+                "APPROVED", "VERIFIED" -> ProfileVerificationStatus.VERIFIED.key
+                "REJECTED" -> ProfileVerificationStatus.REJECTED.key
+                "REVIEW" -> "REVIEW"
+                else -> ProfileVerificationStatus.PENDING.key
             }
-            val payload = mutableMapOf<String, Any>(
-                "status" to safeStatus,
-                "reviewedByUid" to uid,
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
+            val profileStatus = when (normalizedInput) {
+                "APPROVED", "VERIFIED" -> ProfileVerificationStatus.VERIFIED.key
+                "REJECTED" -> ProfileVerificationStatus.REJECTED.key
+                else -> ProfileVerificationStatus.PENDING.key
+            }
             val cleanReason = reason.trim().take(220)
-            if (cleanReason.isNotBlank()) {
-                payload["reviewReason"] = cleanReason
-            }
-            val batch = db.batch()
-            batch.update(db.collection("verification_requests").document(reqUid), payload)
-            val userUpdates = mutableMapOf<String, Any>(
-                "verifiedBadge" to (safeStatus == "APPROVED"),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            batch.update(db.collection("users").document(reqUid), userUpdates)
-            batch.commit().await()
-
-            val action = when (safeStatus) {
-                "APPROVED" -> "VERIFICATION_APPROVED"
-                "REJECTED" -> "VERIFICATION_REJECTED"
+            val reqRef = db.collection("verification_requests").document(reqUid)
+            val userRef = db.collection("users").document(reqUid)
+            val auditRef = db.collection("audit_logs").document()
+            val action = when (profileStatus) {
+                ProfileVerificationStatus.VERIFIED.key -> "PROFILE_VERIFICATION_VERIFIED"
+                ProfileVerificationStatus.REJECTED.key -> "PROFILE_VERIFICATION_REJECTED"
                 else -> "VERIFICATION_REVIEW"
             }
-            appendAuditLog(
-                actor = actor,
-                actorRole = actorRole,
-                actionType = action,
-                targetLabel = request.displayName,
-                details = cleanReason.ifBlank { safeStatus }
-            )
+
+            db.runTransaction { tx ->
+                val userSnap = tx.get(userRef)
+                val beforeStatus = userSnap.getString("profileVerificationStatus") ?: "unverified"
+                val reqPayload = mutableMapOf<String, Any>(
+                    "status" to reqStatus,
+                    "reviewedByUid" to uid,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (cleanReason.isNotBlank()) {
+                    reqPayload["reviewReason"] = cleanReason
+                }
+                tx.update(reqRef, reqPayload)
+                // IMPORTANT: Do NOT touch blueBadge, isVerified, or verifiedBadge here!
+                tx.update(
+                    userRef,
+                    mapOf(
+                        "profileVerificationStatus" to profileStatus,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                val auditPayload = mapOf(
+                    "team" to JlsnRepository.TEAM_JLSN,
+                    "actorUid" to uid,
+                    "actorName" to actor.displayName.ifBlank { "jlns-admin" }.take(60),
+                    "actorRole" to JlsnRole.ADMIN.key,
+                    "actionType" to action,
+                    "targetLabel" to request.displayName.ifBlank { reqUid }.take(120),
+                    "details" to "$beforeStatus → $profileStatus | ${cleanReason.ifBlank { reqStatus }}".take(300),
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+                tx.set(auditRef, auditPayload)
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Atomically updates a user's RBAC role in both `users/{uid}` and `roles/{uid}`
+     * and logs before/after + mandatory reason in `audit_logs`.
+     * Server-enforced exclusively for verified `jlns-admin` in `firestore.rules`.
+     */
+    suspend fun adminUpdateUserRoleTransaction(
+        actor: AthleteProfile,
+        targetUid: String,
+        targetName: String,
+        newRole: JlsnRole,
+        reason: String
+    ): Result<Unit> {
+        val cleanReason = reason.trim().take(220)
+        if (cleanReason.length < 3) {
+            return Result.failure(IllegalArgumentException("Reason must be at least 3 characters"))
+        }
+        val path = "users/$targetUid"
+        return try {
+            val user = auth.currentUser ?: throw IllegalStateException("Not signed in")
+            require(SuperAdminPolicy.isSuperAdminUser(user)) { "Exclusive jlns-admin privilege required" }
+            val uid = user.uid
+            val userRef = db.collection("users").document(targetUid)
+            val roleRef = db.collection("roles").document(targetUid)
+            val auditRef = db.collection("audit_logs").document()
+
+            db.runTransaction { tx ->
+                val snap = tx.get(userRef)
+                val beforeRole = snap.getString("role") ?: JlsnRole.MEMBER.key
+                tx.update(
+                    userRef,
+                    mapOf(
+                        "role" to newRole.key,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                tx.set(
+                    roleRef,
+                    mapOf(
+                        "team" to JlsnRepository.TEAM_JLSN,
+                        "userId" to targetUid,
+                        "role" to newRole.key,
+                        "assignedByUid" to uid,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                tx.set(
+                    auditRef,
+                    mapOf(
+                        "team" to JlsnRepository.TEAM_JLSN,
+                        "actorUid" to uid,
+                        "actorName" to actor.displayName.ifBlank { "jlns-admin" }.take(60),
+                        "actorRole" to JlsnRole.ADMIN.key,
+                        "actionType" to "ROLE_CHANGED",
+                        "targetLabel" to targetName.ifBlank { targetUid }.take(120),
+                        "details" to "$beforeRole → ${newRole.key} | $cleanReason".take(300),
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Atomically toggles `blueBadge` / `isVerified` / `verifiedBadge` for a user.
+     * Completely separate from `profileVerificationStatus`, roles, and VIP.
+     */
+    suspend fun adminToggleBlueBadgeTransaction(
+        actor: AthleteProfile,
+        targetUid: String,
+        targetName: String,
+        enabled: Boolean,
+        reason: String
+    ): Result<Unit> {
+        val cleanReason = reason.trim().take(220)
+        if (cleanReason.length < 3) {
+            return Result.failure(IllegalArgumentException("Reason must be at least 3 characters"))
+        }
+        val path = "users/$targetUid"
+        return try {
+            val user = auth.currentUser ?: throw IllegalStateException("Not signed in")
+            require(SuperAdminPolicy.isSuperAdminUser(user)) { "Exclusive jlns-admin privilege required" }
+            val uid = user.uid
+            val userRef = db.collection("users").document(targetUid)
+            val auditRef = db.collection("audit_logs").document()
+
+            db.runTransaction { tx ->
+                val snap = tx.get(userRef)
+                val beforeBadge = (snap.getBoolean("blueBadge") == true) ||
+                    (snap.getBoolean("isVerified") == true) ||
+                    (snap.getBoolean("verifiedBadge") == true)
+                tx.update(
+                    userRef,
+                    mapOf(
+                        "blueBadge" to enabled,
+                        "isVerified" to enabled,
+                        "verifiedBadge" to enabled,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                tx.set(
+                    auditRef,
+                    mapOf(
+                        "team" to JlsnRepository.TEAM_JLSN,
+                        "actorUid" to uid,
+                        "actorName" to actor.displayName.ifBlank { "jlns-admin" }.take(60),
+                        "actorRole" to JlsnRole.ADMIN.key,
+                        "actionType" to "BLUE_BADGE_UPDATED",
+                        "targetLabel" to targetName.ifBlank { targetUid }.take(120),
+                        "details" to "blueBadge $beforeBadge → $enabled | $cleanReason".take(300),
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Atomically updates `users/{uid}.featureOverrides` and records before/after diff in `audit_logs`.
+     */
+    suspend fun adminUpdateFeatureOverridesTransaction(
+        actor: AthleteProfile,
+        targetUid: String,
+        targetName: String,
+        overrides: Map<String, Boolean>,
+        reason: String
+    ): Result<Unit> {
+        val cleanReason = reason.trim().take(220)
+        if (cleanReason.length < 3) {
+            return Result.failure(IllegalArgumentException("Reason must be at least 3 characters"))
+        }
+        val path = "users/$targetUid"
+        return try {
+            val user = auth.currentUser ?: throw IllegalStateException("Not signed in")
+            require(SuperAdminPolicy.isSuperAdminUser(user)) { "Exclusive jlns-admin privilege required" }
+            val uid = user.uid
+            val allowedKeys = FeatureKey.entries.map { it.key }.toSet()
+            val sanitizedOverrides = overrides.filterKeys { it in allowedKeys }
+            val userRef = db.collection("users").document(targetUid)
+            val auditRef = db.collection("audit_logs").document()
+
+            db.runTransaction { tx ->
+                val snap = tx.get(userRef)
+                val beforeRaw = snap.get("featureOverrides") as? Map<*, *>
+                val beforeSummary = beforeRaw?.entries?.joinToString(",") { "${it.key}:${it.value}" }.orEmpty().ifBlank { "{}" }
+                val afterSummary = sanitizedOverrides.entries.joinToString(",") { "${it.key}:${it.value}" }.ifBlank { "{}" }
+                tx.update(
+                    userRef,
+                    mapOf(
+                        "featureOverrides" to sanitizedOverrides,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                tx.set(
+                    auditRef,
+                    mapOf(
+                        "team" to JlsnRepository.TEAM_JLSN,
+                        "actorUid" to uid,
+                        "actorName" to actor.displayName.ifBlank { "jlns-admin" }.take(60),
+                        "actorRole" to JlsnRole.ADMIN.key,
+                        "actionType" to "FEATURE_OVERRIDES_UPDATED",
+                        "targetLabel" to targetName.ifBlank { targetUid }.take(120),
+                        "details" to "$beforeSummary → $afterSummary | $cleanReason".take(300),
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Atomically manages VIP membership strictly as an exclusive `jlns-admin` grant.
+     * VIP grants ZERO admin/moderator privileges and cannot be purchased with JL/Apex TKN.
+     */
+    suspend fun adminManageVipTransaction(
+        actor: AthleteProfile,
+        targetUid: String,
+        targetName: String,
+        action: VipAdminAction,
+        durationDays: Int,
+        reason: String
+    ): Result<Unit> {
+        val cleanReason = reason.trim().take(220)
+        if (cleanReason.length < 3) {
+            return Result.failure(IllegalArgumentException("Reason must be at least 3 characters"))
+        }
+        val path = "users/$targetUid"
+        return try {
+            val user = auth.currentUser ?: throw IllegalStateException("Not signed in")
+            require(SuperAdminPolicy.isSuperAdminUser(user)) { "Exclusive jlns-admin privilege required" }
+            val uid = user.uid
+            val safeDays = durationDays.coerceIn(1, 3650)
+            val userRef = db.collection("users").document(targetUid)
+            val auditRef = db.collection("audit_logs").document()
+
+            db.runTransaction { tx ->
+                val snap = tx.get(userRef)
+                val beforeStatus = snap.getString("vipStatus") ?: VipStatus.NONE.key
+                val beforeGrant = snap.getString("vipGrantType") ?: "null"
+                val beforeExp = snap.getTimestamp("vipExpiresAt")?.toDate()?.time ?: 0L
+                val nowMs = System.currentTimeMillis()
+                val dayMs = 86_400_000L
+
+                val updates = mutableMapOf<String, Any?>(
+                    "vipReason" to cleanReason,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                val afterSummary: String = when (action) {
+                    VipAdminAction.GRANT_TEMP -> {
+                        val expTs = Timestamp(java.util.Date(nowMs + safeDays * dayMs))
+                        updates["vipStatus"] = VipStatus.ACTIVE.key
+                        updates["vipGrantType"] = VipGrantType.TEMPORARY.key
+                        updates["vipExpiresAt"] = expTs
+                        "active/temporary (+${safeDays}d)"
+                    }
+                    VipAdminAction.EXTEND -> {
+                        val baseMs = maxOf(beforeExp, nowMs)
+                        val expTs = Timestamp(java.util.Date(baseMs + safeDays * dayMs))
+                        updates["vipStatus"] = VipStatus.ACTIVE.key
+                        updates["vipGrantType"] = VipGrantType.TEMPORARY.key
+                        updates["vipExpiresAt"] = expTs
+                        "active/temporary (ext +${safeDays}d)"
+                    }
+                    VipAdminAction.MAKE_PERMANENT -> {
+                        updates["vipStatus"] = VipStatus.ACTIVE.key
+                        updates["vipGrantType"] = VipGrantType.PERMANENT.key
+                        updates["vipExpiresAt"] = null
+                        "active/permanent"
+                    }
+                    VipAdminAction.FREEZE -> {
+                        updates["vipStatus"] = VipStatus.FROZEN.key
+                        "frozen/$beforeGrant"
+                    }
+                    VipAdminAction.UNFREEZE -> {
+                        updates["vipStatus"] = VipStatus.ACTIVE.key
+                        "active/$beforeGrant"
+                    }
+                    VipAdminAction.REVOKE -> {
+                        updates["vipStatus"] = VipStatus.REVOKED.key
+                        updates["vipGrantType"] = null
+                        updates["vipExpiresAt"] = null
+                        "revoked/null"
+                    }
+                }
+
+                tx.update(userRef, updates)
+                tx.set(
+                    auditRef,
+                    mapOf(
+                        "team" to JlsnRepository.TEAM_JLSN,
+                        "actorUid" to uid,
+                        "actorName" to actor.displayName.ifBlank { "jlns-admin" }.take(60),
+                        "actorRole" to JlsnRole.ADMIN.key,
+                        "actionType" to "VIP_UPDATED",
+                        "targetLabel" to targetName.ifBlank { targetUid }.take(120),
+                        "details" to "$beforeStatus/$beforeGrant → $afterSummary | $cleanReason".take(300),
+                        "createdAt" to FieldValue.serverTimestamp()
+                    )
+                )
+            }.await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -543,4 +856,13 @@ class AdminRepository(
             Result.failure(e)
         }
     }
+}
+
+enum class VipAdminAction {
+    GRANT_TEMP,
+    EXTEND,
+    MAKE_PERMANENT,
+    FREEZE,
+    UNFREEZE,
+    REVOKE
 }
