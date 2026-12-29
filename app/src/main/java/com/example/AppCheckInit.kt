@@ -1,7 +1,8 @@
-package com.daiaa.jlnsapp
+package com.example
 
 import android.content.Context
 import android.util.Log
+import com.daiaa.jlnsapp.BuildConfig
 import com.google.firebase.FirebaseApp
 import com.google.firebase.appcheck.FirebaseAppCheck
 import com.google.firebase.appcheck.debug.DebugAppCheckProviderFactory
