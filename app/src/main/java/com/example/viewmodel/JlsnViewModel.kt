@@ -513,7 +513,10 @@ class JlsnViewModel(
         best400m: String,
         bestLongJump: String,
         gender: AthleteGender? = null,
+        birthDate: String? = null,
         successMsg: String,
+        usernameTakenMsg: String = "Username is already taken",
+        usernameInvalidMsg: String = "Invalid username format",
         onDone: () -> Unit
     ) {
         _isBusy.value = true
@@ -529,7 +532,8 @@ class JlsnViewModel(
                 best200m = best200m,
                 best400m = best400m,
                 bestLongJump = bestLongJump,
-                gender = gender
+                gender = gender,
+                birthDate = birthDate
             )
             _isBusy.value = false
             result
@@ -537,7 +541,13 @@ class JlsnViewModel(
                     _toastMessage.value = successMsg
                     onDone()
                 }
-                .onFailure { _toastMessage.value = it.localizedMessage ?: "Error" }
+                .onFailure { err ->
+                    _toastMessage.value = when (err.message) {
+                        com.example.data.USERNAME_ERROR_TAKEN -> usernameTakenMsg
+                        com.example.data.USERNAME_ERROR_INVALID -> usernameInvalidMsg
+                        else -> err.localizedMessage ?: "Error"
+                    }
+                }
         }
     }
 
@@ -621,6 +631,42 @@ class JlsnViewModel(
         viewModelScope.launch {
             repository.deleteDirectMessage(conversationId, messageId)
                 .onFailure { _toastMessage.value = it.localizedMessage ?: "Error" }
+        }
+    }
+
+    fun sendReelDirectMessage(
+        otherUid: String,
+        otherName: String,
+        reel: com.example.data.ReelItem,
+        previewLabel: String,
+        successMsg: String,
+        onDone: () -> Unit = {}
+    ) {
+        val convId = JlsnRepository.conversationIdFor(currentUserId, otherUid)
+        val knownToExist = (conversationsState.value as? UiState.Success)
+            ?.data
+            ?.any { it.id == convId } == true
+        viewModelScope.launch {
+            repository.sendReelDirectMessage(
+                otherUid = otherUid,
+                otherName = otherName,
+                myProfile = currentAthleteProfile(),
+                reel = reel,
+                previewLabel = previewLabel,
+                conversationKnownToExist = knownToExist
+            )
+                .onSuccess {
+                    _toastMessage.value = successMsg
+                    onDone()
+                }
+                .onFailure { _toastMessage.value = it.localizedMessage ?: "Error" }
+        }
+    }
+
+    fun markMessagesSeen(conversationId: String, messageIds: List<String>) {
+        if (currentUserId.isBlank() || messageIds.isEmpty()) return
+        viewModelScope.launch {
+            repository.markDirectMessagesSeen(conversationId, messageIds, currentUserId)
         }
     }
 

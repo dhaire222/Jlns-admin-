@@ -182,7 +182,11 @@ class AdminRepository(
     ): Result<Unit> {
         val path = "roles/$targetUid"
         return try {
-            val uid = requireUserId()
+            val user = auth.currentUser ?: throw IllegalStateException("Not signed in")
+            if (newRole == JlsnRole.TEAM_MANAGER) {
+                require(SuperAdminPolicy.isSuperAdminUser(user)) { "Exclusive jlns-admin privilege required for team_manager" }
+            }
+            val uid = user.uid
             db.collection("roles").document(targetUid).set(
                 mapOf(
                     "team" to JlsnRepository.TEAM_JLSN,

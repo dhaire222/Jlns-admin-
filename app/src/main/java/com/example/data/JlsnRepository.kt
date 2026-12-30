@@ -422,7 +422,8 @@ class JlsnRepository(
         best200m: String,
         best400m: String,
         bestLongJump: String,
-        gender: AthleteGender? = null
+        gender: AthleteGender? = null,
+        birthDate: String? = null
     ): Result<Unit> {
         var path = "users/profile"
         return try {
@@ -430,10 +431,14 @@ class JlsnRepository(
             val docRef = db.collection("users").document(uid)
             path = docRef.path
             val safeName = displayName.trim().ifBlank { "JLSN Athlete" }.take(60)
-            val safeHandle = handle.trim().removePrefix("@").ifBlank { "jlsn_athlete" }.take(32)
+            val normalizedHandle = normalizeUsername(handle)
+            if (!isValidNormalizedUsername(normalizedHandle)) {
+                return Result.failure(IllegalArgumentException(USERNAME_ERROR_INVALID))
+            }
             val payload = mutableMapOf<String, Any>(
                 "displayName" to safeName,
-                "handle" to safeHandle,
+                "handle" to normalizedHandle,
+                "handleNormalized" to normalizedHandle,
                 "bio" to bio.trim().take(220),
                 "specialty" to specialty.trim().ifBlank { TrackDiscipline.SPRINT.key }.take(40),
                 "avatarPreset" to avatarPreset.take(30),
@@ -446,10 +451,29 @@ class JlsnRepository(
             if (gender != null) {
                 payload["gender"] = gender.key
             }
+            val parsedBirth = parseBirthDateIso(birthDate)
+            if (parsedBirth != null && !birthDate.isNullOrBlank()) {
+                payload["birthDate"] = birthDate.trim()
+                payload["birthYear"] = parsedBirth.first
+                computeSportsAgeGroupFromDate(birthDate, parsedBirth.first)?.let {
+                    payload["ageGroup"] = it
+                }
+            }
             if (!avatarBase64.isNullOrBlank() && avatarBase64.length <= 420_000) {
                 payload["avatarBase64"] = avatarBase64
             }
-            docRef.update(payload).await()
+            // Server/DB uniqueness guard: reserves usernames/{normalizedHandle} atomically and
+            // releases the previous handle document only if owned by this UID.
+            val reserveResult = UsernameRegistry.reserveUsernameAtomic(
+                db = db,
+                uid = uid,
+                newRawUsername = normalizedHandle,
+                profilePatch = payload,
+                useSetMergeForUser = false
+            )
+            if (reserveResult.isFailure) {
+                return Result.failure(reserveResult.exceptionOrNull() ?: IllegalStateException(USERNAME_ERROR_TAKEN))
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -1482,6 +1506,124 @@ class JlsnRepository(
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, path)
             Result.failure(e)
+        }
+    }
+
+    /**
+     * Shares a Reel inside a 1-on-1 DM conversation with `type: "reel"`, preserving
+     * `ADMIN_PROTECTED_NO_DM` block and updating `lastMessage` preview.
+     */
+    suspend fun sendReelDirectMessage(
+        otherUid: String,
+        otherName: String,
+        myProfile: AthleteProfile,
+        reel: ReelItem,
+        previewLabel: String,
+        conversationKnownToExist: Boolean
+    ): Result<Unit> {
+        var path = "conversations"
+        return try {
+            val uid = requireUserId()
+            require(otherUid.isNotBlank() && otherUid != uid) { "Invalid recipient" }
+            if (uid != SuperAdminPolicy.SUPER_ADMIN_UID && otherUid == SuperAdminPolicy.SUPER_ADMIN_UID) {
+                error("ADMIN_PROTECTED_NO_DM")
+            }
+            require(reel.isPlayable) { "REEL_UNAVAILABLE" }
+
+            val conversationId = conversationIdFor(uid, otherUid)
+            val sortedUids = listOf(uid, otherUid).sorted()
+            val convRef = db.collection("conversations").document(conversationId)
+            val msgRef = convRef.collection("messages").document()
+            path = msgRef.path
+
+            val myName = myProfile.displayName.ifBlank { "JLSN Athlete" }.take(60)
+            val safeOtherName = otherName.ifBlank { "JLSN Athlete" }.take(60)
+            val participantNames = mapOf(uid to myName, otherUid to safeOtherName)
+            val lastMsgPreview = previewLabel.trim().take(120).ifBlank { "Shared a Reel" }
+
+            val messagePayload = mutableMapOf<String, Any>(
+                "conversationId" to conversationId,
+                "participantUids" to sortedUids,
+                "senderUid" to uid,
+                "senderName" to myName,
+                "text" to lastMsgPreview,
+                "type" to "reel",
+                "reelId" to reel.id,
+                "videoUrl" to reel.videoUrl.orEmpty(),
+                "reelCaption" to reel.caption.take(300),
+                "reelAuthorName" to reel.authorName.ifBlank { "JLSN Athlete" }.take(60),
+                "seenByUids" to listOf(uid),
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            if (!reel.thumbnailUrl.isNullOrBlank()) {
+                messagePayload["thumbnailUrl"] = reel.thumbnailUrl
+            }
+
+            suspend fun writeCreateBatch() {
+                val batch = db.batch()
+                batch.set(
+                    convRef,
+                    mapOf(
+                        "team" to TEAM_JLSN,
+                        "participantUids" to sortedUids,
+                        "participantNames" to participantNames,
+                        "lastMessage" to lastMsgPreview,
+                        "lastSenderUid" to uid,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                batch.set(msgRef, messagePayload)
+                batch.commit().await()
+            }
+
+            suspend fun writeUpdateBatch() {
+                val batch = db.batch()
+                batch.update(
+                    convRef,
+                    mapOf(
+                        "lastMessage" to lastMsgPreview,
+                        "lastSenderUid" to uid,
+                        "participantNames" to participantNames,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                batch.set(msgRef, messagePayload)
+                batch.commit().await()
+            }
+
+            if (conversationKnownToExist) {
+                try {
+                    writeUpdateBatch()
+                } catch (e: FirebaseFirestoreException) {
+                    if (e.code == FirebaseFirestoreException.Code.NOT_FOUND) writeCreateBatch() else throw e
+                }
+            } else {
+                writeCreateBatch()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /** Best-effort read receipt (`Vu`) update for incoming unseen messages when chat is open. */
+    suspend fun markDirectMessagesSeen(
+        conversationId: String,
+        messageIds: List<String>,
+        myUid: String
+    ) {
+        if (conversationId.isBlank() || myUid.isBlank() || messageIds.isEmpty()) return
+        runCatching {
+            val convRef = db.collection("conversations").document(conversationId).collection("messages")
+            val batch = db.batch()
+            messageIds.take(25).forEach { msgId ->
+                batch.update(convRef.document(msgId), "seenByUids", FieldValue.arrayUnion(myUid))
+            }
+            batch.commit().await()
         }
     }
 

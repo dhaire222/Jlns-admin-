@@ -42,6 +42,9 @@ import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -53,6 +56,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -103,6 +107,9 @@ fun MessagesScreen(
     onSetChatWallpaper: (peerUid: String, presetKey: String) -> Unit = { _, _ -> },
     onChangeMediaQuality: (String) -> Unit = {},
     onOpenPeerProfile: ((String) -> Unit)? = null,
+    deletedReelIds: Set<String> = emptySet(),
+    onOpenSharedReel: (DirectMessage) -> Unit = {},
+    onMarkSeen: (conversationId: String, messageIds: List<String>) -> Unit = { _, _ -> },
     onShowToast: (String) -> Unit = {},
     onDismiss: () -> Unit
 ) {
@@ -169,6 +176,9 @@ fun MessagesScreen(
                 onSetWallpaper = { presetKey -> onSetChatWallpaper(activePeerUid, presetKey) },
                 onChangeMediaQuality = onChangeMediaQuality,
                 onOpenPeerProfile = onOpenPeerProfile?.let { cb -> { cb(activePeerUid) } },
+                deletedReelIds = deletedReelIds,
+                onOpenSharedReel = onOpenSharedReel,
+                onMarkSeen = onMarkSeen,
                 onShowToast = onShowToast
             )
         }
@@ -443,6 +453,9 @@ private fun DirectChatView(
     onSetWallpaper: (String) -> Unit = {},
     onChangeMediaQuality: (String) -> Unit = {},
     onOpenPeerProfile: (() -> Unit)? = null,
+    deletedReelIds: Set<String> = emptySet(),
+    onOpenSharedReel: (DirectMessage) -> Unit = {},
+    onMarkSeen: (conversationId: String, messageIds: List<String>) -> Unit = { _, _ -> },
     onShowToast: (String) -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
@@ -451,6 +464,7 @@ private fun DirectChatView(
     val px = remember(strings.language) { com.example.localization.profileExperienceStringsFor(strings.language) }
     var draft by remember(peerUid) { mutableStateOf("") }
     var reportTargetMsg by remember { mutableStateOf<DirectMessage?>(null) }
+    var deleteTargetMsg by remember { mutableStateOf<DirectMessage?>(null) }
     var showVoiceRecorder by remember(peerUid) { mutableStateOf(false) }
     var showSongDialog by remember(peerUid) { mutableStateOf(false) }
     var showWallpaperMenu by remember { mutableStateOf(false) }
@@ -644,6 +658,15 @@ private fun DirectChatView(
                             )
                         }
                     } else {
+                        LaunchedEffect(messages, currentUserId) {
+                            val firstConvId = messages.firstOrNull()?.conversationId.orEmpty()
+                            val unseenIds = messages
+                                .filter { it.senderUid != currentUserId && !it.seenByUids.contains(currentUserId) }
+                                .map { it.id }
+                            if (firstConvId.isNotBlank() && unseenIds.isNotEmpty()) {
+                                onMarkSeen(firstConvId, unseenIds)
+                            }
+                        }
                         LazyColumn(
                             state = listState,
                             modifier = Modifier.fillMaxSize(),
@@ -671,7 +694,7 @@ private fun DirectChatView(
                                 ) {
                                     if (isMine) {
                                         IconButton(
-                                            onClick = { onDeleteMessage(msg.conversationId, msg.id) },
+                                            onClick = { deleteTargetMsg = msg },
                                             modifier = Modifier.testTag("delete_dm_${msg.id}")
                                         ) {
                                             Icon(
@@ -722,9 +745,22 @@ private fun DirectChatView(
                                         Column(
                                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
                                         ) {
+                                            val isSharedReel = msg.type.equals("reel", ignoreCase = true)
+                                            val isReelUnavailable = isSharedReel && (
+                                                msg.videoUrl.isNullOrBlank() ||
+                                                    (!msg.reelId.isNullOrBlank() && deletedReelIds.contains(msg.reelId))
+                                                )
                                             val voiceSec = remember(msg.text) { com.example.data.VoiceNotePolicy.parseVoiceDurationSec(msg.text) }
                                             val songRef = remember(msg.text) { com.example.data.VoiceNotePolicy.parseSongMessage(msg.text) }
                                             when {
+                                                isSharedReel -> {
+                                                    com.example.ui.components.SharedReelChatBubbleCard(
+                                                        message = msg,
+                                                        isUnavailable = isReelUnavailable,
+                                                        language = strings.language,
+                                                        onOpenReel = { onOpenSharedReel(msg) }
+                                                    )
+                                                }
                                                 voiceSec != null -> {
                                                     com.example.ui.components.VoiceNoteBubble(
                                                         durationSec = voiceSec,
@@ -761,15 +797,29 @@ private fun DirectChatView(
                                                 }
                                             }
                                             Spacer(Modifier.height(3.dp))
-                                            Text(
-                                                text = formatRelativeTime(msg.createdAt, strings),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (isMine) {
-                                                    MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.78f)
-                                                } else {
-                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                            val isSeenByPeer = isMine && msg.seenByUids.any { it != currentUserId }
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                            ) {
+                                                Text(
+                                                    text = formatRelativeTime(msg.createdAt, strings),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (isMine) {
+                                                        MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.78f)
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                                    }
+                                                )
+                                                if (isSeenByPeer) {
+                                                    Text(
+                                                        text = "Vu",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = com.example.ui.theme.LaneTeal
+                                                    )
                                                 }
-                                            )
+                                            }
                                         }
                                     }
                                     if (!isMine) {
@@ -911,6 +961,44 @@ private fun DirectChatView(
                 reportTargetMsg = null
             },
             onDismiss = { reportTargetMsg = null }
+        )
+    }
+
+    deleteTargetMsg?.let { target ->
+        val delTitle = when (strings.language) {
+            com.example.localization.AppLanguage.AR -> "حذف للجميع"
+            com.example.localization.AppLanguage.FR -> "Supprimer pour tous"
+            com.example.localization.AppLanguage.EN -> "Delete for everyone"
+        }
+        val delBody = when (strings.language) {
+            com.example.localization.AppLanguage.AR -> "هل تريد حذف هذه الرسالة من المحادثة لدى الطرفين؟"
+            com.example.localization.AppLanguage.FR -> "Supprimer ce message de la discussion pour les deux participants ?"
+            com.example.localization.AppLanguage.EN -> "Remove this message from the conversation for both participants?"
+        }
+        AlertDialog(
+            onDismissRequest = { deleteTargetMsg = null },
+            title = { Text(delTitle, fontWeight = FontWeight.Bold) },
+            text = { Text(delBody) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteMessage(target.conversationId, target.id)
+                        deleteTargetMsg = null
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = com.example.ui.theme.HeartRed,
+                        contentColor = androidx.compose.ui.graphics.Color.White
+                    ),
+                    modifier = Modifier.testTag("confirm_delete_dm_btn")
+                ) {
+                    Text(delTitle, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTargetMsg = null }) {
+                    Text(strings.cancel)
+                }
+            }
         )
     }
 }

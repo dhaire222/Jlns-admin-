@@ -123,8 +123,22 @@ class TeamOpsViewModel(
     fun markAttendance(
         athleteUid: String,
         status: AttendanceStatus,
-        successMsg: String
+        successMsg: String,
+        teamClosed: Boolean = false,
+        blockedClosedMsg: String = "Team closed — attendance paused",
+        restDayMsg: String = "Rest day (Fri/Sat Africa/Algiers)",
+        nowMs: Long = System.currentTimeMillis()
     ) {
+        // Server mirror: Cloud Function / Firestore rules also block writes when isTeamClosed == true.
+        if (teamClosed) {
+            _opsToast.value = blockedClosedMsg
+            return
+        }
+        // Respect Fri/Sat team rest days in Africa/Algiers without altering core streak logic.
+        if (com.example.data.TeamsCommandEngine.isTeamRestDayAlgiers(nowMs)) {
+            _opsToast.value = restDayMsg
+            return
+        }
         val dateKey = _selectedDateKey.value
         val current = attendance.value?.records.orEmpty()
         viewModelScope.launch {

@@ -80,6 +80,8 @@ fun LiveGamesHubScreen(
     gamesEnabled: Boolean,
     isVerifiedAdmin: Boolean,
     onAdminToggleGames: (Boolean) -> Unit,
+    closedTeamIds: Set<String> = emptySet(),
+    playerTeamId: String = "",
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -89,12 +91,15 @@ fun LiveGamesHubScreen(
     var liveVoiceOn by remember { mutableStateOf(false) }
     var myScore by remember { mutableIntStateOf(0) }
 
-    val leaderboard = remember(myScore, playerDisplayName) {
+    val leaderboard = remember(myScore, playerDisplayName, closedTeamIds, playerTeamId) {
         listOf(
-            GameLeaderboardEntry(1, playerDisplayName, maxOf(myScore, 320), 200L),
+            GameLeaderboardEntry(1, playerDisplayName, maxOf(myScore, 320), 200L, teamId = playerTeamId),
             GameLeaderboardEntry(2, "JLSN Runner", 260, 120L),
             GameLeaderboardEntry(3, "Track Pulse", 190, 60L)
-        ).sortedByDescending { it.score }.mapIndexed { idx, e -> e.copy(rank = idx + 1) }
+        )
+            .filter { entry -> entry.teamId.isBlank() || !closedTeamIds.contains(entry.teamId) }
+            .sortedByDescending { it.score }
+            .mapIndexed { idx, e -> e.copy(rank = idx + 1) }
     }
 
     Surface(
@@ -541,6 +546,7 @@ fun FourDrawsDetailScreen(
     balanceJl: Long,
     drawTickets: Long,
     rareTokens: Long,
+    isTeamClosed: Boolean = false,
     onApplyLocalDrawResult: (DrawRollResult) -> Unit,
     onBack: () -> Unit
 ) {
@@ -548,6 +554,11 @@ fun FourDrawsDetailScreen(
     val hx = remember(selectedLanguage) { expandedHubStringsFor(selectedLanguage) }
     val jourOpen = remember { DrawsEngine.isJourOpenAlgiers() }
     val fridayOpen = remember { DrawsEngine.isFridayOpenAlgiers() }
+    val closedTeamNote = when (selectedLanguage) {
+        AppLanguage.AR -> "تم إغلاق هذا الفريق: السحوبات والجوائز متوقفة."
+        AppLanguage.FR -> "Équipe fermée : tirages et prix suspendus."
+        AppLanguage.EN -> "Team is closed: draws and prizes are paused."
+    }
     var lastOutcome by remember { mutableStateOf<String?>(null) }
 
     Surface(
@@ -590,7 +601,15 @@ fun FourDrawsDetailScreen(
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text("$balanceJl JL", fontWeight = FontWeight.ExtraBold)
                                 Text("Tickets: $drawTickets", fontWeight = FontWeight.Bold, color = LaneTeal)
-                                Text("Rare: $rareTokens", fontWeight = FontWeight.Bold, color = StadiumGoldBright)
+                                Text("Apex TKN: $rareTokens", fontWeight = FontWeight.Bold, color = StadiumGoldBright)
+                            }
+                            if (isTeamClosed) {
+                                Text(
+                                    closedTeamNote,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color(0xFFFF6B2C),
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                             Text(hx.drawsAdminGiftOnly, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             lastOutcome?.let {
@@ -604,7 +623,7 @@ fun FourDrawsDetailScreen(
                     DrawCard(
                         title = hx.drawsJourTitle,
                         subtitle = if (jourOpen) hx.drawsJourOpen else hx.drawsJourRest,
-                        enabled = jourOpen,
+                        enabled = !isTeamClosed && jourOpen,
                         accent = if (jourOpen) LaneTeal else StadiumGold,
                         buttonLabel = hx.drawsRollBtn,
                         testTag = "draw_jour_btn",
@@ -620,7 +639,7 @@ fun FourDrawsDetailScreen(
                     DrawCard(
                         title = hx.drawsFridayTitle,
                         subtitle = "${if (fridayOpen) hx.drawsFridayOpen else hx.drawsFridayClosed}\n${hx.drawsFridayOdds}",
-                        enabled = fridayOpen,
+                        enabled = !isTeamClosed && fridayOpen,
                         accent = StadiumGoldBright,
                         buttonLabel = hx.drawsRollBtn,
                         testTag = "draw_friday_btn",
@@ -636,12 +655,12 @@ fun FourDrawsDetailScreen(
                     DrawCard(
                         title = hx.drawsWinLossTitle,
                         subtitle = hx.drawsWinLossDesc,
-                        enabled = drawTickets > 0L,
+                        enabled = !isTeamClosed && drawTickets > 0L,
                         accent = Color(0xFFFF8A2B),
                         buttonLabel = hx.drawsRollBtn,
                         testTag = "draw_winloss_btn",
                         onRoll = {
-                            // Server mirror: atomic Firestore transaction checks tickets > 0 and balance never < 0.
+                            // Server mirror: atomic Firestore transaction checks !isTeamClosed, tickets > 0 and balance never < 0.
                             val r = DrawsEngine.rollWinLoss(balanceJl, drawTickets)
                             lastOutcome = r.label
                             onApplyLocalDrawResult(r)
@@ -653,7 +672,7 @@ fun FourDrawsDetailScreen(
                     DrawCard(
                         title = hx.drawsRareTokenTitle,
                         subtitle = hx.drawsRareTokenDesc,
-                        enabled = drawTickets > 0L,
+                        enabled = !isTeamClosed && drawTickets > 0L,
                         accent = LaneTeal,
                         buttonLabel = hx.drawsRollBtn,
                         testTag = "draw_rare_btn",

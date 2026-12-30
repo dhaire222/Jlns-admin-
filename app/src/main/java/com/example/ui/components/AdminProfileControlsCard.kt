@@ -88,7 +88,7 @@ fun AdminProfileControlsCard(
     }
 
     val selectableRoles = remember {
-        listOf(JlsnRole.MEMBER, JlsnRole.ATHLETE, JlsnRole.COACH, JlsnRole.MODERATOR)
+        listOf(JlsnRole.MEMBER, JlsnRole.ATHLETE, JlsnRole.COACH, JlsnRole.TEAM_MANAGER, JlsnRole.MODERATOR)
     }
 
     Surface(

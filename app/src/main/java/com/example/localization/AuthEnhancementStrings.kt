@@ -1,0 +1,103 @@
+package com.example.localization
+
+data class AuthEnhancementStrings(
+    val languageMenuDesc: String,
+    val usernameChecking: String,
+    val usernameAvailableLive: String,
+    val usernameTakenError: String,
+    val usernameCheckError: String,
+    val usernameNormalizedHint: String,
+    val genderSectionLabel: String,
+    val genderMale: String,
+    val genderFemale: String,
+    val birthYearLabel: String,
+    val birthYearPlaceholder: String,
+    val birthYearInvalidError: String,
+    val ageGroupPrefix: String,
+    val ageGroupSenior: String,
+    val signUpWithGoogle: String,
+    val termsAndPrivacyCheckbox: String,
+    val termsAndPrivacyLink: String,
+    val completeUsernameTitle: String,
+    val completeUsernameSubtitle: String,
+    val completeUsernameSaveBtn: String,
+    val completeUsernameSaving: String,
+    val completeUsernameError: String
+)
+
+fun authEnhancementStringsFor(language: AppLanguage): AuthEnhancementStrings = when (language) {
+    AppLanguage.AR -> AuthEnhancementStrings(
+        languageMenuDesc = "تغيير اللغة",
+        usernameChecking = "جارٍ التحقق من توفر اسم المستخدم...",
+        usernameAvailableLive = "متاح: @%s",
+        usernameTakenError = "اسم المستخدم محجوز بالفعل، اختر اسماً آخر",
+        usernameCheckError = "تعذر التحقق الآن، سيتم التأكيد عند الإرسال",
+        usernameNormalizedHint = "حروف إنجليزية صغيرة وأرقام و _ فقط بدون مسافات",
+        genderSectionLabel = "الجنس",
+        genderMale = "ذكر",
+        genderFemale = "أنثى",
+        birthYearLabel = "سنة الميلاد",
+        birthYearPlaceholder = "مثال: 2005",
+        birthYearInvalidError = "أدخل سنة ميلاد صحيحة (1940 - حالياً)",
+        ageGroupPrefix = "الفئة العمرية: %s",
+        ageGroupSenior = "كبار (Senior)",
+        signUpWithGoogle = "التسجيل عبر Google",
+        termsAndPrivacyCheckbox = "أوافق على شروط الاستخدام وسياسة الخصوصية",
+        termsAndPrivacyLink = "عرض الشروط والخصوصية",
+        completeUsernameTitle = "أكمل اسم المستخدم الفريد",
+        completeUsernameSubtitle = "اختر اسم مستخدم فريداً لربطه بحسابك في Google وحجزه لك نهائياً.",
+        completeUsernameSaveBtn = "حجز وحفظ",
+        completeUsernameSaving = "جارٍ الحجز...",
+        completeUsernameError = "تعذر حفظ اسم المستخدم، حاول مرة أخرى"
+    )
+
+    AppLanguage.FR -> AuthEnhancementStrings(
+        languageMenuDesc = "Changer de langue",
+        usernameChecking = "Vérification de la disponibilité...",
+        usernameAvailableLive = "Disponible : @%s",
+        usernameTakenError = "Ce nom d'utilisateur est déjà pris",
+        usernameCheckError = "Vérification indisponible, validé à l'envoi",
+        usernameNormalizedHint = "Lettres minuscules, chiffres et _ sans espaces",
+        genderSectionLabel = "Sexe",
+        genderMale = "Homme",
+        genderFemale = "Femme",
+        birthYearLabel = "Année de naissance",
+        birthYearPlaceholder = "Ex : 2005",
+        birthYearInvalidError = "Entrez une année valide (1940 - présent)",
+        ageGroupPrefix = "Catégorie : %s",
+        ageGroupSenior = "Senior",
+        signUpWithGoogle = "S'inscrire avec Google",
+        termsAndPrivacyCheckbox = "J'accepte les conditions d'utilisation et la confidentialité",
+        termsAndPrivacyLink = "Voir les conditions",
+        completeUsernameTitle = "Choisir un nom d'utilisateur unique",
+        completeUsernameSubtitle = "Associez un @identifiant unique à votre compte Google pour réserver votre profil.",
+        completeUsernameSaveBtn = "Réserver et enregistrer",
+        completeUsernameSaving = "Réservation...",
+        completeUsernameError = "Impossible d'enregistrer le nom d'utilisateur"
+    )
+
+    AppLanguage.EN -> AuthEnhancementStrings(
+        languageMenuDesc = "Change language",
+        usernameChecking = "Checking availability...",
+        usernameAvailableLive = "Available: @%s",
+        usernameTakenError = "This username is already taken",
+        usernameCheckError = "Could not check right now; verified on submit",
+        usernameNormalizedHint = "Lowercase letters, digits & _ only (no spaces)",
+        genderSectionLabel = "Gender",
+        genderMale = "Male",
+        genderFemale = "Female",
+        birthYearLabel = "Birth year",
+        birthYearPlaceholder = "e.g. 2005",
+        birthYearInvalidError = "Enter a valid birth year (1940 - present)",
+        ageGroupPrefix = "Category: %s",
+        ageGroupSenior = "Senior",
+        signUpWithGoogle = "Sign up with Google",
+        termsAndPrivacyCheckbox = "I agree to the Terms of Use & Privacy Policy",
+        termsAndPrivacyLink = "View Terms & Privacy",
+        completeUsernameTitle = "Complete your unique username",
+        completeUsernameSubtitle = "Choose a unique @handle to reserve it permanently for your Google account.",
+        completeUsernameSaveBtn = "Reserve & Save",
+        completeUsernameSaving = "Reserving...",
+        completeUsernameError = "Could not save username, please try again"
+    )
+}

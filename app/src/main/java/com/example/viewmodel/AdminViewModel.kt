@@ -190,10 +190,19 @@ class AdminViewModel(
     ) {
         if (_demoMode.value) {
             _demoState.update { state ->
-                state?.copy(roles = state.roles + (targetUid to newRole))
+                state?.copy(
+                    roles = state.roles + (targetUid to newRole),
+                    members = state.members.map {
+                        if (it.userId == targetUid || it.id == targetUid) it.copy(role = newRole.key) else it
+                    }
+                )
             }
             appendDemoLog(actor, "ROLE_CHANGED", targetName, "Role → ${newRole.key}")
             _adminToast.value = successMsg
+            return
+        }
+        if (newRole == JlsnRole.TEAM_MANAGER && !isRootCoachEmail) {
+            _adminToast.value = "Exclusive jlns-admin privilege required"
             return
         }
         _isBusy.value = true

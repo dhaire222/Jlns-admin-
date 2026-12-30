@@ -86,6 +86,7 @@ fun ExploreScreen(
     onToggleFollowProfile: ((AthleteProfile, Boolean) -> Unit)? = null,
     onRecordProfileVisit: ((AthleteProfile) -> Unit)? = null,
     onOpenMemberProfile: ((AthleteProfile) -> Unit)? = null,
+    closedTeamIds: Set<String> = emptySet(),
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -103,13 +104,14 @@ fun ExploreScreen(
     val allAthletes = (athletesState as? UiState.Success)?.data.orEmpty()
     val activeAuthorUids = remember(allPosts) { allPosts.map { it.authorUid }.toSet() }
 
-    val filteredPosts by remember(allPosts, query, selectedDiscipline, roleFilter, activeOnly, coachUids, allAthletes) {
+    val filteredPosts by remember(allPosts, query, selectedDiscipline, roleFilter, activeOnly, coachUids, allAthletes, closedTeamIds) {
         derivedStateOf {
             val verifiedUids = allAthletes
                 .filter { it.identityConfirmed || coachUids.contains(it.userId.ifBlank { it.id }) }
                 .map { it.userId.ifBlank { it.id } }
                 .toSet()
             allPosts.filter { post ->
+                val notClosedTeam = closedTeamIds.isEmpty() || !closedTeamIds.contains(post.team)
                 val matchesDiscipline = selectedDiscipline == null ||
                     post.discipline.equals(selectedDiscipline!!.key, ignoreCase = true)
                 val matchesRole = when (roleFilter) {
@@ -125,15 +127,16 @@ fun ExploreScreen(
                     post.authorName.contains(q, ignoreCase = true) ||
                     post.location.contains(q, ignoreCase = true) ||
                     (post.statLabel?.contains(q, ignoreCase = true) == true)
-                matchesDiscipline && matchesRole && matchesActivity && matchesQuery
+                notClosedTeam && matchesDiscipline && matchesRole && matchesActivity && matchesQuery
             }
         }
     }
 
-    val filteredAthletes by remember(allAthletes, query, roleFilter, activeOnly, coachUids, activeAuthorUids) {
+    val filteredAthletes by remember(allAthletes, query, roleFilter, activeOnly, coachUids, activeAuthorUids, closedTeamIds) {
         derivedStateOf {
             val q = query.trim()
             allAthletes.filter { athlete ->
+                val notClosedTeam = closedTeamIds.isEmpty() || !closedTeamIds.contains(athlete.team)
                 val uid = athlete.userId.ifBlank { athlete.id }
                 val isCoach = coachUids.contains(uid)
                 val isVerified = athlete.identityConfirmed || isCoach
@@ -149,7 +152,7 @@ fun ExploreScreen(
                     athlete.displayName.contains(q, ignoreCase = true) ||
                     athlete.handle.contains(q, ignoreCase = true) ||
                     athlete.specialty.contains(q, ignoreCase = true)
-                matchesRole && matchesActivity && matchesQuery
+                notClosedTeam && matchesRole && matchesActivity && matchesQuery
             }
         }
     }

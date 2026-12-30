@@ -26,11 +26,14 @@ import com.example.data.VerificationRequest
 import com.example.localization.AppLanguage
 import com.google.firebase.Timestamp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -57,6 +60,7 @@ class EconomyViewModel(
     private val _reelsLimit = MutableStateFlow(ReelUploadPolicy.PAGE_SIZE.toLong())
     private val _localLikedReelIds = MutableStateFlow<Set<String>>(emptySet())
     val likedReelIds: StateFlow<Set<String>> = _localLikedReelIds.asStateFlow()
+    private val _locallyDeletedReelIds = MutableStateFlow<Set<String>>(emptySet())
 
     private val _localClaimedTasks = MutableStateFlow<Set<String>>(emptySet())
     private val _localOwnedItems = MutableStateFlow<Set<String>>(emptySet())
@@ -113,8 +117,26 @@ class EconomyViewModel(
     val transactions: StateFlow<List<JlTransaction>> = (if (isDemoSession) flowOf(emptyList()) else repo.observeTransactions(currentUserId, isJlnsAdmin))
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
-    val reels: StateFlow<List<ReelItem>> = (if (isDemoSession) flowOf(emptyList()) else repo.observeReels(_reelsLimit.value))
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val reels: StateFlow<List<ReelItem>> = (
+        if (isDemoSession) flowOf(emptyList())
+        else _reelsLimit.flatMapLatest { limit -> repo.observeReels(limit) }
+    ).combine(_locallyDeletedReelIds) { list, localDeleted ->
+        if (localDeleted.isEmpty()) list else list.filterNot { localDeleted.contains(it.id) }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val deletedReelIds: StateFlow<Set<String>> = (
+        if (isDemoSession) flowOf(emptySet()) else repo.observeDeletedReelIds()
+    ).combine(_locallyDeletedReelIds) { remoteDeleted, localDeleted ->
+        remoteDeleted + localDeleted
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptySet())
+
+    private val _reelUploading = MutableStateFlow(false)
+    val reelUploading: StateFlow<Boolean> = _reelUploading.asStateFlow()
+    private val _reelUploadProgress = MutableStateFlow(0f)
+    val reelUploadProgress: StateFlow<Float> = _reelUploadProgress.asStateFlow()
+    private val _reelUploadError = MutableStateFlow<String?>(null)
+    val reelUploadError: StateFlow<String?> = _reelUploadError.asStateFlow()
 
     val coachInbox: StateFlow<List<CoachInboxItem>> = (if (isDemoSession) flowOf(emptyList()) else repo.observeCoachInbox(currentUserId))
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
@@ -529,6 +551,80 @@ class EconomyViewModel(
             repo.publishReel(currentUserId, authorName, role.key, caption, discipline, preset, duration)
                 .onSuccess { _toast.value = okMsg }
                 .onFailure { _toast.value = it.localizedMessage }
+        }
+    }
+
+    fun clearReelUploadError() {
+        _reelUploadError.value = null
+    }
+
+    fun uploadAndPublishReel(
+        authorName: String,
+        role: JlsnRole,
+        caption: String,
+        discipline: String,
+        selected: com.example.ui.components.SelectedReelVideo,
+        isExtendedAllowed: Boolean,
+        okMsg: String,
+        onDone: () -> Unit = {}
+    ) {
+        if (isDemoSession) {
+            _toast.value = okMsg
+            onDone()
+            return
+        }
+        _reelUploading.value = true
+        _reelUploadProgress.value = 0f
+        _reelUploadError.value = null
+        viewModelScope.launch {
+            repo.uploadAndPublishReel(
+                authorUid = currentUserId,
+                authorName = authorName,
+                authorRole = role.key,
+                caption = caption,
+                discipline = discipline,
+                videoUri = selected.uri,
+                mimeType = selected.mimeType,
+                sizeBytes = selected.sizeBytes,
+                durationSec = selected.durationSec,
+                bitrateKbps = selected.bitrateKbps,
+                thumbnailJpeg = selected.thumbnailJpeg,
+                isExtendedAllowed = isExtendedAllowed,
+                onProgress = { _reelUploadProgress.value = it }
+            ).onSuccess {
+                _reelUploading.value = false
+                _reelUploadProgress.value = 0f
+                _toast.value = okMsg
+                onDone()
+            }.onFailure { err ->
+                _reelUploading.value = false
+                _reelUploadError.value = err.localizedMessage ?: "Upload failed"
+            }
+        }
+    }
+
+    fun deleteReel(reel: ReelItem, okMsg: String, deniedMsg: String) {
+        if (isDemoSession) {
+            _locallyDeletedReelIds.update { it + reel.id }
+            _toast.value = okMsg
+            return
+        }
+        viewModelScope.launch {
+            repo.deleteReel(reel, currentUserId)
+                .onSuccess {
+                    _locallyDeletedReelIds.update { it + reel.id }
+                    _toast.value = okMsg
+                }
+                .onFailure { err ->
+                    _toast.value = if (err.message == "FORBIDDEN_DELETE_REEL") deniedMsg
+                    else (err.localizedMessage ?: deniedMsg)
+                }
+        }
+    }
+
+    fun incrementReelShareCount(reelId: String) {
+        if (!isDemoSession) {
+            viewModelScope.launch { repo.incrementReelShareCount(reelId) }
         }
     }
 

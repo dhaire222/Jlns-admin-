@@ -62,6 +62,8 @@ class PreferencesRepository(private val context: Context) {
     private val keyLiveGamesEnabled = booleanPreferencesKey("live_games_enabled")
     private val keyCustomBadgesRaw = stringPreferencesKey("custom_badges_raw")
     private val keyActivityIndicatorEnabled = booleanPreferencesKey("activity_indicator_enabled")
+    // Teams Command Center Sticky State (picode unlock session stays strictly in memory)
+    private val keyTeamsCommandStateRaw = stringPreferencesKey("teams_command_state_raw")
 
     val languageFlow: Flow<AppLanguage> = context.jlsnPrefsDataStore.data.map { prefs ->
         AppLanguage.fromCode(prefs[keyLanguage])
@@ -250,6 +252,10 @@ class PreferencesRepository(private val context: Context) {
 
     val activityIndicatorEnabledFlow: Flow<Boolean> = context.jlsnPrefsDataStore.data.map { prefs ->
         prefs[keyActivityIndicatorEnabled] ?: true
+    }
+
+    val teamsCommandStateRawFlow: Flow<String> = context.jlsnPrefsDataStore.data.map { prefs ->
+        prefs[keyTeamsCommandStateRaw].orEmpty()
     }
 
     suspend fun setLanguage(language: AppLanguage) {
@@ -474,5 +480,9 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setActivityIndicatorEnabled(enabled: Boolean) {
         context.jlsnPrefsDataStore.edit { it[keyActivityIndicatorEnabled] = enabled }
+    }
+
+    suspend fun saveTeamsCommandStateRaw(raw: String) {
+        context.jlsnPrefsDataStore.edit { it[keyTeamsCommandStateRaw] = raw }
     }
 }

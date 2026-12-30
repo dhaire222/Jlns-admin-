@@ -8,6 +8,7 @@ data class RbacStrings(
     // Roles
     val roleAdminLabel: String,
     val roleModeratorLabel: String,
+    val roleTeamManagerLabel: String,
     val roleCoachLabel: String,
     val roleAthleteLabel: String,
     val roleMemberLabel: String,
@@ -74,6 +75,7 @@ data class RbacStrings(
     fun roleLabel(role: JlsnRole): String = when (role) {
         JlsnRole.ADMIN -> roleAdminLabel
         JlsnRole.MODERATOR -> roleModeratorLabel
+        JlsnRole.TEAM_MANAGER -> roleTeamManagerLabel
         JlsnRole.COACH -> roleCoachLabel
         JlsnRole.ATHLETE -> roleAthleteLabel
         JlsnRole.MEMBER -> roleMemberLabel
@@ -100,6 +102,7 @@ fun rbacStringsFor(lang: AppLanguage): RbacStrings = when (lang) {
     AppLanguage.AR -> RbacStrings(
         roleAdminLabel = "إدارة (jlns-admin)",
         roleModeratorLabel = "مشرف",
+        roleTeamManagerLabel = "مدير فريق",
         roleCoachLabel = "مدرب موثوق",
         roleAthleteLabel = "رياضي",
         roleMemberLabel = "عضو",
@@ -162,6 +165,7 @@ fun rbacStringsFor(lang: AppLanguage): RbacStrings = when (lang) {
     AppLanguage.FR -> RbacStrings(
         roleAdminLabel = "Admin (jlns-admin)",
         roleModeratorLabel = "Modérateur",
+        roleTeamManagerLabel = "Chef d'équipe",
         roleCoachLabel = "Coach certifié",
         roleAthleteLabel = "Athlète",
         roleMemberLabel = "Membre",
@@ -224,6 +228,7 @@ fun rbacStringsFor(lang: AppLanguage): RbacStrings = when (lang) {
     AppLanguage.EN -> RbacStrings(
         roleAdminLabel = "Admin (jlns-admin)",
         roleModeratorLabel = "Moderator",
+        roleTeamManagerLabel = "Team Manager",
         roleCoachLabel = "Trusted Coach",
         roleAthleteLabel = "Athlete",
         roleMemberLabel = "Member",

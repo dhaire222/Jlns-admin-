@@ -410,17 +410,71 @@ fun AdminAuditLogTab(
     adminStrings: AdminStrings,
     logs: List<AuditLogEntry>
 ) {
+    val lang = LocalAppStrings.current.language
+    var selectedCategory by remember { mutableStateOf("ALL") }
+    val categories = remember(lang) {
+        listOf(
+            "ALL" to when (lang) {
+                com.example.localization.AppLanguage.AR -> "الكل"
+                com.example.localization.AppLanguage.FR -> "Tous"
+                com.example.localization.AppLanguage.EN -> "All"
+            },
+            "LIFECYCLE" to when (lang) {
+                com.example.localization.AppLanguage.AR -> "دورة الحياة"
+                com.example.localization.AppLanguage.FR -> "Cycle"
+                com.example.localization.AppLanguage.EN -> "Lifecycle"
+            },
+            "GUID" to "GUID",
+            "TREASURY" to when (lang) {
+                com.example.localization.AppLanguage.AR -> "الخزينة"
+                com.example.localization.AppLanguage.FR -> "Trésorerie"
+                com.example.localization.AppLanguage.EN -> "Treasury"
+            },
+            "PICODE" to "picode",
+            "REQUESTS" to when (lang) {
+                com.example.localization.AppLanguage.AR -> "الطلبات"
+                com.example.localization.AppLanguage.FR -> "Demandes"
+                com.example.localization.AppLanguage.EN -> "Requests"
+            }
+        )
+    }
+    val filteredLogs = remember(logs, selectedCategory) {
+        if (selectedCategory == "ALL") logs
+        else logs.filter { entry ->
+            val blob = "${entry.actionType} ${entry.targetLabel} ${entry.details.orEmpty()}".uppercase()
+            when (selectedCategory) {
+                "LIFECYCLE" -> blob.contains("TEAM_CLOSE") || blob.contains("TEAM_REOPEN") || blob.contains("TEAM_DELETE") || blob.contains("LIFECYCLE")
+                "GUID" -> blob.contains("GUID")
+                "TREASURY" -> blob.contains("TREASURY") || blob.contains("JL") || blob.contains("APEX") || blob.contains("PACKAGE")
+                "PICODE" -> blob.contains("PICODE") || blob.contains("GATE")
+                "REQUESTS" -> blob.contains("REQUEST") || blob.contains("TEAM_CREATE")
+                else -> true
+            }
+        }
+    }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        if (logs.isEmpty()) {
+        item(key = "audit_filter_chips") {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(categories, key = { it.first }) { (key, label) ->
+                    FilterChip(
+                        selected = selectedCategory == key,
+                        onClick = { selectedCategory = key },
+                        label = { Text(label, maxLines = 1) },
+                        modifier = Modifier.testTag("audit_filter_${key.lowercase()}")
+                    )
+                }
+            }
+        }
+        if (filteredLogs.isEmpty()) {
             item(key = "audit_empty") {
                 EmptyAdminState(Icons.Filled.History, adminStrings.auditEmpty)
             }
         } else {
-            items(logs, key = { it.id.ifBlank { "${it.actionType}_${it.targetLabel}" } }) { log ->
+            items(filteredLogs, key = { it.id.ifBlank { "${it.actionType}_${it.targetLabel}" } }) { log ->
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
                     shape = RoundedCornerShape(14.dp),

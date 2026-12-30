@@ -72,6 +72,10 @@ service cloud.firestore {
       return isAdmin() || hasRole('coach') || hasRole('COACH');
     }
 
+    function isTeamManager() {
+      return isAdmin() || hasRole('team_manager') || hasRole('TEAM_MANAGER');
+    }
+
     // Exclusive central Super Admin
     function isJlnsAdmin() {
       return isVerifiedCoachEmail();
@@ -1524,6 +1528,151 @@ service cloud.firestore {
                        incoming().reviewReason is string && incoming().reviewReason.size() >= 3 && incoming().reviewReason.size() <= 240 &&
                        isValidTimestamp(incoming().updatedAt);
       allow delete: if isSignedIn() && isJlnsAdmin() && isValidId(resultId);
+    }
+
+    // --- Teams Command Center (Zero-Trust: Protected fields strictly mutated by Cloud Functions) ---
+
+    match /teams/{teamId} {
+      // Closed teams are strictly invisible to non-jlns-admin accounts.
+      allow get: if isSignedIn() && isValidId(teamId) && (
+        isJlnsAdmin() ||
+        (existing().isTeamClosed == false)
+      );
+      allow list: if isSignedIn() && (
+        isJlnsAdmin() ||
+        resource.data.isTeamClosed == false
+      );
+      // Team creation (GUID 01-99 + 10,000 JL treasury + salted picode hash) and deletion are server-only.
+      allow create, delete: if false;
+      // Only active team_manager of THIS team may edit name, bio, or acceptingJoinRequests.
+      // GUID, treasury, isTeamClosed, picode hash/salt/version, and cooldowns are immutable from client.
+      allow update: if isSignedIn() &&
+                       isValidId(teamId) &&
+                       isTeamManager() &&
+                       !isJlnsAdmin() &&
+                       existing().isTeamClosed == false &&
+                       existing().teamManagerUid == request.auth.uid &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['name', 'bio', 'acceptingJoinRequests', 'updatedAt']) &&
+                       incoming().name is string && incoming().name.size() >= 2 && incoming().name.size() <= 40 &&
+                       incoming().bio is string && incoming().bio.size() <= 160 &&
+                       incoming().acceptingJoinRequests is bool &&
+                       isValidTimestamp(incoming().updatedAt);
+
+      // Private vault containing picodeHash / picodeSalt / picodeVaultPreview (never readable by coach/athlete/member).
+      match /private/{docId} {
+        allow read: if isSignedIn() && isValidId(teamId) && (
+          isJlnsAdmin() ||
+          (
+            isTeamManager() &&
+            exists(/databases/$(database)/documents/teams/$(teamId)) &&
+            get(/databases/$(database)/documents/teams/$(teamId)).data.isTeamClosed == false &&
+            get(/databases/$(database)/documents/teams/$(teamId)).data.teamManagerUid == request.auth.uid
+          )
+        );
+        allow write: if false;
+      }
+    }
+
+    // --- /guid_pool/{guidId} (01..99 reservation locks — server-only) ---
+    match /guid_pool/{guidId} {
+      allow read: if isSignedIn() && isJlnsAdmin();
+      allow write: if false;
+    }
+
+    // --- /team_creation_requests/{reqId} (featureOverrides.canCreateTeam for team_manager ONLY) ---
+    match /team_creation_requests/{reqId} {
+      allow get: if isSignedIn() && isValidId(reqId) && (
+        isJlnsAdmin() ||
+        existing().requesterUid == request.auth.uid
+      );
+      allow list: if isSignedIn() && (
+        isJlnsAdmin() ||
+        resource.data.requesterUid == request.auth.uid
+      );
+      allow create: if isSignedIn() &&
+                       isValidId(reqId) &&
+                       incoming().requesterUid == request.auth.uid &&
+                       incoming().status == 'pending' &&
+                       incoming().proposedName is string &&
+                       incoming().proposedName.size() >= 2 &&
+                       incoming().proposedName.size() <= 40 &&
+                       isValidOptString(incoming(), 'bio', 160) &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       (
+                         isJlnsAdmin() ||
+                         (
+                           hasRole('team_manager') &&
+                           exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+                           get(/databases/$(database)/documents/users/$(request.auth.uid)).data.featureOverrides.canCreateTeam == true
+                         )
+                       );
+      // Approve / Reject / Revision / Cooldown / Resubmission count are strictly server transactions.
+      allow update, delete: if false;
+    }
+
+    // --- /picode_change_requests/{reqId} (team_manager of active own team -> admin rotates server-side) ---
+    match /picode_change_requests/{reqId} {
+      allow get: if isSignedIn() && isValidId(reqId) && (
+        isJlnsAdmin() ||
+        existing().requesterUid == request.auth.uid
+      );
+      allow list: if isSignedIn() && (
+        isJlnsAdmin() ||
+        resource.data.requesterUid == request.auth.uid
+      );
+      allow create: if isSignedIn() &&
+                       isValidId(reqId) &&
+                       incoming().requesterUid == request.auth.uid &&
+                       incoming().status == 'pending' &&
+                       incoming().teamId is string && isValidId(incoming().teamId) &&
+                       incoming().reason is string && incoming().reason.size() >= 3 && incoming().reason.size() <= 160 &&
+                       isValidTimestamp(incoming().createdAt) &&
+                       exists(/databases/$(database)/documents/teams/$(incoming().teamId)) &&
+                       get(/databases/$(database)/documents/teams/$(incoming().teamId)).data.isTeamClosed == false &&
+                       (
+                         isJlnsAdmin() ||
+                         (hasRole('team_manager') && get(/databases/$(database)/documents/teams/$(incoming().teamId)).data.teamManagerUid == request.auth.uid)
+                       );
+      allow update, delete: if false;
+    }
+
+    // --- /team_packages/{pkgId} (Admin-managed JL package catalog) ---
+    match /team_packages/{pkgId} {
+      allow get, list: if isSignedIn();
+      allow create, update: if isSignedIn() && isJlnsAdmin() && isValidId(pkgId) &&
+                               incoming().title is string && incoming().title.size() >= 2 && incoming().title.size() <= 60 &&
+                               incoming().costJl is int && incoming().costJl > 0 && incoming().costJl <= 1000000 &&
+                               incoming().durationDays is int && incoming().durationDays >= 1 && incoming().durationDays <= 365 &&
+                               incoming().enabled is bool;
+      allow delete: if isSignedIn() && isJlnsAdmin() && isValidId(pkgId);
+    }
+
+    // --- /team_treasury_txs/{txId} (Immutable treasury ledger — server-only writes) ---
+    match /team_treasury_txs/{txId} {
+      allow get: if isSignedIn() && isValidId(txId) && (
+        isJlnsAdmin() ||
+        (
+          existing().teamId is string &&
+          exists(/databases/$(database)/documents/teams/$(existing().teamId)) &&
+          get(/databases/$(database)/documents/teams/$(existing().teamId)).data.isTeamClosed == false &&
+          get(/databases/$(database)/documents/teams/$(existing().teamId)).data.teamManagerUid == request.auth.uid
+        )
+      );
+      allow list: if isSignedIn() && (
+        isJlnsAdmin() ||
+        (
+          resource.data.teamId is string &&
+          exists(/databases/$(database)/documents/teams/$(resource.data.teamId)) &&
+          get(/databases/$(database)/documents/teams/$(resource.data.teamId)).data.isTeamClosed == false &&
+          get(/databases/$(database)/documents/teams/$(resource.data.teamId)).data.teamManagerUid == request.auth.uid
+        )
+      );
+      allow write: if false;
+    }
+
+    // --- /idempotency_keys/{keyId} (Strictly Cloud Functions only) ---
+    match /idempotency_keys/{keyId} {
+      allow read, write: if false;
     }
   }
 }

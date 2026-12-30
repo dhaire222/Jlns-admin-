@@ -134,6 +134,7 @@ object RemoteControllerPolicy {
                 RemoteCapability.NONE
             }
             JlsnRole.ATHLETE, JlsnRole.COACH -> RemoteCapability.STOPWATCH_AND_3D_AVATAR
+            JlsnRole.TEAM_MANAGER -> RemoteCapability.TEAM_VOICE_AND_EVENTS
             JlsnRole.MODERATOR -> RemoteCapability.READ_ONLY_MONITOR
             JlsnRole.ADMIN -> RemoteCapability.NONE // requires verified super admin flag
         }
@@ -189,7 +190,7 @@ object CallAccessPolicy {
             return CallDecision(false, false, "ADMIN_PROTECTED_NO_CALL")
         }
         return when {
-            callerIsTeamManager -> CallDecision(
+            callerIsTeamManager || callerRole == JlsnRole.TEAM_MANAGER -> CallDecision(
                 allowed = sameTeam,
                 videoAllowed = false,
                 reasonKey = if (sameTeam) "TEAM_GROUP_VOICE_OK" else "TEAM_SCOPE_ONLY",
@@ -285,7 +286,8 @@ data class GameLeaderboardEntry(
     val rank: Int,
     val displayName: String,
     val score: Int,
-    val prizeJl: Long
+    val prizeJl: Long,
+    val teamId: String = ""
 )
 
 // ---------------- 7. Four Independent Draws (Africa/Algiers timezone) ----------------
@@ -387,7 +389,7 @@ object DrawsEngine {
             kind = if (tokens > 0L) DrawOutcomeKind.RARE_TOKEN_WON else DrawOutcomeKind.NO_PRIZE,
             rareTokenDelta = tokens,
             ticketDelta = -1L,
-            label = "+$tokens Rare Token"
+            label = "+$tokens Apex TKN"
         )
     }
 }

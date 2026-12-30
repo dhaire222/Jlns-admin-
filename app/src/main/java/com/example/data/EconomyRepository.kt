@@ -1,9 +1,13 @@
 package com.example.data
 
+import android.net.Uri
 import com.google.firebase.Timestamp
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
+import com.google.firebase.storage.FirebaseStorage
+import com.google.firebase.storage.StorageMetadata
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -102,9 +106,29 @@ class EconomyRepository(private val db: FirebaseFirestore) {
                     return@addSnapshotListener
                 }
                 val list = snap?.documents?.mapNotNull { it.toObject(ReelItem::class.java) }.orEmpty()
-                    .filter { !it.hidden }
+                    .filter { !it.hidden && !it.deleted }
                     .sortedByDescending { it.createdAt?.toDate()?.time ?: 0L }
                 trySend(list)
+            }
+        awaitClose { reg.remove() }
+    }
+
+    /** Tracks soft-deleted or blanked reels so DM bubbles immediately render unavailable state. */
+    fun observeDeletedReelIds(): Flow<Set<String>> = callbackFlow {
+        val reg = db.collection("reels")
+            .whereEqualTo("team", "JLSN")
+            .addSnapshotListener { snap, err ->
+                if (err != null) {
+                    trySend(emptySet())
+                    return@addSnapshotListener
+                }
+                val ids = snap?.documents?.mapNotNull { doc ->
+                    val deleted = doc.getBoolean("deleted") == true
+                    val hidden = doc.getBoolean("hidden") == true
+                    val videoUrl = doc.getString("videoUrl").orEmpty()
+                    if (deleted || hidden || videoUrl.isBlank()) doc.id else null
+                }?.toSet().orEmpty()
+                trySend(ids)
             }
         awaitClose { reg.remove() }
     }
@@ -259,18 +283,161 @@ class EconomyRepository(private val db: FirebaseFirestore) {
             mapOf(
                 "team" to "JLSN",
                 "authorUid" to authorUid,
+                "authorId" to authorUid,
                 "authorName" to authorName,
                 "authorRole" to authorRole,
                 "caption" to caption.trim().take(300),
                 "discipline" to discipline,
                 "mediaPreset" to mediaPreset,
                 "thumbnailPreset" to mediaPreset,
-                "durationSec" to durationSec.coerceIn(5, 60),
+                "durationSec" to durationSec.coerceIn(1, 60),
+                "duration" to durationSec.coerceIn(1, 60),
+                "deleted" to false,
+                "hidden" to false,
                 "likesCount" to 0L,
                 "commentsCount" to 0L,
+                "sharesCount" to 0L,
                 "createdAt" to FieldValue.serverTimestamp()
             )
         ).await()
+    }
+
+    /**
+     * Uploads a validated short MP4/WebM clip (+ optional JPEG thumbnail) to Firebase Storage
+     * and creates the matching Firestore document in `reels/{reelId}`.
+     */
+    suspend fun uploadAndPublishReel(
+        authorUid: String,
+        authorName: String,
+        authorRole: String,
+        caption: String,
+        discipline: String,
+        videoUri: Uri,
+        mimeType: String,
+        sizeBytes: Long,
+        durationSec: Int,
+        bitrateKbps: Int?,
+        thumbnailJpeg: ByteArray?,
+        isExtendedAllowed: Boolean,
+        onProgress: (Float) -> Unit
+    ): Result<String> = runCatching {
+        require(authorUid.isNotBlank()) { "Sign in required" }
+        require(ReelUploadPolicy.isValidMime(mimeType)) { "Unsupported video format (MP4/WebM only)" }
+        if (sizeBytes > 0L) {
+            require(ReelUploadPolicy.isValidSize(sizeBytes)) { "Video exceeds 35 MB limit" }
+        }
+        require(ReelUploadPolicy.isValidDuration(durationSec, isExtendedAllowed)) { "Video duration exceeds allowed limit" }
+
+        val reelDocRef = db.collection("reels").document()
+        val reelId = reelDocRef.id
+        val ext = if (mimeType.lowercase().contains("webm")) "webm" else "mp4"
+        val storage = FirebaseStorage.getInstance()
+        val videoPath = "reels/$authorUid/$reelId.$ext"
+        val videoRef = storage.reference.child(videoPath)
+        val metadata = StorageMetadata.Builder()
+            .setContentType(mimeType.lowercase())
+            .build()
+
+        val uploadTask = videoRef.putFile(videoUri, metadata)
+        uploadTask.addOnProgressListener { snap ->
+            val total = snap.totalByteCount.coerceAtLeast(1L)
+            onProgress((snap.bytesTransferred.toFloat() / total.toFloat()).coerceIn(0f, 0.92f))
+        }
+        uploadTask.await()
+        val videoUrl = videoRef.downloadUrl.await().toString()
+
+        var thumbnailUrl: String? = null
+        var thumbPath: String? = null
+        if (thumbnailJpeg != null && thumbnailJpeg.isNotEmpty()) {
+            runCatching {
+                thumbPath = "reels/$authorUid/${reelId}_thumb.jpg"
+                val thumbRef = storage.reference.child(thumbPath!!)
+                val thumbMeta = StorageMetadata.Builder().setContentType("image/jpeg").build()
+                thumbRef.putBytes(thumbnailJpeg, thumbMeta).await()
+                thumbnailUrl = thumbRef.downloadUrl.await().toString()
+            }
+        }
+        onProgress(0.96f)
+
+        val payload = mutableMapOf<String, Any>(
+            "team" to "JLSN",
+            "authorUid" to authorUid,
+            "authorId" to authorUid,
+            "authorName" to authorName.ifBlank { "JLSN Athlete" }.take(60),
+            "authorRole" to authorRole,
+            "caption" to caption.trim().take(300),
+            "discipline" to discipline,
+            "mediaPreset" to discipline.lowercase(),
+            "thumbnailPreset" to discipline.lowercase(),
+            "durationSec" to durationSec.coerceIn(1, 60),
+            "duration" to durationSec.coerceIn(1, 60),
+            "videoUrl" to videoUrl,
+            "storagePath" to videoPath,
+            "hidden" to false,
+            "deleted" to false,
+            "likesCount" to 0L,
+            "commentsCount" to 0L,
+            "sharesCount" to 0L,
+            "createdAt" to FieldValue.serverTimestamp()
+        )
+        if (!thumbnailUrl.isNullOrBlank()) payload["thumbnailUrl"] = thumbnailUrl!!
+        if (!thumbPath.isNullOrBlank()) payload["thumbnailStoragePath"] = thumbPath!!
+        if (bitrateKbps != null && bitrateKbps > 0) payload["bitrateKbps"] = bitrateKbps
+
+        reelDocRef.set(payload).await()
+        onProgress(1f)
+        reelId
+    }
+
+    /**
+     * Deletes a Reel strictly for its author OR verified `jlns-admin`.
+     * Soft-marks `deleted: true` and clears `videoUrl` so shared DM bubbles safely display
+     * "unavailable / deleted", with best-effort Firebase Storage cleanup that never breaks deletion.
+     * Server security rules MUST enforce the same authorUid / SuperAdmin guard.
+     */
+    suspend fun deleteReel(reel: ReelItem, currentUid: String): Result<Unit> = runCatching {
+        val isVerifiedAdmin = SuperAdminPolicy.isSuperAdminUser(FirebaseAuth.getInstance().currentUser)
+        require(ReelUploadPolicy.canDeleteReel(reel, currentUid, isVerifiedAdmin)) {
+            "FORBIDDEN_DELETE_REEL"
+        }
+        val docRef = db.collection("reels").document(reel.id)
+        try {
+            docRef.update(
+                mapOf(
+                    "deleted" to true,
+                    "hidden" to true,
+                    "videoUrl" to "",
+                    "thumbnailUrl" to "",
+                    "deletedByUid" to currentUid,
+                    "deletedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        } catch (_: Exception) {
+            docRef.delete().await()
+        }
+        // Best-effort Storage cleanup (never fail reel deletion if file is already missing)
+        val storage = runCatching { FirebaseStorage.getInstance() }.getOrNull()
+        val videoPath = reel.storagePath?.takeIf { it.isNotBlank() }
+        if (videoPath != null) {
+            runCatching { storage?.reference?.child(videoPath)?.delete()?.await() }
+        } else {
+            reel.videoUrl?.takeIf { it.startsWith("https://") }?.let { url ->
+                runCatching { storage?.getReferenceFromUrl(url)?.delete()?.await() }
+            }
+        }
+        val thumbPath = reel.thumbnailStoragePath?.takeIf { it.isNotBlank() }
+        if (thumbPath != null) {
+            runCatching { storage?.reference?.child(thumbPath)?.delete()?.await() }
+        } else {
+            reel.thumbnailUrl?.takeIf { it.startsWith("https://") }?.let { url ->
+                runCatching { storage?.getReferenceFromUrl(url)?.delete()?.await() }
+            }
+        }
+    }
+
+    suspend fun incrementReelShareCount(reelId: String): Result<Unit> = runCatching {
+        if (reelId.isBlank()) return@runCatching
+        db.collection("reels").document(reelId).update("sharesCount", FieldValue.increment(1L)).await()
     }
 
     suspend fun toggleReelLike(reelId: String, increment: Boolean): Result<Unit> = runCatching {

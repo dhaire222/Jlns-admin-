@@ -73,77 +73,131 @@ fun TermsAndFairPlayDialog(
     strings: FinalPackageStrings,
     requireExplicitAccept: Boolean,
     onAccept: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    language: com.example.localization.AppLanguage? = null
 ) {
-    AlertDialog(
-        onDismissRequest = { if (!requireExplicitAccept) onDismiss() },
-        icon = {
-            Icon(
-                imageVector = Icons.Filled.Gavel,
-                contentDescription = null,
-                tint = StadiumGold
-            )
-        },
-        title = {
-            Text(
-                text = strings.termsTitle,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
-            )
-        },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = strings.termsIntro,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+    val currentDir = androidx.compose.ui.platform.LocalLayoutDirection.current
+    val resolvedDir = when (language) {
+        com.example.localization.AppLanguage.AR -> androidx.compose.ui.unit.LayoutDirection.Rtl
+        com.example.localization.AppLanguage.FR,
+        com.example.localization.AppLanguage.EN -> androidx.compose.ui.unit.LayoutDirection.Ltr
+        null -> currentDir
+    }
+    androidx.compose.runtime.CompositionLocalProvider(
+        androidx.compose.ui.platform.LocalLayoutDirection provides resolvedDir
+    ) {
+        AlertDialog(
+            onDismissRequest = { if (!requireExplicitAccept) onDismiss() },
+            containerColor = Color(0xFF181B22),
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.Gavel,
+                    contentDescription = null,
+                    tint = Color(0xFFFF6B2C)
                 )
-                listOf(
-                    strings.termsBulletJl,
-                    strings.termsBulletPlans,
-                    strings.termsBulletFairPlay,
-                    strings.termsBulletPrivacy
-                ).forEach { bullet ->
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, StadiumGold.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
-                    ) {
-                        Text(
-                            text = "• $bullet",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.padding(10.dp)
-                        )
+            },
+            title = {
+                Text(
+                    text = strings.termsTitle,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = strings.termsIntro,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color.White.copy(alpha = 0.78f)
+                    )
+
+                    Text(
+                        text = strings.termsSectionUsageTitle,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFFFF6B2C)
+                    )
+                    listOf(
+                        strings.termsBulletAccount,
+                        strings.termsBulletJl,
+                        strings.termsBulletPlans,
+                        strings.termsBulletFairPlay
+                    ).forEach { bullet ->
+                        Surface(
+                            color = Color(0xFF0F1115),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, Color(0xFF262A34), RoundedCornerShape(10.dp))
+                        ) {
+                            Text(
+                                text = "• $bullet",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.92f),
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = strings.termsSectionPrivacyTitle,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = LaneTeal
+                    )
+                    listOf(
+                        strings.termsBulletDataCollected,
+                        strings.termsBulletPrivacy,
+                        strings.termsBulletUserRights
+                    ).forEach { bullet ->
+                        Surface(
+                            color = Color(0xFF0F1115),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, LaneTeal.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                        ) {
+                            Text(
+                                text = "• $bullet",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.92f),
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
                     }
                 }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = onAccept,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = Color.White
-                ),
-                modifier = Modifier.testTag("terms_accept_button")
-            ) {
-                Text(strings.termsAcceptBtn, fontWeight = FontWeight.Bold)
-            }
-        },
-        dismissButton = if (!requireExplicitAccept) {
-            {
-                TextButton(onClick = onDismiss) {
-                    Text(strings.termsAcceptBtn.takeIf { false } ?: "OK")
+            },
+            confirmButton = {
+                Button(
+                    onClick = onAccept,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFFFF6B2C),
+                        contentColor = Color.White
+                    ),
+                    modifier = Modifier.testTag("terms_accept_button")
+                ) {
+                    Text(strings.termsAcceptBtn, fontWeight = FontWeight.Bold)
                 }
-            }
-        } else null
-    )
+            },
+            dismissButton = if (!requireExplicitAccept) {
+                {
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.testTag("terms_close_button")
+                    ) {
+                        Text(strings.termsCloseBtn, color = Color.White.copy(alpha = 0.85f))
+                    }
+                }
+            } else null
+        )
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)

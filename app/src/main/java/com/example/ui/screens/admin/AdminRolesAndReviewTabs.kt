@@ -68,9 +68,11 @@ fun AdminRolesTab(
     isBusy: Boolean,
     onAssignRole: (targetUid: String, targetName: String, newRole: JlsnRole) -> Unit,
     onSaveRoleWithReason: ((targetUid: String, targetName: String, newRole: JlsnRole, reason: String) -> Unit)? = null,
-    onManageVip: ((targetUid: String, targetName: String, action: VipAdminAction, durationDays: Int, reason: String) -> Unit)? = null
+    onManageVip: ((targetUid: String, targetName: String, action: VipAdminAction, durationDays: Int, reason: String) -> Unit)? = null,
+    isVerifiedSuperAdmin: Boolean = false
 ) {
     val rbacStrings = remember(adminStrings.language) { rbacStringsFor(adminStrings.language) }
+    var pendingRoleChange by remember { mutableStateOf<Triple<String, String, JlsnRole>?>(null) }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -111,8 +113,9 @@ fun AdminRolesTab(
                         Text(adminStrings.permissionsMatrixTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                     }
                     PermissionLegendRow(adminStrings.roleAdmin, adminStrings.permAdminDesc, MaterialTheme.colorScheme.primary)
-                    PermissionLegendRow(adminStrings.roleCoach, adminStrings.permCoachDesc, StadiumGold)
                     PermissionLegendRow(adminStrings.roleModerator, adminStrings.permModeratorDesc, LaneTeal)
+                    PermissionLegendRow(adminStrings.roleTeamManager, adminStrings.permTeamManagerDesc, Color(0xFFFF6B2C))
+                    PermissionLegendRow(adminStrings.roleCoach, adminStrings.permCoachDesc, StadiumGold)
                     PermissionLegendRow(adminStrings.roleAthlete, rbacStrings.roleAthleteLabel, MaterialTheme.colorScheme.secondary)
                     PermissionLegendRow(adminStrings.roleMember, adminStrings.permMemberDesc, MaterialTheme.colorScheme.onSurfaceVariant)
                 }
@@ -146,10 +149,18 @@ fun AdminRolesTab(
                     }
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(JlsnRole.entries) { role ->
+                            val involvesTeamManager = role == JlsnRole.TEAM_MANAGER || currentRole == JlsnRole.TEAM_MANAGER
+                            val chipEnabled = !isBusy && (!involvesTeamManager || isVerifiedSuperAdmin)
                             FilterChip(
                                 selected = currentRole == role,
+                                enabled = chipEnabled,
                                 onClick = {
-                                    if (!isBusy && currentRole != role) {
+                                    if (!chipEnabled || currentRole == role) return@FilterChip
+                                    // Server mirror: assigning or revoking team_manager is exclusive to jlns-admin
+                                    // with mandatory adminReason (>= 3 chars) logged in audit_logs.
+                                    if (onSaveRoleWithReason != null) {
+                                        pendingRoleChange = Triple(uid, member.displayName.ifBlank { uid }, role)
+                                    } else if (!involvesTeamManager) {
                                         onAssignRole(uid, member.displayName, role)
                                     }
                                 },
@@ -161,6 +172,20 @@ fun AdminRolesTab(
                 }
             }
         }
+    }
+
+    pendingRoleChange?.let { (targetUid, targetName, targetRole) ->
+        ReasonInputDialog(
+            title = "${adminStrings.assignRoleLabel}: ${adminStrings.roleLabel(targetRole)}",
+            adminStrings = adminStrings,
+            onConfirm = { reason ->
+                if (isVerifiedSuperAdmin || targetRole != JlsnRole.TEAM_MANAGER) {
+                    onSaveRoleWithReason?.invoke(targetUid, targetName, targetRole, reason)
+                }
+                pendingRoleChange = null
+            },
+            onDismiss = { pendingRoleChange = null }
+        )
     }
 }
 
@@ -189,8 +214,9 @@ private fun PermissionLegendRow(role: String, desc: String, color: Color) {
 fun RoleBadge(label: String, role: JlsnRole) {
     val color = when (role) {
         JlsnRole.ADMIN -> MaterialTheme.colorScheme.primary
-        JlsnRole.COACH -> StadiumGold
         JlsnRole.MODERATOR -> LaneTeal
+        JlsnRole.TEAM_MANAGER -> Color(0xFFFF6B2C)
+        JlsnRole.COACH -> StadiumGold
         JlsnRole.ATHLETE -> MaterialTheme.colorScheme.secondary
         JlsnRole.MEMBER -> MaterialTheme.colorScheme.onSurfaceVariant
     }
@@ -451,7 +477,7 @@ fun ReasonInputDialog(
         confirmButton = {
             Button(
                 onClick = { onConfirm(reason.trim()) },
-                enabled = reason.trim().isNotBlank()
+                enabled = reason.trim().length >= 3
             ) {
                 Text(appStrings.save)
             }

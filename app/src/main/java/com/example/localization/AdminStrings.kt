@@ -26,6 +26,7 @@ data class AdminStrings(
     val roleAdmin: String,
     val roleCoach: String,
     val roleModerator: String,
+    val roleTeamManager: String,
     val roleAthlete: String,
     val roleMember: String,
     val permissionsMatrixTitle: String,
@@ -34,6 +35,7 @@ data class AdminStrings(
     val permAdminDesc: String,
     val permCoachDesc: String,
     val permModeratorDesc: String,
+    val permTeamManagerDesc: String,
     val permMemberDesc: String,
     // Verification & Join Center
     val verificationSectionTitle: String,
@@ -95,6 +97,7 @@ data class AdminStrings(
         JlsnRole.ADMIN -> roleAdmin
         JlsnRole.COACH -> roleCoach
         JlsnRole.MODERATOR -> roleModerator
+        JlsnRole.TEAM_MANAGER -> roleTeamManager
         JlsnRole.ATHLETE -> roleAthlete
         JlsnRole.MEMBER -> roleMember
     }
@@ -201,6 +204,7 @@ fun adminStringsFor(language: AppLanguage): AdminStrings = when (language) {
         roleAdmin = "مدير",
         roleCoach = "مدرب موثّق",
         roleModerator = "مشرف",
+        roleTeamManager = "مدير فريق",
         roleAthlete = "رياضي",
         roleMember = "عضو",
         permissionsMatrixTitle = "مصفوفة الصلاحيات",
@@ -209,6 +213,7 @@ fun adminStringsFor(language: AppLanguage): AdminStrings = when (language) {
         permAdminDesc = "إدارة كاملة للأدوار، التوثيق، البلاغات، الأعضاء، التدقيق والتعميمات.",
         permCoachDesc = "اعتماد الخطط والتعميمات ومراجعة الانضمام والأرقام القياسية.",
         permModeratorDesc = "مراجعة البلاغات، إخفاء أو حذف المحتوى المخالف، وإرسال التحذيرات.",
+        permTeamManagerDesc = "إدارة فريقه النشط وإعداداته وتقديم طلبات إنشاء الفرق فقط — دون RBAC أو Apex TKN أو اعتماد الطلبات.",
         permMemberDesc = "النشر، التفاعل، الدردشة مع الفريق، وتقديم طلبات الانضمام أو الإبلاغ.",
         verificationSectionTitle = "طلبات توثيق الهوية والمدربين",
         joinSectionTitle = "طلبات الانضمام إلى الفريق",
@@ -281,6 +286,7 @@ fun adminStringsFor(language: AppLanguage): AdminStrings = when (language) {
         roleAdmin = "Admin",
         roleCoach = "Coach vérifié",
         roleModerator = "Modérateur",
+        roleTeamManager = "Chef d'équipe",
         roleAthlete = "Athlète",
         roleMember = "Membre",
         permissionsMatrixTitle = "Matrice des permissions",
@@ -289,6 +295,7 @@ fun adminStringsFor(language: AppLanguage): AdminStrings = when (language) {
         permAdminDesc = "Contrôle complet des rôles, vérifications, modération, membres et audit.",
         permCoachDesc = "Annonces, plans d'entraînement, records officiels et adhésions.",
         permModeratorDesc = "Traitement des signalements, masquage/suppression et avertissements.",
+        permTeamManagerDesc = "Gère uniquement son équipe active, ses paramètres et demandes — sans RBAC, Apex TKN ni approbation.",
         permMemberDesc = "Publication, chat d'équipe, signalements et demandes d'adhésion.",
         verificationSectionTitle = "Demandes de vérification",
         joinSectionTitle = "Demandes d'adhésion",
@@ -361,6 +368,7 @@ fun adminStringsFor(language: AppLanguage): AdminStrings = when (language) {
         roleAdmin = "Admin",
         roleCoach = "Verified Coach",
         roleModerator = "Moderator",
+        roleTeamManager = "Team Manager",
         roleAthlete = "Athlete",
         roleMember = "Member",
         permissionsMatrixTitle = "Permissions Matrix",
@@ -369,6 +377,7 @@ fun adminStringsFor(language: AppLanguage): AdminStrings = when (language) {
         permAdminDesc = "Full control of roles, verification, moderation, members, audit & bulletins.",
         permCoachDesc = "Training plans, official PBs, announcements, and join reviews.",
         permModeratorDesc = "Handle reports, hide/delete content, and send member warnings.",
+        permTeamManagerDesc = "Manages only their own active team, settings & requests — no RBAC, Apex TKN, or approvals.",
         permMemberDesc = "Post, react, chat with the team, report content, and request access.",
         verificationSectionTitle = "Identity & Coach Verification",
         joinSectionTitle = "Team Join Requests",

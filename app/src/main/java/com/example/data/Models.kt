@@ -35,6 +35,7 @@ enum class AthleteGender(val key: String) {
 enum class JlsnRole(val key: String) {
     ADMIN("jlns-admin"),
     MODERATOR("moderator"),
+    TEAM_MANAGER("team_manager"),
     COACH("coach"),
     ATHLETE("athlete"),
     MEMBER("member");
@@ -43,6 +44,7 @@ enum class JlsnRole(val key: String) {
         fun fromKey(raw: String?): JlsnRole = when (raw?.trim()?.lowercase()) {
             "jlns-admin", "admin" -> ADMIN
             "moderator" -> MODERATOR
+            "team_manager", "team-manager" -> TEAM_MANAGER
             "coach" -> COACH
             "athlete" -> ATHLETE
             "member" -> MEMBER
@@ -76,6 +78,7 @@ data class AthleteProfile(
     val userId: String = "",
     val displayName: String = "",
     val handle: String = "",
+    val handleNormalized: String? = null,
     val bio: String = "",
     val specialty: String = "SPRINT",
     val avatarPreset: String = "flame",
@@ -86,6 +89,9 @@ data class AthleteProfile(
     val bestLongJump: String? = null,
     val postsCount: Long = 0L,
     val gender: String? = null,
+    val birthDate: String? = null,
+    val birthYear: Int? = null,
+    val ageGroup: String? = null,
     val identityConfirmed: Boolean = false,
     @ServerTimestamp val identityConfirmedAt: Timestamp? = null,
     val accountStatus: String = "ACTIVE",
@@ -280,6 +286,13 @@ data class DirectMessage(
     val senderName: String = "",
     val text: String = "",
     val fontStyle: String? = null,
+    val type: String = "text", // "text" | "reel"
+    val reelId: String? = null,
+    val videoUrl: String? = null,
+    val thumbnailUrl: String? = null,
+    val reelCaption: String? = null,
+    val reelAuthorName: String? = null,
+    val seenByUids: List<String> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null
 )
 

@@ -141,6 +141,7 @@ fun AdminConsoleScreen(
     onOpenBadgeStudio: () -> Unit = {},
     onOpenThemesManager: () -> Unit = {},
     onOpenDrawsOverview: () -> Unit = {},
+    onOpenTeamsCenter: () -> Unit = {},
     marketReviewProcessingIds: Set<String> = emptySet(),
     marketReviewError: String? = null,
     onClearMarketReviewError: () -> Unit = {},
@@ -295,6 +296,16 @@ fun AdminConsoleScreen(
                         }
                         item {
                             androidx.compose.material3.OutlinedButton(
+                                onClick = onOpenTeamsCenter,
+                                modifier = Modifier.height(48.dp).testTag("admin_open_teams_center_btn")
+                            ) {
+                                Icon(Icons.Filled.Groups, contentDescription = null, modifier = Modifier.size(16.dp), tint = StadiumGold)
+                                Spacer(Modifier.width(6.dp))
+                                Text("Teams", maxLines = 1)
+                            }
+                        }
+                        item {
+                            androidx.compose.material3.OutlinedButton(
                                 onClick = onOpenDrawsOverview,
                                 modifier = Modifier.height(48.dp).testTag("admin_open_draws_btn")
                             ) { Text("4 Draws", maxLines = 1) }
@@ -409,7 +420,8 @@ fun AdminConsoleScreen(
                                 isBusy = isBusy,
                                 onAssignRole = onAssignRole,
                                 onSaveRoleWithReason = onSaveRoleWithReason,
-                                onManageVip = onManageVip
+                                onManageVip = onManageVip,
+                                isVerifiedSuperAdmin = hasLiveAccess || (BuildConfig.DEBUG && isDemoMode)
                             )
                             3 -> AdminVerificationTab(
                                 adminStrings = adminStrings,

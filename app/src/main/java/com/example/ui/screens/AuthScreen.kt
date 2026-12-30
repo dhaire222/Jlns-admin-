@@ -26,10 +26,16 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.AlternateEmail
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DirectionsRun
 import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Female
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Male
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.Visibility
@@ -38,7 +44,10 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -52,6 +61,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -81,7 +91,6 @@ import androidx.compose.ui.unit.sp
 import androidx.credentials.CredentialManager
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
-import com.example.BuildConfig
 import com.example.R
 import com.example.data.AUTH_ERROR_EMAIL_IN_USE
 import com.example.data.AUTH_ERROR_INVALID_CREDENTIALS
@@ -89,31 +98,45 @@ import com.example.data.AUTH_ERROR_NETWORK
 import com.example.data.AUTH_ERROR_PROVIDER_DISABLED
 import com.example.data.AUTH_ERROR_TOO_MANY_REQUESTS
 import com.example.data.AUTH_ERROR_WEAK_PASSWORD
-import com.example.data.JlsnRole
+import com.example.data.AthleteGender
+import com.example.data.PendingSignupMeta
+import com.example.data.UsernameCheckResult
+import com.example.data.UsernameRegistry
 import com.example.data.attemptAutoSignIn
+import com.example.data.computeSportsAgeGroup
 import com.example.data.createAccountWithEmailPassword
+import com.example.data.isValidBirthYear
+import com.example.data.isValidNormalizedUsername
+import com.example.data.normalizeUsername
 import com.example.data.onGoogleSignInClicked
 import com.example.data.sendNeutralPasswordReset
 import com.example.data.signInWithEmailPassword
 import com.example.localization.AppLanguage
 import com.example.localization.LocalAppStrings
 import com.example.localization.UpdatePackageStrings
+import com.example.localization.authEnhancementStringsFor
 import com.example.localization.economyStringsFor
 import com.example.localization.finalPackageStringsFor
 import com.example.localization.updatePackageStringsFor
-import com.example.ui.components.LanguageSelectorPills
+import com.example.ui.components.BirthDateSelectorRow
 import com.example.ui.components.TermsAndFairPlayDialog
 import com.example.ui.theme.BarlowCondensedFontFamily
+import com.example.ui.theme.HeartRed
 import com.example.ui.theme.LaneTeal
 import com.example.ui.theme.StadiumGold
 import com.example.ui.theme.StadiumGoldBright
 import com.example.ui.theme.StoryGradientEnd
 import com.example.ui.theme.StoryGradientStart
+import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.delay
+
+private val AuthDarkBg = Color(0xFF0F1115)
+private val AuthCardBg = Color(0xFF181B22)
+private val AuthBorder = Color(0xFF262A34)
+private val AuthAccentOrange = Color(0xFFFF6B2C)
 
 private val EmailRegex = Regex("^[A-Za-z0-9+_.-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$")
 private val PhoneRegex = Regex("^\\+?[0-9\\s-]{7,18}$")
-private val UsernameRegex = Regex("^[A-Za-z0-9_]{3,24}$")
 
 private enum class AuthErrorCategory {
     INPUT,
@@ -179,29 +202,37 @@ private fun passwordStrengthScore(password: String): Int {
 fun AuthScreen(
     selectedLanguage: AppLanguage,
     onSelectLanguage: (AppLanguage) -> Unit,
-    onAuthSuccess: (requestJoinAsAthlete: Boolean) -> Unit,
+    onAuthSuccess: (PendingSignupMeta) -> Unit,
     onReferralCodeSubmitted: (String) -> Unit = {},
-    onEnterDemoMode: ((JlsnRole) -> Unit)? = null
+    skipAutoSignIn: Boolean = false,
+    prefillIdentifier: String = "",
+    savedAccounts: List<com.example.data.SavedAccountEntry> = emptyList()
 ) {
     val strings = LocalAppStrings.current
     val ecoStrings = remember(selectedLanguage) { economyStringsFor(selectedLanguage) }
     val finalStrings = remember(selectedLanguage) { finalPackageStringsFor(selectedLanguage) }
     val updStrings = remember(selectedLanguage) { updatePackageStringsFor(selectedLanguage) }
+    val authStrings = remember(selectedLanguage) { authEnhancementStringsFor(selectedLanguage) }
 
     val context = LocalContext.current
+    val isInspection = LocalInspectionMode.current
     val scope = rememberCoroutineScope()
+    val firestoreDb = remember(isInspection) {
+        if (isInspection) null else runCatching { FirebaseFirestore.getInstance() }.getOrNull()
+    }
 
     var isLoading by remember { mutableStateOf(false) }
     var errorText by remember { mutableStateOf<String?>(null) }
     var errorCategory by remember { mutableStateOf<AuthErrorCategory?>(null) }
     var infoText by remember { mutableStateOf<String?>(null) }
     var highlightGoogleSignIn by remember { mutableStateOf(false) }
+    var showLanguageMenu by remember { mutableStateOf(false) }
 
     // Mode: 0 = Sign In, 1 = Sign Up
     var authMode by remember { mutableIntStateOf(0) }
 
     // Sign-In fields ONLY (no role picker on Sign-In; role read strictly from server)
-    var signInIdentifier by remember { mutableStateOf("") }
+    var signInIdentifier by remember(prefillIdentifier) { mutableStateOf(prefillIdentifier) }
     var signInPassword by remember { mutableStateOf("") }
     var signInPasswordVisible by remember { mutableStateOf(false) }
 
@@ -210,6 +241,10 @@ fun AuthScreen(
     var signUpEmail by remember { mutableStateOf("") }
     var signUpPhone by remember { mutableStateOf("") }
     var signUpUsername by remember { mutableStateOf("") }
+    var usernameCheckState by remember { mutableStateOf(UsernameCheckResult.IDLE) }
+    var signUpGender by remember { mutableStateOf<AthleteGender?>(null) }
+    var signUpBirthDate by remember { mutableStateOf<String?>(null) }
+    var signUpBirthYear by remember { mutableStateOf<Int?>(null) }
     var signUpPassword by remember { mutableStateOf("") }
     var signUpConfirmPassword by remember { mutableStateOf("") }
     var signUpPasswordVisible by remember { mutableStateOf(false) }
@@ -217,7 +252,9 @@ fun AuthScreen(
     var signUpOtpSent by remember { mutableStateOf(false) }
     var signUpResendCooldown by remember { mutableIntStateOf(0) }
 
-    // Mandatory Terms & Fair Play agreement
+    val normalizedSignUpUsername = remember(signUpUsername) { normalizeUsername(signUpUsername) }
+
+    // Mandatory Terms & Privacy agreement
     var termsAgreed by remember { mutableStateOf(false) }
     var showTermsDialog by remember { mutableStateOf(false) }
     // Optional athlete join request (new accounts ALWAYS start as 'member')
@@ -233,6 +270,31 @@ fun AuthScreen(
     var forgotSentNeutral by remember { mutableStateOf(false) }
     var forgotCooldown by remember { mutableIntStateOf(0) }
 
+    // Debounced live username uniqueness lookup against `usernames/{normalized}`.
+    // UX check only — real uniqueness is enforced atomically via Firestore Transaction on submit.
+    LaunchedEffect(normalizedSignUpUsername, authMode, firestoreDb) {
+        if (authMode != 1) return@LaunchedEffect
+        if (normalizedSignUpUsername.isEmpty()) {
+            usernameCheckState = UsernameCheckResult.IDLE
+            return@LaunchedEffect
+        }
+        if (!isValidNormalizedUsername(normalizedSignUpUsername)) {
+            usernameCheckState = UsernameCheckResult.INVALID
+            return@LaunchedEffect
+        }
+        val db = firestoreDb
+        if (db == null) {
+            usernameCheckState = UsernameCheckResult.ERROR
+            return@LaunchedEffect
+        }
+        usernameCheckState = UsernameCheckResult.CHECKING
+        delay(400L)
+        usernameCheckState = UsernameRegistry.checkAvailability(
+            db = db,
+            rawUsername = normalizedSignUpUsername
+        )
+    }
+
     LaunchedEffect(signUpResendCooldown) {
         if (signUpResendCooldown > 0) {
             delay(1000L)
@@ -247,7 +309,8 @@ fun AuthScreen(
         }
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(skipAutoSignIn) {
+        if (skipAutoSignIn) return@LaunchedEffect
         // Wait for the initial frame to render and sync before starting Credential Manager IPC
         withFrameNanos { }
         delay(500L)
@@ -256,7 +319,7 @@ fun AuthScreen(
             attemptAutoSignIn(
                 context = context,
                 credentialManager = credentialManager,
-                onAuthSuccess = { onAuthSuccess(false) },
+                onAuthSuccess = { onAuthSuccess(PendingSignupMeta(isGoogleFlow = true)) },
                 onUnauthenticated = {},
                 scope = scope
             )
@@ -277,25 +340,25 @@ fun AuthScreen(
     }
 
     val fieldColors = OutlinedTextFieldDefaults.colors(
-        focusedBorderColor = StadiumGoldBright,
-        unfocusedBorderColor = Color.White.copy(alpha = 0.24f),
+        focusedBorderColor = AuthAccentOrange,
+        unfocusedBorderColor = AuthBorder,
         focusedTextColor = Color.White,
         unfocusedTextColor = Color.White,
-        focusedLabelColor = StadiumGoldBright,
+        focusedLabelColor = AuthAccentOrange,
         unfocusedLabelColor = Color.White.copy(alpha = 0.72f),
-        cursorColor = StadiumGoldBright,
-        focusedLeadingIconColor = StadiumGoldBright,
+        cursorColor = AuthAccentOrange,
+        focusedLeadingIconColor = AuthAccentOrange,
         unfocusedLeadingIconColor = Color.White.copy(alpha = 0.65f),
-        focusedTrailingIconColor = StadiumGoldBright,
+        focusedTrailingIconColor = AuthAccentOrange,
         unfocusedTrailingIconColor = Color.White.copy(alpha = 0.65f),
-        focusedContainerColor = Color(0xFF121620).copy(alpha = 0.78f),
-        unfocusedContainerColor = Color(0xFF121620).copy(alpha = 0.65f)
+        focusedContainerColor = AuthDarkBg.copy(alpha = 0.90f),
+        unfocusedContainerColor = AuthDarkBg.copy(alpha = 0.78f)
     )
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF0A0D14))
+            .background(AuthDarkBg)
     ) {
         AsyncImage(
             model = heroRequest,
@@ -311,10 +374,10 @@ fun AuthScreen(
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        0.0f to Color(0xFF0A0D14).copy(alpha = 0.72f),
-                        0.38f to Color(0xFF0A0D14).copy(alpha = 0.62f),
-                        0.70f to Color(0xFF0A0D14).copy(alpha = 0.92f),
-                        1.0f to Color(0xFF0A0D14).copy(alpha = 0.99f)
+                        0.0f to AuthDarkBg.copy(alpha = 0.74f),
+                        0.38f to AuthDarkBg.copy(alpha = 0.66f),
+                        0.70f to AuthDarkBg.copy(alpha = 0.94f),
+                        1.0f to AuthDarkBg.copy(alpha = 0.99f)
                     )
                 )
         )
@@ -324,21 +387,92 @@ fun AuthScreen(
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.safeDrawing)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 16.dp),
+                .padding(horizontal = 20.dp, vertical = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            // Compact top-corner language dropdown (respects RTL/LTR automatically)
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Center
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                LanguageSelectorPills(
-                    selected = selectedLanguage,
-                    onSelect = onSelectLanguage,
-                    darkBackdrop = true
-                )
+                Box {
+                    Surface(
+                        onClick = { showLanguageMenu = true },
+                        color = AuthCardBg.copy(alpha = 0.92f),
+                        shape = RoundedCornerShape(999.dp),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .border(1.dp, AuthBorder, RoundedCornerShape(999.dp))
+                            .testTag("auth_language_switcher_btn")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Language,
+                                contentDescription = authStrings.languageMenuDesc,
+                                tint = AuthAccentOrange,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = selectedLanguage.code.uppercase(),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                            Icon(
+                                imageVector = Icons.Filled.KeyboardArrowDown,
+                                contentDescription = null,
+                                tint = Color.White.copy(alpha = 0.75f),
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+
+                    DropdownMenu(
+                        expanded = showLanguageMenu,
+                        onDismissRequest = { showLanguageMenu = false },
+                        containerColor = AuthCardBg
+                    ) {
+                        listOf(
+                            AppLanguage.AR to "العربية (AR)",
+                            AppLanguage.FR to "Français (FR)",
+                            AppLanguage.EN to "English (EN)"
+                        ).forEach { (lang, label) ->
+                            val isSelected = selectedLanguage == lang
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = label,
+                                        color = if (isSelected) AuthAccentOrange else Color.White,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                },
+                                leadingIcon = if (isSelected) {
+                                    {
+                                        Icon(
+                                            imageVector = Icons.Filled.CheckCircle,
+                                            contentDescription = null,
+                                            tint = AuthAccentOrange,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                } else null,
+                                onClick = {
+                                    showLanguageMenu = false
+                                    onSelectLanguage(lang)
+                                },
+                                modifier = Modifier.testTag("auth_lang_option_${lang.code}")
+                            )
+                        }
+                    }
+                }
             }
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(10.dp))
 
             Column(
                 modifier = Modifier.widthIn(max = 440.dp),
@@ -383,11 +517,11 @@ fun AuthScreen(
 
                 // Main Auth Card (crisp 1dp border, zero blur)
                 Surface(
-                    color = Color(0xFF0E121A).copy(alpha = 0.92f),
+                    color = AuthCardBg.copy(alpha = 0.96f),
                     shape = RoundedCornerShape(18.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(18.dp))
+                        .border(1.dp, AuthBorder, RoundedCornerShape(18.dp))
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
@@ -496,7 +630,7 @@ fun AuthScreen(
                                                         credentialManager = credentialManager,
                                                         onAuthSuccess = {
                                                             isLoading = false
-                                                            onAuthSuccess(false)
+                                                            onAuthSuccess(PendingSignupMeta(isGoogleFlow = true))
                                                         },
                                                         onAuthError = { msg ->
                                                             isLoading = false
@@ -557,6 +691,71 @@ fun AuthScreen(
                         }
 
                         if (authMode == 0) {
+                            // --- Saved accounts quick-pick (email/Google metadata only; zero passwords stored) ---
+                            if (savedAccounts.isNotEmpty()) {
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.fillMaxWidth().testTag("auth_saved_accounts_strip")
+                                ) {
+                                    items(savedAccounts, key = { it.uid }) { entry ->
+                                        Surface(
+                                            color = Color(0xFF181B22),
+                                            shape = RoundedCornerShape(999.dp),
+                                            modifier = Modifier
+                                                .border(1.dp, Color(0xFF262A34), RoundedCornerShape(999.dp))
+                                                .clickable {
+                                                    if (entry.provider == "google") {
+                                                        isLoading = true
+                                                        errorText = null
+                                                        val cm = runCatching { CredentialManager.create(context) }.getOrNull()
+                                                        if (cm == null) {
+                                                            isLoading = false
+                                                            errorText = strings.signInFailed
+                                                        } else {
+                                                            onGoogleSignInClicked(
+                                                                context = context,
+                                                                credentialManager = cm,
+                                                                onAuthSuccess = {
+                                                                    isLoading = false
+                                                                    onAuthSuccess(PendingSignupMeta(isGoogleFlow = true))
+                                                                },
+                                                                onAuthError = { msg ->
+                                                                    isLoading = false
+                                                                    errorText = msg.ifBlank { strings.signInFailed }
+                                                                },
+                                                                scope = scope,
+                                                                onAuthCancelled = {
+                                                                    isLoading = false
+                                                                }
+                                                            )
+                                                        }
+                                                    } else if (entry.email.isNotBlank()) {
+                                                        signInIdentifier = entry.email
+                                                    }
+                                                }
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                com.example.ui.components.AthleteAvatar(
+                                                    name = entry.displayName.ifBlank { "J" },
+                                                    avatarPreset = entry.avatarPreset,
+                                                    size = 22.dp
+                                                )
+                                                Text(
+                                                    text = entry.handle.takeIf { it.isNotBlank() }?.let { "@${it.removePrefix("@")}" }
+                                                        ?: entry.displayName.ifBlank { entry.email },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = Color.White,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             // --- SIGN IN (email/phone + password with show/hide + Forgot Password ONLY) ---
                             val signInIdError = identifierFormatIssue(signInIdentifier, updStrings)
                             OutlinedTextField(
@@ -676,7 +875,7 @@ fun AuthScreen(
                                             isLoading = false
                                             highlightGoogleSignIn = false
                                             errorCategory = null
-                                            onAuthSuccess(false)
+                                            onAuthSuccess(PendingSignupMeta(isGoogleFlow = false))
                                         },
                                         onError = { code ->
                                             isLoading = false
@@ -855,30 +1054,121 @@ fun AuthScreen(
                                 }
                             }
 
-                            val usernameValid = signUpUsername.isNotEmpty() && UsernameRegex.matches(signUpUsername.trim())
                             OutlinedTextField(
                                 value = signUpUsername,
-                                onValueChange = {
-                                    signUpUsername = it
+                                onValueChange = { raw ->
+                                    // Live normalization: remove '@' prefix, strip whitespace, lowercase
+                                    signUpUsername = normalizeUsername(raw).take(24)
                                     errorText = null
                                 },
                                 label = { Text(updStrings.usernameLabel) },
-                                leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null) },
-                                trailingIcon = if (usernameValid) {
-                                    { Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = LaneTeal) }
-                                } else null,
-                                isError = signUpUsername.isNotEmpty() && !usernameValid,
-                                supportingText = {
-                                    if (signUpUsername.isNotEmpty()) {
-                                        Text(
-                                            text = if (usernameValid) updStrings.usernameAvailableHint else updStrings.usernameInvalidError,
-                                            color = if (usernameValid) LaneTeal else MaterialTheme.colorScheme.error
+                                leadingIcon = { Icon(Icons.Filled.AlternateEmail, contentDescription = null) },
+                                trailingIcon = {
+                                    when (usernameCheckState) {
+                                        UsernameCheckResult.CHECKING -> CircularProgressIndicator(
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp,
+                                            color = AuthAccentOrange
                                         )
+                                        UsernameCheckResult.AVAILABLE -> Icon(
+                                            imageVector = Icons.Filled.CheckCircle,
+                                            contentDescription = null,
+                                            tint = LaneTeal
+                                        )
+                                        UsernameCheckResult.TAKEN, UsernameCheckResult.INVALID -> Icon(
+                                            imageVector = Icons.Filled.ErrorOutline,
+                                            contentDescription = null,
+                                            tint = HeartRed
+                                        )
+                                        else -> Unit
                                     }
+                                },
+                                isError = usernameCheckState == UsernameCheckResult.TAKEN ||
+                                    usernameCheckState == UsernameCheckResult.INVALID,
+                                supportingText = {
+                                    val (msg, color) = when (usernameCheckState) {
+                                        UsernameCheckResult.IDLE -> authStrings.usernameNormalizedHint to Color.White.copy(alpha = 0.58f)
+                                        UsernameCheckResult.CHECKING -> authStrings.usernameChecking to AuthAccentOrange
+                                        UsernameCheckResult.AVAILABLE -> String.format(authStrings.usernameAvailableLive, normalizedSignUpUsername) to LaneTeal
+                                        UsernameCheckResult.TAKEN -> authStrings.usernameTakenError to HeartRed
+                                        UsernameCheckResult.INVALID -> updStrings.usernameInvalidError to HeartRed
+                                        UsernameCheckResult.ERROR -> authStrings.usernameCheckError to StadiumGoldBright
+                                    }
+                                    Text(
+                                        text = msg,
+                                        color = color,
+                                        modifier = Modifier.testTag("signup_username_status")
+                                    )
                                 },
                                 singleLine = true,
                                 colors = fieldColors,
                                 modifier = Modifier.fillMaxWidth().testTag("signup_username_input")
+                            )
+
+                            // Gender selector (populates profile & sports categories)
+                            Text(
+                                text = authStrings.genderSectionLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White.copy(alpha = 0.85f)
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf(
+                                    Triple(AthleteGender.MALE, authStrings.genderMale, Icons.Filled.Male),
+                                    Triple(AthleteGender.FEMALE, authStrings.genderFemale, Icons.Filled.Female)
+                                ).forEach { (option, label, icon) ->
+                                    val selected = signUpGender == option
+                                    Surface(
+                                        onClick = { signUpGender = option },
+                                        color = if (selected) AuthAccentOrange.copy(alpha = 0.20f) else AuthDarkBg,
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .minimumInteractiveComponentSize()
+                                            .border(
+                                                width = if (selected) 1.5.dp else 1.dp,
+                                                color = if (selected) AuthAccentOrange else AuthBorder,
+                                                shape = RoundedCornerShape(12.dp)
+                                            )
+                                            .testTag("signup_gender_${option.key.lowercase()}")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = icon,
+                                                contentDescription = label,
+                                                tint = if (selected) AuthAccentOrange else Color.White.copy(alpha = 0.72f),
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                text = label,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (selected) Color.White else Color.White.copy(alpha = 0.8f)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Full Birth Date selector (Day / Month / Year) with automatic sports age-group calculation
+                            BirthDateSelectorRow(
+                                selectedBirthDateIso = signUpBirthDate,
+                                fallbackBirthYear = signUpBirthYear,
+                                language = selectedLanguage,
+                                onBirthDateChanged = { iso, year, _ ->
+                                    signUpBirthDate = iso
+                                    signUpBirthYear = year
+                                    errorText = null
+                                },
+                                testTagPrefix = "signup_birth_date"
                             )
 
                             OutlinedTextField(
@@ -910,8 +1200,8 @@ fun AuthScreen(
                             if (signUpPassword.isNotEmpty()) {
                                 val score = passwordStrengthScore(signUpPassword)
                                 val strengthColor = when (score) {
-                                    1 -> Color(0xFFFF5A5A)
-                                    2 -> StadiumGoldBright
+                                    1 -> HeartRed
+                                    2 -> AuthAccentOrange
                                     else -> LaneTeal
                                 }
                                 val strengthLabel = when (score) {
@@ -920,19 +1210,22 @@ fun AuthScreen(
                                     else -> updStrings.passwordStrengthStrong
                                 }
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("signup_password_strength_row"),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     LinearProgressIndicator(
                                         progress = { score / 3f },
                                         color = strengthColor,
-                                        trackColor = Color.White.copy(alpha = 0.14f),
+                                        trackColor = AuthBorder,
                                         modifier = Modifier.weight(1f).height(5.dp).clip(RoundedCornerShape(4.dp))
                                     )
                                     Text(
                                         text = strengthLabel,
                                         style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
                                         color = strengthColor
                                     )
                                 }
@@ -950,7 +1243,13 @@ fun AuthScreen(
                                 visualTransformation = if (signUpPasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
                                 isError = passwordMismatch,
                                 supportingText = if (passwordMismatch) {
-                                    { Text(updStrings.passwordMismatchError, color = MaterialTheme.colorScheme.error) }
+                                    {
+                                        Text(
+                                            text = updStrings.passwordMismatchError,
+                                            color = HeartRed,
+                                            modifier = Modifier.testTag("signup_password_mismatch_error")
+                                        )
+                                    }
                                 } else null,
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -958,11 +1257,19 @@ fun AuthScreen(
                                 modifier = Modifier.fillMaxWidth().testTag("signup_confirm_password_input")
                             )
 
-                            // Mandatory Terms & Fair Play Checkbox
+                            // Mandatory Terms of Use & Privacy Policy Checkbox + link to modal
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(AuthDarkBg.copy(alpha = 0.7f))
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (termsAgreed) LaneTeal.copy(alpha = 0.55f) else AuthBorder,
+                                        shape = RoundedCornerShape(10.dp)
+                                    )
+                                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Checkbox(
                                     checked = termsAgreed,
@@ -970,18 +1277,32 @@ fun AuthScreen(
                                         termsAgreed = it
                                         if (it) errorText = null
                                     },
+                                    colors = CheckboxDefaults.colors(
+                                        checkedColor = AuthAccentOrange,
+                                        uncheckedColor = Color.White.copy(alpha = 0.65f),
+                                        checkmarkColor = Color.White
+                                    ),
                                     modifier = Modifier.testTag("auth_terms_checkbox")
                                 )
-                                TextButton(
-                                    onClick = { showTermsDialog = true },
-                                    modifier = Modifier.weight(1f).testTag("auth_terms_review_btn")
-                                ) {
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = finalStrings.termsAgreeCheckbox,
+                                        text = authStrings.termsAndPrivacyCheckbox,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = StadiumGoldBright,
-                                        textAlign = TextAlign.Start
+                                        color = Color.White,
+                                        modifier = Modifier.clickable { termsAgreed = !termsAgreed }
                                     )
+                                    TextButton(
+                                        onClick = { showTermsDialog = true },
+                                        contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp),
+                                        modifier = Modifier.testTag("auth_terms_review_btn")
+                                    ) {
+                                        Text(
+                                            text = authStrings.termsAndPrivacyLink,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = AuthAccentOrange
+                                        )
+                                    }
                                 }
                             }
 
@@ -1041,6 +1362,12 @@ fun AuthScreen(
                                 modifier = Modifier.fillMaxWidth()
                             )
 
+                            val canSubmitSignUp = !isLoading &&
+                                termsAgreed &&
+                                usernameCheckState != UsernameCheckResult.CHECKING &&
+                                usernameCheckState != UsernameCheckResult.TAKEN &&
+                                usernameCheckState != UsernameCheckResult.INVALID
+
                             Button(
                                 onClick = {
                                     if (!termsAgreed) {
@@ -1048,9 +1375,19 @@ fun AuthScreen(
                                         errorText = finalStrings.termsMustAcceptError
                                         return@Button
                                     }
-                                    if (!UsernameRegex.matches(signUpUsername.trim())) {
+                                    if (!isValidNormalizedUsername(normalizedSignUpUsername)) {
                                         errorCategory = AuthErrorCategory.INPUT
                                         errorText = updStrings.usernameInvalidError
+                                        return@Button
+                                    }
+                                    if (usernameCheckState == UsernameCheckResult.TAKEN) {
+                                        errorCategory = AuthErrorCategory.INPUT
+                                        errorText = authStrings.usernameTakenError
+                                        return@Button
+                                    }
+                                    if (signUpBirthYear != null && !isValidBirthYear(signUpBirthYear)) {
+                                        errorCategory = AuthErrorCategory.INPUT
+                                        errorText = authStrings.birthYearInvalidError
                                         return@Button
                                     }
                                     if (signUpPassword.length < 6) {
@@ -1087,7 +1424,8 @@ fun AuthScreen(
                                         errorText = svStrings.referralFormatError
                                         return@Button
                                     }
-                                    // Security: New accounts are strictly provisioned with MEMBER (Athlete) role and 0 JL server-side.
+                                    // Security: New accounts are strictly provisioned with MEMBER role & 0 JL server-side;
+                                    // username is atomically reserved via Firestore Transaction in UsernameRegistry.
                                     isLoading = true
                                     errorText = null
                                     errorCategory = null
@@ -1103,7 +1441,16 @@ fun AuthScreen(
                                             if (signUpReferralCode.trim().isNotEmpty()) {
                                                 onReferralCodeSubmitted(signUpReferralCode.trim().uppercase())
                                             }
-                                            onAuthSuccess(requestJoinAsAthlete)
+                                            onAuthSuccess(
+                                                PendingSignupMeta(
+                                                    rawUsername = normalizedSignUpUsername,
+                                                    gender = signUpGender,
+                                                    birthDate = signUpBirthDate,
+                                                    birthYear = signUpBirthYear?.takeIf { isValidBirthYear(it) },
+                                                    requestJoinAsAthlete = requestJoinAsAthlete,
+                                                    isGoogleFlow = false
+                                                )
+                                            )
                                         },
                                         onError = { code ->
                                             isLoading = false
@@ -1127,11 +1474,13 @@ fun AuthScreen(
                                         }
                                     )
                                 },
-                                enabled = !isLoading,
+                                enabled = canSubmitSignUp,
                                 shape = RoundedCornerShape(14.dp),
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.primary,
-                                    contentColor = Color.White
+                                    containerColor = AuthAccentOrange,
+                                    contentColor = Color.White,
+                                    disabledContainerColor = AuthBorder,
+                                    disabledContentColor = Color.White.copy(alpha = 0.45f)
                                 ),
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1154,9 +1503,9 @@ fun AuthScreen(
                             }
                         }
 
-                        HorizontalDivider(color = Color.White.copy(alpha = 0.12f))
+                        HorizontalDivider(color = AuthBorder)
 
-                        // Google Sign-In button (uses real Credential Manager flow)
+                        // Google Sign-In / Sign-Up button (uses real Credential Manager flow)
                         OutlinedButton(
                             onClick = {
                                 isLoading = true
@@ -1174,7 +1523,16 @@ fun AuthScreen(
                                         credentialManager = credentialManager,
                                         onAuthSuccess = {
                                             isLoading = false
-                                            onAuthSuccess(false)
+                                            onAuthSuccess(
+                                                PendingSignupMeta(
+                                                    rawUsername = if (authMode == 1) normalizedSignUpUsername else "",
+                                                    gender = if (authMode == 1) signUpGender else null,
+                                                    birthDate = if (authMode == 1) signUpBirthDate else null,
+                                                    birthYear = if (authMode == 1) signUpBirthYear?.takeIf { isValidBirthYear(it) } else null,
+                                                    requestJoinAsAthlete = authMode == 1 && requestJoinAsAthlete,
+                                                    isGoogleFlow = true
+                                                )
+                                            )
                                         },
                                         onAuthError = { msg ->
                                             isLoading = false
@@ -1193,16 +1551,18 @@ fun AuthScreen(
                             enabled = !isLoading,
                             shape = RoundedCornerShape(14.dp),
                             border = if (highlightGoogleSignIn) {
-                                androidx.compose.foundation.BorderStroke(1.5.dp, StadiumGoldBright)
+                                androidx.compose.foundation.BorderStroke(1.5.dp, AuthAccentOrange)
                             } else {
-                                androidx.compose.material3.ButtonDefaults.outlinedButtonBorder(enabled = !isLoading)
+                                androidx.compose.foundation.BorderStroke(1.dp, AuthBorder)
                             },
                             colors = if (highlightGoogleSignIn) {
                                 ButtonDefaults.outlinedButtonColors(
-                                    containerColor = StadiumGold.copy(alpha = 0.22f)
+                                    containerColor = AuthAccentOrange.copy(alpha = 0.22f)
                                 )
                             } else {
-                                ButtonDefaults.outlinedButtonColors()
+                                ButtonDefaults.outlinedButtonColors(
+                                    containerColor = AuthDarkBg.copy(alpha = 0.72f)
+                                )
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1212,87 +1572,16 @@ fun AuthScreen(
                             Icon(
                                 imageVector = Icons.Filled.AccountCircle,
                                 contentDescription = null,
-                                tint = StadiumGoldBright,
+                                tint = AuthAccentOrange,
                                 modifier = Modifier.size(20.dp)
                             )
                             Spacer(Modifier.width(10.dp))
                             Text(
-                                text = strings.signInWithGoogle,
+                                text = if (authMode == 1) authStrings.signUpWithGoogle else strings.signInWithGoogle,
                                 style = MaterialTheme.typography.labelLarge,
                                 color = Color.White,
                                 fontWeight = FontWeight.SemiBold
                             )
-                        }
-                    }
-                }
-
-                // Debug / Preview-only Demo Mode bypass (COMPLETELY hidden & disabled in Release builds)
-                if (BuildConfig.DEBUG && onEnterDemoMode != null) {
-                    Spacer(Modifier.height(14.dp))
-                    var selectedDemoRole by remember { mutableStateOf(JlsnRole.MEMBER) }
-                    Surface(
-                        color = Color(0xFF141821).copy(alpha = 0.92f),
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .border(1.dp, StadiumGold.copy(alpha = 0.65f), RoundedCornerShape(16.dp))
-                            .testTag("debug_demo_mode_card")
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text(
-                                text = ecoStrings.demoModeTitle,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = StadiumGoldBright
-                            )
-                            Text(
-                                text = ecoStrings.demoModeWarning,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.78f),
-                                textAlign = TextAlign.Center
-                            )
-                            val roleOptions = listOf(
-                                JlsnRole.MEMBER to ecoStrings.demoRoleAthlete,
-                                JlsnRole.COACH to ecoStrings.demoRoleCoach,
-                                JlsnRole.MODERATOR to ecoStrings.demoRoleModerator,
-                                JlsnRole.ADMIN to ecoStrings.demoRoleAdmin
-                            )
-                            LazyRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                items(roleOptions, key = { it.first.key }) { (role, label) ->
-                                    FilterChip(
-                                        selected = selectedDemoRole == role,
-                                        onClick = { selectedDemoRole = role },
-                                        label = { Text(label, maxLines = 1) },
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = StadiumGold.copy(alpha = 0.25f),
-                                            selectedLabelColor = StadiumGoldBright,
-                                            labelColor = Color.White
-                                        ),
-                                        modifier = Modifier.testTag("demo_role_chip_${role.key.lowercase()}")
-                                    )
-                                }
-                            }
-                            OutlinedButton(
-                                onClick = { onEnterDemoMode(selectedDemoRole) },
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp)
-                                    .testTag("demo_mode_enter_button")
-                            ) {
-                                Text(
-                                    text = ecoStrings.demoModeEnterBtn,
-                                    color = StadiumGoldBright,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
                         }
                     }
                 }
@@ -1309,7 +1598,8 @@ fun AuthScreen(
                 errorText = null
                 showTermsDialog = false
             },
-            onDismiss = { showTermsDialog = false }
+            onDismiss = { showTermsDialog = false },
+            language = selectedLanguage
         )
     }
 

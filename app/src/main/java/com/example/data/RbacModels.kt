@@ -117,7 +117,7 @@ fun isFeatureVisible(
 ): Boolean {
     overrides[feature.key]?.let { return it }
     return when (feature) {
-        FeatureKey.TEAM,
+        FeatureKey.TEAM -> role in setOf(JlsnRole.ATHLETE, JlsnRole.COACH, JlsnRole.TEAM_MANAGER, JlsnRole.ADMIN)
         FeatureKey.SPORTS_STATS,
         FeatureKey.STOPWATCH_BASIC,
         FeatureKey.STOPWATCH_ADVANCED -> role in setOf(JlsnRole.ATHLETE, JlsnRole.COACH, JlsnRole.ADMIN)
@@ -152,11 +152,10 @@ fun canGiftDrawTickets(role: JlsnRole, isVerifiedSuperAdmin: Boolean): Boolean =
     isVerifiedSuperAdmin && role == JlsnRole.ADMIN
 
 /**
- * Recognizes the optional `team_manager` sub-role string if emitted by server documents
- * without expanding the core 5-role `JlsnRole` enum.
+ * Recognizes the `team_manager` role key in raw server strings.
  */
 fun isTeamManagerKey(rawRole: String?): Boolean =
-    rawRole?.trim()?.equals("team_manager", ignoreCase = true) == true
+    rawRole?.trim()?.lowercase() in setOf("team_manager", "team-manager")
 
 /**
  * Isolates `team_manager` strictly inside its own team ID (Zero Cross-Leakage).
