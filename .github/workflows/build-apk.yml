@@ -104,8 +104,9 @@ jobs:
         if: steps.keystore.outputs.ready == 'true'
         env:
           KEYSTORE_PATH: ${{ runner.temp }}/release.keystore
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: ./gradlew :app:assembleRelease --no-daemon
 
       - name: Upload Release APK Artifact
