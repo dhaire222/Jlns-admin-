@@ -17,7 +17,7 @@ private fun looksLikeEmail(value: String): Boolean {
  * Returns a clean public display name. Never exposes an email address as a username;
  * handles empty and loading states safely.
  */
-fun AthleteProfile.safePublicDisplayName(fallback: String = "JLSN Member"): String {
+fun AthleteProfile.safePublicDisplayName(fallback: String = ""): String {
     val candidate = displayName.trim()
     if (candidate.isNotBlank() && !looksLikeEmail(candidate)) return candidate
     val handleClean = handle.trim().removePrefix("@")
@@ -26,13 +26,12 @@ fun AthleteProfile.safePublicDisplayName(fallback: String = "JLSN Member"): Stri
 }
 
 /**
- * Returns a clean `@handle` without exposing an email address.
+ * Returns a clean `@handle` without exposing an email address or fake defaults.
  */
-fun AthleteProfile.safePublicHandle(fallback: String = "jlsn_user"): String {
+fun AthleteProfile.safePublicHandle(fallback: String = ""): String {
     val clean = handle.trim().removePrefix("@")
     if (clean.isNotBlank() && !looksLikeEmail(clean)) return clean
-    val uidPart = userId.ifBlank { id }.filter { it.isLetterOrDigit() }.take(6).lowercase()
-    return if (uidPart.isNotBlank()) "jlsn_$uidPart" else fallback
+    return fallback
 }
 
 // ---------------- 2. Role-Scoped In-App Themes / Wraps (JL-paid, no launcher change) ----------------

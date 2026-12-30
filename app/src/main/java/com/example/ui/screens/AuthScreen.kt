@@ -1385,9 +1385,22 @@ fun AuthScreen(
                                         errorText = authStrings.usernameTakenError
                                         return@Button
                                     }
-                                    if (signUpBirthYear != null && !isValidBirthYear(signUpBirthYear)) {
+                                    if (signUpGender == null) {
                                         errorCategory = AuthErrorCategory.INPUT
-                                        errorText = authStrings.birthYearInvalidError
+                                        errorText = when (selectedLanguage) {
+                                            AppLanguage.AR -> "يرجى اختيار الجنس لإكمال التسجيل"
+                                            AppLanguage.FR -> "Veuillez sélectionner votre sexe"
+                                            AppLanguage.EN -> "Please select your gender to continue"
+                                        }
+                                        return@Button
+                                    }
+                                    if (signUpBirthDate.isNullOrBlank() || (signUpBirthYear != null && !isValidBirthYear(signUpBirthYear))) {
+                                        errorCategory = AuthErrorCategory.INPUT
+                                        errorText = when (selectedLanguage) {
+                                            AppLanguage.AR -> "يرجى اختيار تاريخ الميلاد الكامل (اليوم/الشهر/السنة)"
+                                            AppLanguage.FR -> "Veuillez choisir votre date de naissance complète"
+                                            AppLanguage.EN -> "Please select your full date of birth"
+                                        }
                                         return@Button
                                     }
                                     if (signUpPassword.length < 6) {

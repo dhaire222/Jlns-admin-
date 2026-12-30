@@ -281,6 +281,7 @@ fun ProfileScreen(
     onSwitchAccount: (SavedAccountEntry) -> Unit = {},
     onAddAccount: () -> Unit = {},
     onRemoveSavedAccount: (String) -> Unit = {},
+    isProfileLoading: Boolean = false,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -412,8 +413,13 @@ fun ProfileScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
+                        val topHandle = profile.safePublicHandle("")
                         Text(
-                            text = "@${profile.safePublicHandle("jlsn_user")}",
+                            text = when {
+                                isProfileLoading -> "…"
+                                topHandle.isNotBlank() -> "@$topHandle"
+                                else -> "—"
+                            },
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.ExtraBold,
                             color = Color.White,
@@ -611,18 +617,37 @@ fun ProfileScreen(
 
                         Spacer(Modifier.height(10.dp))
 
+                        val resolvedDisplayName = profile.safePublicDisplayName("")
+                        val resolvedHandle = profile.safePublicHandle("")
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text(
-                                text = profile.safePublicDisplayName("JLSN Member"),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            if (isProfileLoading) {
+                                CircularProgressIndicator(
+                                    color = ProfileOrange,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp).testTag("profile_loading_indicator")
+                                )
+                                Text(
+                                    text = when (selectedLanguage) {
+                                        AppLanguage.AR -> "جارٍ تحميل البيانات..."
+                                        AppLanguage.FR -> "Chargement du profil..."
+                                        AppLanguage.EN -> "Loading profile..."
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Color(0xFF9EA5B4)
+                                )
+                            } else {
+                                Text(
+                                    text = resolvedDisplayName.ifBlank { "—" },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                             if (vipActive) {
                                 Surface(
                                     color = StadiumGold.copy(alpha = 0.2f),
@@ -653,8 +678,14 @@ fun ProfileScreen(
                         ) {
                             Text(
                                 text = buildString {
-                                    append("@${profile.safePublicHandle("jlsn_user")}")
-                                    if (showSportsStats) append(" • ${strings.disciplineLabel(discipline)}")
+                                    if (resolvedHandle.isNotBlank()) {
+                                        append("@$resolvedHandle")
+                                    } else {
+                                        append("—")
+                                    }
+                                    if (showSportsStats && profile.specialty.isNotBlank()) {
+                                        append(" • ${strings.disciplineLabel(discipline)}")
+                                    }
                                 },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = ProfileOrange
@@ -715,6 +746,83 @@ fun ProfileScreen(
                                 Icon(Icons.Filled.QrCode2, contentDescription = null, tint = StadiumGoldBright, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text(strings.shareProfile, color = Color.White, maxLines = 1, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+
+                        // Direct read-only account summary from users/{uid} (no forced setup screen)
+                        Spacer(Modifier.height(10.dp))
+                        val displayEmail = userEmailForPrivacySection.ifBlank { profile.email }.ifBlank { "—" }
+                        val displayUid = profile.userId.ifBlank { currentUserId }.ifBlank { "—" }
+                        val displayBirth = profile.birthDate?.takeIf { it.isNotBlank() }
+                            ?: profile.birthYear?.toString()
+                            ?: "—"
+                        val displayGender = when (AthleteGender.fromKey(profile.gender)) {
+                            AthleteGender.MALE -> strings.genderMale
+                            AthleteGender.FEMALE -> strings.genderFemale
+                            null -> "—"
+                        }
+                        val displayHandleInfo = if (resolvedHandle.isNotBlank()) "@$resolvedHandle" else "—"
+                        val lblUsername = when (selectedLanguage) {
+                            AppLanguage.AR -> "اسم المستخدم"
+                            AppLanguage.FR -> "Nom d'utilisateur"
+                            AppLanguage.EN -> "Username"
+                        }
+                        val lblBirth = when (selectedLanguage) {
+                            AppLanguage.AR -> "تاريخ الميلاد"
+                            AppLanguage.FR -> "Date de naissance"
+                            AppLanguage.EN -> "Birth date"
+                        }
+                        val lblGender = strings.genderLabel
+                        val lblEmail = when (selectedLanguage) {
+                            AppLanguage.AR -> "البريد الإلكتروني"
+                            AppLanguage.FR -> "E-mail"
+                            AppLanguage.EN -> "Email"
+                        }
+                        Surface(
+                            color = Color(0xFF181B22),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, ProfileBorder),
+                            modifier = Modifier.fillMaxWidth().testTag("profile_account_details_card")
+                        ) {
+                            if (isProfileLoading) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = ProfileOrange,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = when (selectedLanguage) {
+                                            AppLanguage.AR -> "جارٍ جلب بيانات الحساب..."
+                                            AppLanguage.FR -> "Chargement des données..."
+                                            AppLanguage.EN -> "Fetching account details..."
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFF9EA5B4)
+                                    )
+                                }
+                            } else {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    ProfileInfoRow(lblUsername, displayHandleInfo)
+                                    ProfileInfoRow(
+                                        lblBirth,
+                                        if (!profile.ageGroup.isNullOrBlank() && displayBirth != "—") {
+                                            "$displayBirth (${profile.ageGroup})"
+                                        } else {
+                                            displayBirth
+                                        }
+                                    )
+                                    ProfileInfoRow(lblGender, displayGender)
+                                    ProfileInfoRow(lblEmail, displayEmail)
+                                    ProfileInfoRow("UID", displayUid)
+                                }
                             }
                         }
 
@@ -1342,6 +1450,30 @@ private fun StatColumn(value: String, label: String) {
             style = MaterialTheme.typography.labelSmall,
             color = Color(0xFF9EA5B4),
             maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun ProfileInfoRow(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = Color(0xFF9EA5B4)
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = value,
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

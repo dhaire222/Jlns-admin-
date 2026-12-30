@@ -318,29 +318,35 @@ class JlsnRepository(
         )
     }
 
-    suspend fun ensureAthleteProfile(language: AppLanguage): Result<Unit> {
-        val user = auth.currentUser ?: return Result.failure(IllegalStateException("Not signed in"))
+    suspend fun ensureAthleteProfile(
+        language: AppLanguage,
+        signupMeta: PendingSignupMeta? = null
+    ): Result<Unit> {
+        val user = FirebaseAuth.getInstance().currentUser
+            ?: return Result.failure(IllegalStateException("Not signed in (currentUser is null)"))
         val uid = user.uid
         val docRef = db.collection("users").document(uid)
         val privateRef = docRef.collection("private").document("info")
         return try {
             val snap = docRef.get().await()
             if (!snap.exists()) {
-                val rawName = user.displayName?.trim().takeUnless { it.isNullOrBlank() } ?: "JLSN Athlete"
-                val cleanName = rawName.take(60)
-                val baseHandle = cleanName.lowercase()
-                    .replace(Regex("[^a-z0-9_]+"), "_")
-                    .trim('_')
-                    .ifBlank { "jlsn_${uid.take(6)}" }
-                    .take(28)
+                val chosenHandle = normalizeUsername(signupMeta?.rawUsername.orEmpty())
+                    .takeIf { isValidNormalizedUsername(it) }
+                    ?: normalizeUsername(user.email?.substringBefore('@').orEmpty())
+                        .takeIf { isValidNormalizedUsername(it) }
+                    ?: "user_${uid.filter { it.isLetterOrDigit() }.take(8).lowercase()}"
+                val cleanName = user.displayName?.trim()
+                    ?.takeIf { it.isNotBlank() && !it.contains("@") }
+                    ?.take(60)
+                    ?: chosenHandle
 
                 val profilePayload = mutableMapOf<String, Any>(
                     "team" to TEAM_JLSN,
                     "userId" to uid,
                     "displayName" to cleanName,
-                    "handle" to baseHandle,
-                    "bio" to "Team JLSN Athletics",
-                    "specialty" to TrackDiscipline.SPRINT.key,
+                    "handle" to chosenHandle,
+                    "bio" to "",
+                    "specialty" to "",
                     "avatarPreset" to "flame",
                     // RBAC & VIP defaults — enforced server-side in firestore.rules create rule
                     "role" to JlsnRole.MEMBER.key,
@@ -357,7 +363,40 @@ class JlsnRepository(
                 user.email?.trim()?.takeIf { it.isNotBlank() && it.length <= 120 }?.let {
                     profilePayload["email"] = it
                 }
-                docRef.set(profilePayload).await()
+                signupMeta?.gender?.let { profilePayload["gender"] = it.key }
+                val validBirthIso = signupMeta?.birthDate?.takeIf { parseBirthDateIso(it) != null }
+                if (validBirthIso != null) {
+                    profilePayload["birthDate"] = validBirthIso
+                    val parsedYear = parseBirthDateIso(validBirthIso)?.first
+                    if (parsedYear != null) {
+                        profilePayload["birthYear"] = parsedYear
+                        computeSportsAgeGroupFromDate(validBirthIso, parsedYear)?.let {
+                            profilePayload["ageGroup"] = it
+                        }
+                    }
+                } else if (signupMeta?.birthYear != null && isValidBirthYear(signupMeta.birthYear)) {
+                    profilePayload["birthYear"] = signupMeta.birthYear
+                    computeSportsAgeGroup(signupMeta.birthYear)?.let {
+                        profilePayload["ageGroup"] = it
+                    }
+                }
+                try {
+                    docRef.set(profilePayload).await()
+                } catch (createErr: com.google.firebase.firestore.FirebaseFirestoreException) {
+                    // Fallback if deployed firestore.rules doesn't yet whitelist birthDate/birthYear/ageGroup
+                    if (createErr.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+                        android.util.Log.w(
+                            "JlsnRepository",
+                            "Create on ${docRef.path} denied with extended fields (${createErr.message}); retrying core fields"
+                        )
+                        profilePayload.remove("birthDate")
+                        profilePayload.remove("birthYear")
+                        profilePayload.remove("ageGroup")
+                        docRef.set(profilePayload).await()
+                    } else {
+                        throw createErr
+                    }
+                }
             }
 
             val privatePayload = mutableMapOf<String, Any>(
@@ -375,9 +414,12 @@ class JlsnRepository(
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
+        } catch (e: com.google.firebase.firestore.FirebaseFirestoreException) {
+            handleFirestoreError(e, OperationType.WRITE, docRef.path)
+            Result.failure(IllegalStateException("Firestore ${e.code.name} at ${docRef.path}: ${e.localizedMessage ?: e.message}", e))
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, docRef.path)
-            Result.failure(e)
+            Result.failure(IllegalStateException("Failed saving ${docRef.path}: ${e.localizedMessage ?: e::class.java.simpleName}", e))
         }
     }
 
@@ -425,22 +467,23 @@ class JlsnRepository(
         gender: AthleteGender? = null,
         birthDate: String? = null
     ): Result<Unit> {
-        var path = "users/profile"
+        val currentUser = FirebaseAuth.getInstance().currentUser
+            ?: return Result.failure(IllegalStateException("PERMISSION_DENIED: no authenticated user (auth.currentUser == null)"))
+        val uid = currentUser.uid
+        val docRef = db.collection("users").document(uid)
+        val path = docRef.path
         return try {
-            val uid = requireUserId()
-            val docRef = db.collection("users").document(uid)
-            path = docRef.path
-            val safeName = displayName.trim().ifBlank { "JLSN Athlete" }.take(60)
             val normalizedHandle = normalizeUsername(handle)
             if (!isValidNormalizedUsername(normalizedHandle)) {
                 return Result.failure(IllegalArgumentException(USERNAME_ERROR_INVALID))
             }
+            val safeName = displayName.trim().ifBlank { normalizedHandle }.take(60)
+            // Send ONLY owner-editable fields whitelisted by firestore.rules (no role, badges, VIP, postsCount, userId, team, createdAt).
             val payload = mutableMapOf<String, Any>(
                 "displayName" to safeName,
                 "handle" to normalizedHandle,
-                "handleNormalized" to normalizedHandle,
                 "bio" to bio.trim().take(220),
-                "specialty" to specialty.trim().ifBlank { TrackDiscipline.SPRINT.key }.take(40),
+                "specialty" to specialty.trim().take(40),
                 "avatarPreset" to avatarPreset.take(30),
                 "best100m" to best100m.trim().take(20),
                 "best200m" to best200m.trim().take(20),
@@ -462,24 +505,83 @@ class JlsnRepository(
             if (!avatarBase64.isNullOrBlank() && avatarBase64.length <= 420_000) {
                 payload["avatarBase64"] = avatarBase64
             }
-            // Server/DB uniqueness guard: reserves usernames/{normalizedHandle} atomically and
-            // releases the previous handle document only if owned by this UID.
-            val reserveResult = UsernameRegistry.reserveUsernameAtomic(
-                db = db,
-                uid = uid,
-                newRawUsername = normalizedHandle,
-                profilePatch = payload,
-                useSetMergeForUser = false
-            )
-            if (reserveResult.isFailure) {
-                return Result.failure(reserveResult.exceptionOrNull() ?: IllegalStateException(USERNAME_ERROR_TAKEN))
+
+            // Write directly to users/{currentUid} first so a missing /usernames rule never blocks saving the user's profile.
+            try {
+                docRef.update(payload).await()
+            } catch (updateErr: com.google.firebase.firestore.FirebaseFirestoreException) {
+                when (updateErr.code) {
+                    com.google.firebase.firestore.FirebaseFirestoreException.Code.NOT_FOUND -> {
+                        val createDoc = payload.toMutableMap().apply {
+                            put("team", TEAM_JLSN)
+                            put("userId", uid)
+                            put("postsCount", 0L)
+                            put("createdAt", FieldValue.serverTimestamp())
+                        }
+                        currentUser.email?.trim()?.takeIf { it.isNotBlank() && it.length <= 120 }?.let {
+                            createDoc["email"] = it
+                        }
+                        docRef.set(createDoc).await()
+                    }
+                    com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED -> {
+                        if (payload.containsKey("birthDate") || payload.containsKey("birthYear") || payload.containsKey("ageGroup")) {
+                            val coreOnly = payload.toMutableMap().apply {
+                                remove("birthDate")
+                                remove("birthYear")
+                                remove("ageGroup")
+                            }
+                            try {
+                                docRef.update(coreOnly).await()
+                                return Result.failure(
+                                    IllegalStateException(
+                                        "PERMISSION_DENIED at $path for birthDate/birthYear/ageGroup — deploy updated firestore.rules (other fields saved)."
+                                    )
+                                )
+                            } catch (inner: Exception) {
+                                throw updateErr
+                            }
+                        } else {
+                            throw updateErr
+                        }
+                    }
+                    else -> throw updateErr
+                }
+            }
+
+            // Best-effort atomic reservation in usernames/{normalizedHandle} (does not block profile save if rule isn't deployed yet).
+            try {
+                UsernameRegistry.reserveUsernameAtomic(
+                    db = db,
+                    uid = uid,
+                    newRawUsername = normalizedHandle,
+                    profilePatch = emptyMap(),
+                    useSetMergeForUser = true
+                )
+            } catch (reserveErr: Exception) {
+                android.util.Log.w(
+                    "JlsnRepository",
+                    "Optional username index reserve skipped for usernames/$normalizedHandle: ${reserveErr.localizedMessage}"
+                )
             }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
+        } catch (e: com.google.firebase.firestore.FirebaseFirestoreException) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(
+                IllegalStateException(
+                    "Firestore ${e.code.name} at $path: ${e.localizedMessage ?: e.message}",
+                    e
+                )
+            )
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
+            Result.failure(
+                IllegalStateException(
+                    "Failed updating $path: ${e.localizedMessage ?: e::class.java.simpleName}",
+                    e
+                )
+            )
         }
     }
 

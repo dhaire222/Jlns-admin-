@@ -56,6 +56,7 @@ import com.example.ui.theme.LaneTeal
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
 
 private val AuthSheetBg = Color(0xFF181B22)
 private val AuthSheetBorder = Color(0xFF262A34)
@@ -340,8 +341,9 @@ fun CompleteUsernameDialog(
 }
 
 /**
- * Coordinates post-authentication atomic username reservation + Gender/BirthYear persistence
- * outside MainActivity so JlsnAuthenticatedShell stays compact.
+ * Persists Sign-Up metadata (username, birthDate, birthYear, ageGroup, gender, email)
+ * directly to `users/{currentUid}` immediately after auth — WITHOUT popping a mandatory
+ * setup/reset screen when logging in or opening the Profile tab.
  */
 @Composable
 fun SignupMetadataCoordinator(
@@ -356,83 +358,117 @@ fun SignupMetadataCoordinator(
     isProfileLoaded: Boolean,
     pendingMeta: com.example.data.PendingSignupMeta?,
     authStrings: AuthEnhancementStrings,
-    onConsumeMeta: () -> Unit
+    onConsumeMeta: () -> Unit,
+    onError: (String) -> Unit = {}
 ) {
-    var showCompleteDialog by remember(currentUserId) { mutableStateOf(false) }
-    var suggestedHandle by remember(currentUserId) { mutableStateOf("") }
-    var fallbackGender by remember(currentUserId) { mutableStateOf<AthleteGender?>(null) }
-    var fallbackBirthDate by remember(currentUserId) { mutableStateOf<String?>(null) }
-    var fallbackBirthYear by remember(currentUserId) { mutableStateOf<Int?>(null) }
-
-    LaunchedEffect(pendingMeta, isProfileLoaded, currentUserId) {
+    LaunchedEffect(pendingMeta, currentUserId) {
         val meta = pendingMeta ?: return@LaunchedEffect
-        if (!isProfileLoaded) return@LaunchedEffect
+        val authUser = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser
+        if (authUser == null || authUser.uid != currentUserId) {
+            onConsumeMeta()
+            return@LaunchedEffect
+        }
 
-        val profilePatch = mutableMapOf<String, Any>()
-        meta.gender?.let { profilePatch["gender"] = it.key }
+        val docRef = firestoreDb.collection("users").document(authUser.uid)
+        val candidateHandle = normalizeUsername(meta.rawUsername)
         val validBirthIso = meta.birthDate?.takeIf { com.example.data.parseBirthDateIso(it) != null }
-        if (validBirthIso != null) {
-            profilePatch["birthDate"] = validBirthIso
-        }
         val effectiveYear = com.example.data.parseBirthDateIso(validBirthIso)?.first ?: meta.birthYear
+
+        val updatePatch = mutableMapOf<String, Any>()
+        if (isValidNormalizedUsername(candidateHandle)) {
+            updatePatch["handle"] = candidateHandle
+            if (currentHandle.isBlank()) {
+                updatePatch["displayName"] = authUser.displayName?.trim()
+                    ?.takeIf { it.isNotBlank() && !it.contains("@") }
+                    ?.take(60)
+                    ?: candidateHandle
+            }
+        }
+        meta.gender?.let { updatePatch["gender"] = it.key }
+        if (validBirthIso != null) {
+            updatePatch["birthDate"] = validBirthIso
+        }
         if (isValidBirthYear(effectiveYear) && effectiveYear != null) {
-            profilePatch["birthYear"] = effectiveYear
+            updatePatch["birthYear"] = effectiveYear
             com.example.data.computeSportsAgeGroupFromDate(validBirthIso, effectiveYear)?.let {
-                profilePatch["ageGroup"] = it
+                updatePatch["ageGroup"] = it
             }
         }
 
-        val candidate = normalizeUsername(meta.rawUsername)
-        if (isValidNormalizedUsername(candidate)) {
-            val res = UsernameRegistry.reserveUsernameAtomic(
-                db = firestoreDb,
-                uid = currentUserId,
-                newRawUsername = candidate,
-                profilePatch = profilePatch,
-                useSetMergeForUser = true
-            )
-            onConsumeMeta()
-            if (res.isFailure) {
-                suggestedHandle = ""
-                fallbackGender = meta.gender ?: AthleteGender.fromKey(currentGenderKey)
-                fallbackBirthDate = validBirthIso ?: currentBirthDate
-                fallbackBirthYear = effectiveYear ?: currentBirthYear
-                showCompleteDialog = true
-            }
-        } else if (meta.isGoogleFlow) {
-            val alreadyReserved = UsernameRegistry.hasReservedUsername(
-                db = firestoreDb,
-                uid = currentUserId,
-                currentHandle = currentHandle
-            )
-            onConsumeMeta()
-            if (!alreadyReserved) {
-                val baseSuggestion = currentHandle.ifBlank {
-                    currentEmail.substringBefore('@')
+        if (updatePatch.isNotEmpty()) {
+            updatePatch["updatedAt"] = com.google.firebase.firestore.FieldValue.serverTimestamp()
+            try {
+                val snap = docRef.get().await()
+                if (snap.exists()) {
+                    docRef.update(updatePatch).await()
+                } else {
+                    val safeHandle = candidateHandle.takeIf { isValidNormalizedUsername(it) }
+                        ?: normalizeUsername(authUser.email?.substringBefore('@').orEmpty())
+                            .takeIf { isValidNormalizedUsername(it) }
+                        ?: "user_${authUser.uid.filter { it.isLetterOrDigit() }.take(8).lowercase()}"
+                    val createDoc = updatePatch.toMutableMap().apply {
+                        put("team", "JLSN")
+                        put("userId", authUser.uid)
+                        put("handle", safeHandle)
+                        putIfAbsent(
+                            "displayName",
+                            authUser.displayName?.trim()?.takeIf { it.isNotBlank() && !it.contains("@") }?.take(60)
+                                ?: safeHandle
+                        )
+                        put("bio", "")
+                        put("specialty", "")
+                        put("avatarPreset", "flame")
+                        put("role", "member")
+                        put("blueBadge", false)
+                        put("isVerified", false)
+                        put("verifiedBadge", false)
+                        put("profileVerificationStatus", "unverified")
+                        put("featureOverrides", emptyMap<String, Boolean>())
+                        put("vipStatus", "none")
+                        put("postsCount", 0L)
+                        put("createdAt", com.google.firebase.firestore.FieldValue.serverTimestamp())
+                    }
+                    authUser.email?.trim()?.takeIf { it.isNotBlank() && it.length <= 120 }?.let {
+                        createDoc["email"] = it
+                    }
+                    docRef.set(createDoc).await()
                 }
-                suggestedHandle = normalizeUsername(baseSuggestion).take(24)
-                fallbackGender = meta.gender ?: AthleteGender.fromKey(currentGenderKey)
-                fallbackBirthDate = validBirthIso ?: currentBirthDate
-                fallbackBirthYear = effectiveYear ?: currentBirthYear
-                showCompleteDialog = true
-            }
-        } else {
-            onConsumeMeta()
-        }
-    }
 
-    if (showCompleteDialog) {
-        CompleteUsernameDialog(
-            firestoreDb = firestoreDb,
-            uid = currentUserId,
-            initialSuggestion = suggestedHandle,
-            initialGender = fallbackGender,
-            initialBirthDate = fallbackBirthDate,
-            initialBirthYear = fallbackBirthYear,
-            language = language,
-            authStrings = authStrings,
-            onCompleted = { showCompleteDialog = false }
-        )
+                // Best-effort secondary index reservation in /usernames/{handle} without blocking login
+                if (isValidNormalizedUsername(candidateHandle)) {
+                    runCatching {
+                        UsernameRegistry.reserveUsernameAtomic(
+                            db = firestoreDb,
+                            uid = authUser.uid,
+                            newRawUsername = candidateHandle,
+                            profilePatch = emptyMap(),
+                            useSetMergeForUser = true
+                        )
+                    }
+                }
+            } catch (e: com.google.firebase.firestore.FirebaseFirestoreException) {
+                if (e.code == com.google.firebase.firestore.FirebaseFirestoreException.Code.PERMISSION_DENIED &&
+                    (updatePatch.containsKey("birthDate") || updatePatch.containsKey("birthYear") || updatePatch.containsKey("ageGroup"))
+                ) {
+                    val coreOnly = updatePatch.toMutableMap().apply {
+                        remove("birthDate")
+                        remove("birthYear")
+                        remove("ageGroup")
+                    }
+                    runCatching {
+                        if (coreOnly.size > 1) {
+                            docRef.update(coreOnly).await()
+                        }
+                    }
+                    onError("PERMISSION_DENIED at ${docRef.path} (birthDate/birthYear/ageGroup not yet allowed in firestore.rules)")
+                } else {
+                    onError("Firestore ${e.code.name} at ${docRef.path}: ${e.localizedMessage ?: e.message}")
+                }
+            } catch (e: Exception) {
+                onError("Failed saving ${docRef.path}: ${e.localizedMessage ?: e::class.java.simpleName}")
+            }
+        }
+        onConsumeMeta()
     }
 }
 

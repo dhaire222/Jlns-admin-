@@ -670,8 +670,10 @@ private fun JlsnAuthenticatedShell(
     val athletesMap = remember(athletes) {
         athletes.associateBy { it.userId.ifBlank { it.id } }
     }
+    val isProfileLoading = (athletesState is UiState.Loading) ||
+        (athletesState is UiState.Success && !athletesMap.containsKey(currentUserId) && athletes.isEmpty())
     val currentAthlete = athletesMap[currentUserId]
-        ?: AthleteProfile(id = currentUserId, userId = currentUserId, displayName = "JLSN Athlete")
+        ?: AthleteProfile(id = currentUserId, userId = currentUserId, displayName = "", handle = "", bio = "", specialty = "")
 
     LaunchedEffect(currentUserId, currentAthlete.displayName, currentAthlete.handle, currentAthlete.avatarPreset) {
         val fbUser = firebaseAuth.currentUser
@@ -680,7 +682,7 @@ private fun JlsnAuthenticatedShell(
             com.example.data.SavedAccountEntry(
                 uid = currentUserId,
                 email = fbUser?.email.orEmpty().ifBlank { currentAthlete.email },
-                displayName = currentAthlete.safePublicDisplayName("JLSN Member"),
+                displayName = currentAthlete.safePublicDisplayName(""),
                 handle = currentAthlete.safePublicHandle(""),
                 avatarPreset = currentAthlete.avatarPreset.ifBlank { "flame" },
                 provider = provider,
@@ -1061,7 +1063,10 @@ private fun JlsnAuthenticatedShell(
         isProfileLoaded = currentAthlete.userId == currentUserId,
         pendingMeta = pendingSignupMeta,
         authStrings = authEnhancementStrings,
-        onConsumeMeta = onConsumeSignupMeta
+        onConsumeMeta = onConsumeSignupMeta,
+        onError = { errMsg ->
+            scope.launch { snackbarHostState.showSnackbar(errMsg) }
+        }
     )
 
     LaunchedEffect(isAdminEmail, showTeamTab, currentTab) {
@@ -1743,6 +1748,7 @@ private fun JlsnAuthenticatedShell(
 
                             JlsnTab.PROFILE -> ProfileScreen(
                                 profile = currentAthlete,
+                                isProfileLoading = isProfileLoading,
                                 postsState = postsState,
                                 savedIds = savedIds,
                                 savedFolders = savedFolders,

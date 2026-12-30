@@ -265,9 +265,20 @@ class JlsnViewModel(
             ?: AthleteProfile(
                 id = currentUserId,
                 userId = currentUserId,
-                displayName = "JLSN Athlete",
-                handle = "jlsn_athlete"
+                displayName = "",
+                handle = "",
+                bio = "",
+                specialty = ""
             )
+    }
+
+    fun ensureProfileWithMeta(language: AppLanguage, meta: com.example.data.PendingSignupMeta) {
+        viewModelScope.launch {
+            repository.ensureAthleteProfile(language, meta)
+                .onFailure { err ->
+                    _toastMessage.value = err.message ?: err.localizedMessage ?: "Profile save failed"
+                }
+        }
     }
 
     fun onLanguageSynced(language: AppLanguage) {
