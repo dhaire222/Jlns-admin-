@@ -295,8 +295,8 @@ class CallsRepository(
         }
     }
 
-    suspend fun leaveOrEndCall(callId: String, uid: String, forceEndForAll: Boolean = false): Result<Unit> =
-        try {
+    suspend fun leaveOrEndCall(callId: String, uid: String, forceEndForAll: Boolean = false): Result<Unit> {
+        return try {
             val docRef = callsCollection.document(callId)
             val txTask = db.runTransaction { tx ->
                 val snap = tx.get(docRef)
@@ -322,10 +322,13 @@ class CallsRepository(
                 null
             }
             txTask.await()
-            Result.success(Unit)
+            val ok: Result<Unit> = Result.success(Unit)
+            ok
         } catch (e: Exception) {
-            Result.failure(wrapCallError("leaveOrEndCall", e))
+            val err: Result<Unit> = Result.failure(wrapCallError("leaveOrEndCall", e))
+            err
         }
+    }
 
     fun observeCall(callId: String): Flow<CallSessionDoc?> = callbackFlow {
         if (callId.isBlank()) {
