@@ -295,7 +295,11 @@ class CallsRepository(
         }
     }
 
-    suspend fun leaveOrEndCall(callId: String, uid: String, forceEndForAll: Boolean = false): Result<Unit> {
+    suspend fun leaveOrEndCall(
+        callId: String,
+        uid: String,
+        forceEndForAll: Boolean = false
+    ): kotlin.Result<Unit> {
         return try {
             val docRef = callsCollection.document(callId)
             val snap = docRef.get().await()
@@ -319,9 +323,9 @@ class CallsRepository(
                 }
                 docRef.update(updates).await()
             }
-            Result.success(Unit)
+            kotlin.Result.success(Unit)
         } catch (e: Exception) {
-            Result.failure(wrapCallError("leaveOrEndCall", e))
+            kotlin.Result.failure(wrapCallError("leaveOrEndCall", e))
         }
     }
 
