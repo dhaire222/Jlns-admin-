@@ -81,6 +81,12 @@ import com.example.ui.theme.HeartRed
 import com.example.ui.theme.LaneTeal
 import com.example.ui.theme.StadiumGold
 
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.OutlinedTextField
+
 @Composable
 fun ReelsScreen(
     strings: ReelsAndDhaivStrings,
@@ -94,6 +100,7 @@ fun ReelsScreen(
     athletes: List<AthleteProfile> = emptyList(),
     conversations: List<Conversation> = emptyList(),
     adminUids: Set<String> = emptySet(),
+    blockedUids: Set<String> = emptySet(),
     initialReelId: String? = null,
     deletedReelIds: Set<String> = emptySet(),
     fallbackSharedReel: ReelItem? = null,
@@ -118,12 +125,23 @@ fun ReelsScreen(
     val finalStrings = remember(lang) { com.example.localization.finalPackageStringsFor(lang) }
     val px = remember(lang) { com.example.localization.profileExperienceStringsFor(lang) }
 
-    val displayedReels = remember(reels, fallbackSharedReel) {
+    val cs = remember(lang) { com.example.localization.chatAndSessionStringsFor(lang) }
+    var searchQuery by remember { mutableStateOf("") }
+
+    val baseReels = remember(reels, fallbackSharedReel) {
         if (fallbackSharedReel != null && reels.none { it.id == fallbackSharedReel.id }) {
             listOf(fallbackSharedReel) + reels
         } else {
             reels
         }
+    }
+    val hashtagSuggestions = remember(baseReels, blockedUids) {
+        com.example.data.extractHashtagsFromReels(
+            baseReels.filter { !blockedUids.contains(it.resolvedAuthorUid) }
+        )
+    }
+    val displayedReels = remember(baseReels, searchQuery, blockedUids) {
+        com.example.data.filterReelsByQuery(baseReels, searchQuery, blockedUids)
     }
 
     val initialIdx = remember(displayedReels, initialReelId) {
@@ -248,6 +266,51 @@ fun ReelsScreen(
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
+            // Compact text & #hashtag search bar
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text(cs.reelsSearchHint) },
+                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    trailingIcon = {
+                        if (searchQuery.isNotBlank()) {
+                            IconButton(
+                                onClick = { searchQuery = "" },
+                                modifier = Modifier.testTag("reels_search_clear_btn")
+                            ) {
+                                Icon(Icons.Filled.Close, contentDescription = cs.reelsClearSearch, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("reels_search_input")
+                )
+                if (hashtagSuggestions.isNotEmpty()) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(hashtagSuggestions, key = { it }) { tag ->
+                            val selected = searchQuery.trim().equals(tag, ignoreCase = true)
+                            FilterChip(
+                                selected = selected,
+                                onClick = { searchQuery = if (selected) "" else tag },
+                                label = { Text(tag, style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier.testTag("reel_hashtag_chip_$tag")
+                            )
+                        }
+                    }
+                }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
             LazyColumn(
                 state = listState,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -261,16 +324,29 @@ fun ReelsScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Text(strings.reelEmpty, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                            Text(strings.reelCompressionNote, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Button(
-                                onClick = {
-                                    onClearUploadError()
-                                    showCreateDialog = true
-                                },
-                                modifier = Modifier.height(48.dp)
-                            ) {
-                                Text(strings.addReelTitle)
+                            Text(
+                                text = if (searchQuery.isNotBlank()) cs.reelsSearchEmpty else strings.reelEmpty,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (searchQuery.isNotBlank()) {
+                                OutlinedButton(
+                                    onClick = { searchQuery = "" },
+                                    modifier = Modifier.height(48.dp)
+                                ) {
+                                    Text(cs.reelsClearSearch)
+                                }
+                            } else {
+                                Text(strings.reelCompressionNote, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Button(
+                                    onClick = {
+                                        onClearUploadError()
+                                        showCreateDialog = true
+                                    },
+                                    modifier = Modifier.height(48.dp)
+                                ) {
+                                    Text(strings.addReelTitle)
+                                }
                             }
                         }
                     }
@@ -492,6 +568,7 @@ fun ReelsScreen(
             athletes = athletes,
             conversations = conversations,
             adminUids = adminUids,
+            blockedUids = blockedUids,
             onSelectRecipient = { peerUid, peerName ->
                 onShareReelToUser(target, peerUid, peerName)
                 shareTargetReel = null

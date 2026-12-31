@@ -64,6 +64,11 @@ class PreferencesRepository(private val context: Context) {
     private val keyActivityIndicatorEnabled = booleanPreferencesKey("activity_indicator_enabled")
     // Teams Command Center Sticky State (picode unlock session stays strictly in memory)
     private val keyTeamsCommandStateRaw = stringPreferencesKey("teams_command_state_raw")
+    // Chat enhancements & active sessions sticky storage
+    private val keyPinnedMessagesRaw = stringPreferencesKey("sticky_pinned_messages_raw")
+    private val keyMutedUntilRaw = stringPreferencesKey("sticky_muted_until_raw")
+    private val keyDeletedMsgIdsRaw = stringPreferencesKey("sticky_deleted_msg_ids_raw")
+    private val keyRegisteredSessionsRaw = stringPreferencesKey("sticky_registered_sessions_raw")
 
     val languageFlow: Flow<AppLanguage> = context.jlsnPrefsDataStore.data.map { prefs ->
         AppLanguage.fromCode(prefs[keyLanguage])
@@ -256,6 +261,22 @@ class PreferencesRepository(private val context: Context) {
 
     val teamsCommandStateRawFlow: Flow<String> = context.jlsnPrefsDataStore.data.map { prefs ->
         prefs[keyTeamsCommandStateRaw].orEmpty()
+    }
+
+    val pinnedMessagesRawFlow: Flow<String> = context.jlsnPrefsDataStore.data.map { prefs ->
+        prefs[keyPinnedMessagesRaw].orEmpty()
+    }
+
+    val mutedUntilRawFlow: Flow<String> = context.jlsnPrefsDataStore.data.map { prefs ->
+        prefs[keyMutedUntilRaw].orEmpty()
+    }
+
+    val deletedMsgIdsFlow: Flow<Set<String>> = context.jlsnPrefsDataStore.data.map { prefs ->
+        prefs[keyDeletedMsgIdsRaw].orEmpty().split(",").map { it.trim() }.filter { it.isNotBlank() }.toSet()
+    }
+
+    val registeredSessionsRawFlow: Flow<String> = context.jlsnPrefsDataStore.data.map { prefs ->
+        prefs[keyRegisteredSessionsRaw].orEmpty()
     }
 
     suspend fun setLanguage(language: AppLanguage) {
@@ -484,5 +505,85 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun saveTeamsCommandStateRaw(raw: String) {
         context.jlsnPrefsDataStore.edit { it[keyTeamsCommandStateRaw] = raw }
+    }
+
+    suspend fun setPinnedMessage(chatKey: String, ref: com.example.data.PinnedMessageRef) {
+        context.jlsnPrefsDataStore.edit { prefs ->
+            val current = com.example.data.ChatStickyCodec.decodePinnedMap(prefs[keyPinnedMessagesRaw].orEmpty()).toMutableMap()
+            current[chatKey] = ref
+            prefs[keyPinnedMessagesRaw] = com.example.data.ChatStickyCodec.encodePinnedMap(current)
+        }
+    }
+
+    suspend fun clearPinnedMessage(chatKey: String) {
+        context.jlsnPrefsDataStore.edit { prefs ->
+            val current = com.example.data.ChatStickyCodec.decodePinnedMap(prefs[keyPinnedMessagesRaw].orEmpty()).toMutableMap()
+            current.remove(chatKey)
+            prefs[keyPinnedMessagesRaw] = com.example.data.ChatStickyCodec.encodePinnedMap(current)
+        }
+    }
+
+    suspend fun setMuteDuration(chatKey: String, option: com.example.data.MuteDurationOption, nowMs: Long = System.currentTimeMillis()) {
+        context.jlsnPrefsDataStore.edit { prefs ->
+            val current = com.example.data.ChatStickyCodec.decodeMuteMap(prefs[keyMutedUntilRaw].orEmpty()).toMutableMap()
+            current[chatKey] = if (option.durationMs < 0L) -1L else nowMs + option.durationMs
+            prefs[keyMutedUntilRaw] = com.example.data.ChatStickyCodec.encodeMuteMap(current)
+            val mutedSet = prefs[keyMutedUidsRaw].orEmpty().split(",").map { it.trim() }.filter { it.isNotBlank() }.toMutableSet()
+            mutedSet.add(chatKey)
+            prefs[keyMutedUidsRaw] = mutedSet.joinToString(",")
+        }
+    }
+
+    suspend fun unmuteChat(chatKey: String) {
+        context.jlsnPrefsDataStore.edit { prefs ->
+            val current = com.example.data.ChatStickyCodec.decodeMuteMap(prefs[keyMutedUntilRaw].orEmpty()).toMutableMap()
+            current.remove(chatKey)
+            prefs[keyMutedUntilRaw] = com.example.data.ChatStickyCodec.encodeMuteMap(current)
+            val mutedSet = prefs[keyMutedUidsRaw].orEmpty().split(",").map { it.trim() }.filter { it.isNotBlank() }.toMutableSet()
+            mutedSet.remove(chatKey)
+            prefs[keyMutedUidsRaw] = mutedSet.joinToString(",")
+        }
+    }
+
+    suspend fun markMessageDeleted(messageId: String) {
+        if (messageId.isBlank()) return
+        context.jlsnPrefsDataStore.edit { prefs ->
+            val current = prefs[keyDeletedMsgIdsRaw].orEmpty().split(",").map { it.trim() }.filter { it.isNotBlank() }.toMutableList()
+            if (!current.contains(messageId)) current.add(messageId)
+            val bounded = if (current.size > 300) current.takeLast(300) else current
+            prefs[keyDeletedMsgIdsRaw] = bounded.joinToString(",")
+        }
+    }
+
+    suspend fun ensureCurrentSessionRegistered(currentSessionId: String) {
+        context.jlsnPrefsDataStore.edit { prefs ->
+            val list = com.example.data.ChatStickyCodec.decodeSessions(prefs[keyRegisteredSessionsRaw].orEmpty(), currentSessionId).toMutableList()
+            val now = System.currentTimeMillis()
+            val idx = list.indexOfFirst { it.sessionId == currentSessionId }
+            val updated = com.example.data.RegisteredDeviceSession(
+                sessionId = currentSessionId,
+                deviceName = com.example.data.ChatStickyCodec.currentDeviceLabel(),
+                lastActiveMs = now,
+                isCurrent = true
+            )
+            if (idx >= 0) list[idx] = updated else list.add(0, updated)
+            prefs[keyRegisteredSessionsRaw] = com.example.data.ChatStickyCodec.encodeSessions(list)
+        }
+    }
+
+    suspend fun revokeOtherSessions(currentSessionId: String) {
+        val now = System.currentTimeMillis()
+        context.jlsnPrefsDataStore.edit { prefs ->
+            val keepOnlyCurrent = listOf(
+                com.example.data.RegisteredDeviceSession(
+                    sessionId = currentSessionId,
+                    deviceName = com.example.data.ChatStickyCodec.currentDeviceLabel(),
+                    lastActiveMs = now,
+                    isCurrent = true
+                )
+            )
+            prefs[keyRegisteredSessionsRaw] = com.example.data.ChatStickyCodec.encodeSessions(keepOnlyCurrent)
+            prefs[keySessionsRevokedAtMs] = now.toString()
+        }
     }
 }

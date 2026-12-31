@@ -83,6 +83,24 @@ import com.example.ui.components.CoachVerifiedBadge
 import com.example.ui.components.VerifiedJlsnBadge
 import com.example.ui.components.formatRelativeTime
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.GroupAdd
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.NotificationsOff
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.foundation.layout.offset
+import kotlin.math.roundToInt
+
 @Composable
 fun MessagesScreen(
     conversationsState: UiState<List<Conversation>>,
@@ -94,6 +112,7 @@ fun MessagesScreen(
     onSelectPeer: (String) -> Unit,
     onBackFromChat: () -> Unit,
     onSendMessage: (peerUid: String, peerName: String, text: String) -> Unit,
+    onSendMessageWithReply: ((peerUid: String, peerName: String, text: String, replyTo: com.example.data.MessageReplyRef?) -> Unit)? = null,
     onDeleteMessage: (conversationId: String, messageId: String) -> Unit,
     onReportMessage: (DirectMessage, peerName: String, reason: String) -> Unit = { _, _, _ -> },
     apexCustomization: com.example.ui.components.ApexCustomizationState = com.example.ui.components.ApexCustomizationState(),
@@ -108,9 +127,20 @@ fun MessagesScreen(
     onChangeMediaQuality: (String) -> Unit = {},
     onOpenPeerProfile: ((String) -> Unit)? = null,
     deletedReelIds: Set<String> = emptySet(),
+    deletedMsgIds: Set<String> = emptySet(),
+    pinnedMessages: Map<String, com.example.data.PinnedMessageRef> = emptyMap(),
+    mutedUntilMap: Map<String, Long> = emptyMap(),
+    blockedUids: Set<String> = emptySet(),
+    onPinMessage: (chatKey: String, ref: com.example.data.PinnedMessageRef) -> Unit = { _, _ -> },
+    onUnpinMessage: (chatKey: String) -> Unit = {},
+    onMuteChat: (chatKey: String, option: com.example.data.MuteDurationOption) -> Unit = { _, _ -> },
+    onUnmuteChat: (chatKey: String) -> Unit = {},
+    onToggleBlockUser: (peerUid: String) -> Unit = {},
     onOpenSharedReel: (DirectMessage) -> Unit = {},
     onMarkSeen: (conversationId: String, messageIds: List<String>) -> Unit = { _, _ -> },
     onShowToast: (String) -> Unit = {},
+    onOpenGroupCall: (() -> Unit)? = null,
+    onStartDirectCall: ((peerUid: String, mode: com.example.data.CallMode) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     BackHandler {
@@ -146,6 +176,7 @@ fun MessagesScreen(
                 onSelectPeer = onSelectPeer,
                 jlnsPlusActive = jlnsPlusActive,
                 ghostChatEnabled = ghostChatEnabled,
+                onOpenGroupCall = onOpenGroupCall,
                 onClose = onDismiss
             )
         } else {
@@ -155,7 +186,9 @@ fun MessagesScreen(
                     ?.firstOrNull { it.participantUids.contains(activePeerUid) }
                     ?.participantNames?.get(activePeerUid)
                 ?: "JLSN Athlete"
+            val chatKey = com.example.data.JlsnRepository.conversationIdFor(currentUserId, activePeerUid)
             DirectChatView(
+                chatKey = chatKey,
                 peerUid = activePeerUid,
                 peerName = peerName,
                 peer = peer,
@@ -163,7 +196,14 @@ fun MessagesScreen(
                 messagesState = messagesState,
                 currentUserId = currentUserId,
                 onBack = onBackFromChat,
-                onSendMessage = { text -> onSendMessage(activePeerUid, peerName, text) },
+                onSendMessage = { text, replyTo ->
+                    if (onSendMessageWithReply != null) {
+                        onSendMessageWithReply(activePeerUid, peerName, text, replyTo)
+                    } else {
+                        val encoded = com.example.data.ReplyMessageCodec.encode(replyTo, text)
+                        onSendMessage(activePeerUid, peerName, encoded)
+                    }
+                },
                 onDeleteMessage = onDeleteMessage,
                 onReportMessage = { msg, reason -> onReportMessage(msg, peerName, reason) },
                 apexCustomization = apexCustomization,
@@ -177,9 +217,19 @@ fun MessagesScreen(
                 onChangeMediaQuality = onChangeMediaQuality,
                 onOpenPeerProfile = onOpenPeerProfile?.let { cb -> { cb(activePeerUid) } },
                 deletedReelIds = deletedReelIds,
+                deletedMsgIds = deletedMsgIds,
+                pinnedMessage = pinnedMessages[chatKey],
+                isMuted = com.example.data.ChatStickyCodec.isMutedNow(mutedUntilMap, chatKey),
+                isBlocked = blockedUids.contains(activePeerUid),
+                onPinMessage = { ref -> onPinMessage(chatKey, ref) },
+                onUnpinMessage = { onUnpinMessage(chatKey) },
+                onMuteChat = { opt -> onMuteChat(chatKey, opt) },
+                onUnmuteChat = { onUnmuteChat(chatKey) },
+                onToggleBlockUser = { onToggleBlockUser(activePeerUid) },
                 onOpenSharedReel = onOpenSharedReel,
                 onMarkSeen = onMarkSeen,
-                onShowToast = onShowToast
+                onShowToast = onShowToast,
+                onStartDirectCall = onStartDirectCall?.let { cb -> { mode -> cb(activePeerUid, mode) } }
             )
         }
     }
@@ -195,10 +245,12 @@ private fun ConversationsInbox(
     onSelectPeer: (String) -> Unit,
     jlnsPlusActive: Boolean = false,
     ghostChatEnabled: Boolean = false,
+    onOpenGroupCall: (() -> Unit)? = null,
     onClose: () -> Unit
 ) {
     val strings = LocalAppStrings.current
     val jpStrings = remember(strings.language) { com.example.localization.jlnsPlusStringsFor(strings.language) }
+    val callStrings = remember(strings.language) { com.example.localization.callStringsFor(strings.language) }
     var ghostPreviewPair by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -222,8 +274,21 @@ private fun ConversationsInbox(
             Text(
                 text = strings.messagesTitle,
                 style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f)
             )
+            if (onOpenGroupCall != null) {
+                IconButton(
+                    onClick = onOpenGroupCall,
+                    modifier = Modifier.testTag("messages_group_call_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.GroupAdd,
+                        contentDescription = callStrings.groupCallBtn,
+                        tint = com.example.ui.theme.StadiumGold
+                    )
+                }
+            }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
@@ -383,7 +448,7 @@ private fun ConversationsInbox(
                                     }
                                     Spacer(Modifier.height(2.dp))
                                     Text(
-                                        text = "$previewPrefix${conv.lastMessage}",
+                                        text = "$previewPrefix${com.example.data.ReplyMessageCodec.decode(conv.lastMessage).bodyText}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
@@ -431,8 +496,10 @@ private fun ConversationsInbox(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DirectChatView(
+    chatKey: String,
     peerUid: String,
     peerName: String,
     peer: AthleteProfile?,
@@ -440,7 +507,7 @@ private fun DirectChatView(
     messagesState: UiState<List<DirectMessage>>,
     currentUserId: String,
     onBack: () -> Unit,
-    onSendMessage: (String) -> Unit,
+    onSendMessage: (String, com.example.data.MessageReplyRef?) -> Unit,
     onDeleteMessage: (conversationId: String, messageId: String) -> Unit,
     onReportMessage: (DirectMessage, String) -> Unit = { _, _ -> },
     apexCustomization: com.example.ui.components.ApexCustomizationState = com.example.ui.components.ApexCustomizationState(),
@@ -454,28 +521,59 @@ private fun DirectChatView(
     onChangeMediaQuality: (String) -> Unit = {},
     onOpenPeerProfile: (() -> Unit)? = null,
     deletedReelIds: Set<String> = emptySet(),
+    deletedMsgIds: Set<String> = emptySet(),
+    pinnedMessage: com.example.data.PinnedMessageRef? = null,
+    isMuted: Boolean = false,
+    isBlocked: Boolean = false,
+    onPinMessage: (com.example.data.PinnedMessageRef) -> Unit = {},
+    onUnpinMessage: () -> Unit = {},
+    onMuteChat: (com.example.data.MuteDurationOption) -> Unit = {},
+    onUnmuteChat: () -> Unit = {},
+    onToggleBlockUser: () -> Unit = {},
     onOpenSharedReel: (DirectMessage) -> Unit = {},
     onMarkSeen: (conversationId: String, messageIds: List<String>) -> Unit = { _, _ -> },
-    onShowToast: (String) -> Unit = {}
+    onShowToast: (String) -> Unit = {},
+    onStartDirectCall: ((com.example.data.CallMode) -> Unit)? = null
 ) {
     val strings = LocalAppStrings.current
     val finalStrings = remember(strings.language) { com.example.localization.finalPackageStringsFor(strings.language) }
     val updStrings = remember(strings.language) { com.example.localization.updatePackageStringsFor(strings.language) }
     val px = remember(strings.language) { com.example.localization.profileExperienceStringsFor(strings.language) }
+    val cs = remember(strings.language) { com.example.localization.chatAndSessionStringsFor(strings.language) }
     var draft by remember(peerUid) { mutableStateOf("") }
+    var replyTarget by remember(peerUid) { mutableStateOf<com.example.data.MessageReplyRef?>(null) }
+    var actionTargetMsg by remember { mutableStateOf<DirectMessage?>(null) }
     var reportTargetMsg by remember { mutableStateOf<DirectMessage?>(null) }
     var deleteTargetMsg by remember { mutableStateOf<DirectMessage?>(null) }
     var showVoiceRecorder by remember(peerUid) { mutableStateOf(false) }
     var showSongDialog by remember(peerUid) { mutableStateOf(false) }
     var showWallpaperMenu by remember { mutableStateOf(false) }
     var showQualityMenu by remember { mutableStateOf(false) }
+    var showMoreMenu by remember { mutableStateOf(false) }
+    var showMuteMenu by remember { mutableStateOf(false) }
+    var showSearchBar by remember(peerUid) { mutableStateOf(false) }
+    var searchQuery by remember(peerUid) { mutableStateOf("") }
+    var activeSearchIdx by remember(peerUid) { mutableIntStateOf(0) }
     var visibleMessagesLimit by remember(peerUid) { mutableStateOf(40) }
     val listState = rememberLazyListState()
     val allMessages = (messagesState as? UiState.Success)?.data.orEmpty()
-    val messages = remember(allMessages, visibleMessagesLimit) {
-        if (allMessages.size > visibleMessagesLimit) allMessages.takeLast(visibleMessagesLimit) else allMessages
+    val messages = remember(allMessages, visibleMessagesLimit, searchQuery) {
+        if (searchQuery.isNotBlank() || allMessages.size <= visibleMessagesLimit) allMessages
+        else allMessages.takeLast(visibleMessagesLimit)
     }
+    val existingMsgIds = remember(allMessages) { allMessages.map { it.id }.toSet() }
     val hasOlderMessages = allMessages.size > messages.size
+    val searchMatches = remember(messages, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        if (q.isBlank()) emptyList()
+        else messages.mapIndexedNotNull { idx, m ->
+            val decoded = com.example.data.ReplyMessageCodec.decode(m.text).bodyText
+            val hit = decoded.lowercase().contains(q) ||
+                m.reelCaption.orEmpty().lowercase().contains(q) ||
+                m.senderName.lowercase().contains(q)
+            if (hit) idx else null
+        }
+    }
     val isTargetProtectedAdmin = remember(peer, peerUid, adminUids, currentUserId) {
         currentUserId != com.example.data.SuperAdminPolicy.SUPER_ADMIN_UID &&
             com.example.data.isJlnsAdminTarget(peer, peerUid, adminUids)
@@ -485,11 +583,37 @@ private fun DirectChatView(
     }
     val context = androidx.compose.ui.platform.LocalContext.current
     val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val headerOffset = if (hasOlderMessages) 1 else 0
+
+    fun buildReplyRef(m: DirectMessage): com.example.data.MessageReplyRef {
+        val (mType, preview) = com.example.data.ReplyMessageCodec.previewBodyForMessage(m.text, m.type, m.reelCaption)
+        return com.example.data.MessageReplyRef(
+            messageId = m.id,
+            senderId = m.senderUid,
+            senderName = m.senderName.ifBlank { if (m.senderUid == currentUserId) "Me" else peerName },
+            type = mType,
+            previewText = preview
+        )
+    }
+
+    fun jumpToMessageById(targetId: String) {
+        val allIdx = allMessages.indexOfFirst { it.id == targetId }
+        if (allIdx < 0) return
+        if (allMessages.size > visibleMessagesLimit && allIdx < allMessages.size - visibleMessagesLimit) {
+            visibleMessagesLimit = allMessages.size
+        }
+        scope.launch {
+            val targetIdx = messages.indexOfFirst { it.id == targetId }.takeIf { it >= 0 } ?: allIdx
+            listState.animateScrollToItem((targetIdx + headerOffset).coerceAtLeast(0))
+        }
+    }
+
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
-        if (uri != null && !isTargetProtectedAdmin) {
-            onSendMessage("[JLNS_MEDIA:$mediaQualityKey] ${px.attachPhotoBtn}")
+        if (uri != null && !isTargetProtectedAdmin && !isBlocked) {
+            onSendMessage("[JLNS_MEDIA:$mediaQualityKey] ${px.attachPhotoBtn}", replyTarget)
+            replyTarget = null
             // Save optional copy using zero-broad-permission Scoped Storage (MediaStore).
             scope.launch {
                 com.example.data.ScopedMediaHelper.saveImageCopyToScopedGallery(
@@ -503,8 +627,17 @@ private fun DirectChatView(
     }
 
     LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.lastIndex)
+        if (messages.isNotEmpty() && searchQuery.isBlank()) {
+            listState.animateScrollToItem(messages.lastIndex + headerOffset)
+        }
+    }
+    LaunchedEffect(searchQuery, searchMatches) {
+        if (searchMatches.isNotEmpty()) {
+            val safe = searchMatches.lastIndex
+            activeSearchIdx = safe
+            listState.animateScrollToItem(searchMatches[safe] + headerOffset)
+        } else {
+            activeSearchIdx = 0
         }
     }
 
@@ -573,10 +706,90 @@ private fun DirectChatView(
                     }
                 }
             }
-            Box {
-                IconButton(onClick = { showWallpaperMenu = true }, modifier = Modifier.testTag("chat_wallpaper_btn")) {
-                    Icon(Icons.Filled.Wallpaper, contentDescription = px.chatWallpaperTitle, tint = com.example.ui.theme.StadiumGold)
+            if (onStartDirectCall != null && !isTargetProtectedAdmin && !isBlocked) {
+                val hxCall = remember(strings.language) { com.example.localization.expandedHubStringsFor(strings.language) }
+                IconButton(
+                    onClick = { onStartDirectCall(com.example.data.CallMode.AUDIO) },
+                    modifier = Modifier.testTag("chat_audio_call_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Call,
+                        contentDescription = hxCall.callAudioBtn,
+                        tint = com.example.ui.theme.StadiumGold
+                    )
                 }
+                IconButton(
+                    onClick = { onStartDirectCall(com.example.data.CallMode.VIDEO) },
+                    modifier = Modifier.testTag("chat_video_call_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Videocam,
+                        contentDescription = hxCall.callVideoBtn,
+                        tint = com.example.ui.theme.LaneTeal
+                    )
+                }
+            }
+            IconButton(
+                onClick = { showSearchBar = !showSearchBar; if (!showSearchBar) searchQuery = "" },
+                modifier = Modifier.testTag("chat_search_toggle_btn")
+            ) {
+                Icon(Icons.Filled.Search, contentDescription = cs.searchInChatHint, tint = if (showSearchBar) com.example.ui.theme.StadiumGold else MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Box {
+                IconButton(onClick = { showMoreMenu = true }, modifier = Modifier.testTag("chat_more_menu_btn")) {
+                    Icon(Icons.Filled.MoreVert, contentDescription = null)
+                }
+                DropdownMenu(expanded = showMoreMenu, onDismissRequest = { showMoreMenu = false }) {
+                    DropdownMenuItem(
+                        text = { Text(if (isMuted) cs.unmuteAction else cs.muteAction) },
+                        leadingIcon = { Icon(Icons.Filled.NotificationsOff, contentDescription = null, tint = if (isMuted) com.example.ui.theme.StadiumGold else MaterialTheme.colorScheme.onSurfaceVariant) },
+                        onClick = {
+                            showMoreMenu = false
+                            showMuteMenu = true
+                        }
+                    )
+                    if (!isTargetProtectedAdmin) {
+                        DropdownMenuItem(
+                            text = { Text(if (isBlocked) cs.unblockUserAction else cs.blockUserAction, color = if (isBlocked) com.example.ui.theme.LaneTeal else com.example.ui.theme.HeartRed) },
+                            leadingIcon = { Icon(Icons.Filled.Block, contentDescription = null, tint = if (isBlocked) com.example.ui.theme.LaneTeal else com.example.ui.theme.HeartRed) },
+                            onClick = {
+                                showMoreMenu = false
+                                onToggleBlockUser()
+                                onShowToast(if (isBlocked) cs.unblockedToast else cs.blockedToast)
+                            }
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text(px.chatWallpaperTitle) },
+                        leadingIcon = { Icon(Icons.Filled.Wallpaper, contentDescription = null, tint = com.example.ui.theme.StadiumGold) },
+                        onClick = {
+                            showMoreMenu = false
+                            showWallpaperMenu = true
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(px.mediaQualityTitle) },
+                        leadingIcon = { Icon(Icons.Filled.HighQuality, contentDescription = null) },
+                        onClick = {
+                            showMoreMenu = false
+                            showQualityMenu = true
+                        }
+                    )
+                }
+                com.example.ui.components.MuteDurationDropdownMenu(
+                    expanded = showMuteMenu,
+                    isMuted = isMuted,
+                    strings = cs,
+                    onSelectDuration = { opt ->
+                        onMuteChat(opt)
+                        onShowToast("${cs.mutedToast} (${cs.muteLabel(opt)})")
+                    },
+                    onUnmute = {
+                        onUnmuteChat()
+                        onShowToast(cs.unmutedToast)
+                    },
+                    onDismiss = { showMuteMenu = false }
+                )
                 DropdownMenu(expanded = showWallpaperMenu, onDismissRequest = { showWallpaperMenu = false }) {
                     com.example.data.ChatWallpaperPreset.entries.forEach { preset ->
                         DropdownMenuItem(
@@ -587,11 +800,6 @@ private fun DirectChatView(
                             }
                         )
                     }
-                }
-            }
-            Box {
-                IconButton(onClick = { showQualityMenu = true }, modifier = Modifier.testTag("chat_quality_btn")) {
-                    Icon(Icons.Filled.HighQuality, contentDescription = px.mediaQualityTitle, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 DropdownMenu(expanded = showQualityMenu, onDismissRequest = { showQualityMenu = false }) {
                     com.example.data.MediaQualityPreset.entries.forEach { q ->
@@ -605,6 +813,56 @@ private fun DirectChatView(
                     }
                 }
             }
+        }
+        if (isMuted) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                    .padding(horizontal = 14.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(Icons.Filled.NotificationsOff, contentDescription = null, tint = com.example.ui.theme.StadiumGold, modifier = Modifier.size(14.dp))
+                Text(cs.mutedBadge, style = MaterialTheme.typography.labelSmall, color = com.example.ui.theme.StadiumGold)
+            }
+        }
+        if (showSearchBar) {
+            com.example.ui.components.InChatSearchBar(
+                query = searchQuery,
+                matchCount = searchMatches.size,
+                activeMatchIndex = activeSearchIdx.coerceIn(0, (searchMatches.size - 1).coerceAtLeast(0)),
+                strings = cs,
+                onQueryChange = { searchQuery = it },
+                onPrevMatch = {
+                    if (searchMatches.isNotEmpty()) {
+                        activeSearchIdx = if (activeSearchIdx > 0) activeSearchIdx - 1 else searchMatches.lastIndex
+                        scope.launch { listState.animateScrollToItem(searchMatches[activeSearchIdx] + headerOffset) }
+                    }
+                },
+                onNextMatch = {
+                    if (searchMatches.isNotEmpty()) {
+                        activeSearchIdx = if (activeSearchIdx < searchMatches.lastIndex) activeSearchIdx + 1 else 0
+                        scope.launch { listState.animateScrollToItem(searchMatches[activeSearchIdx] + headerOffset) }
+                    }
+                },
+                onClose = {
+                    showSearchBar = false
+                    searchQuery = ""
+                }
+            )
+        }
+        if (pinnedMessage != null) {
+            com.example.ui.components.PinnedMessageTopBanner(
+                pinned = pinnedMessage,
+                strings = cs,
+                canUnpin = true,
+                onJumpToPinned = { jumpToMessageById(pinnedMessage.messageId) },
+                onUnpin = {
+                    onUnpinMessage()
+                    onShowToast(cs.unpinnedToast)
+                }
+            )
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         com.example.ui.components.ApexChatHeaderBar(
@@ -687,8 +945,31 @@ private fun DirectChatView(
                             }
                             items(messages, key = { it.id }) { msg ->
                                 val isMine = msg.senderUid == currentUserId
+                                val decoded = remember(msg.text) { com.example.data.ReplyMessageCodec.decode(msg.text) }
+                                val bodyText = decoded.bodyText
+                                val isSearchHit = searchQuery.isNotBlank() && searchMatches.getOrNull(activeSearchIdx)?.let { messages.getOrNull(it)?.id == msg.id } == true
+                                val isPinnedHere = pinnedMessage?.messageId == msg.id
+                                var dragOffsetX by remember(msg.id) { mutableFloatStateOf(0f) }
+
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .offset { IntOffset(dragOffsetX.roundToInt(), 0) }
+                                        .pointerInput(msg.id, isBlocked, isTargetProtectedAdmin) {
+                                            if (isBlocked || isTargetProtectedAdmin) return@pointerInput
+                                            detectHorizontalDragGestures(
+                                                onDragEnd = {
+                                                    if (kotlin.math.abs(dragOffsetX) >= 56f) {
+                                                        replyTarget = buildReplyRef(msg)
+                                                    }
+                                                    dragOffsetX = 0f
+                                                },
+                                                onDragCancel = { dragOffsetX = 0f },
+                                                onHorizontalDrag = { _, dragAmount ->
+                                                    dragOffsetX = (dragOffsetX + dragAmount).coerceIn(-84f, 84f)
+                                                }
+                                            )
+                                        },
                                     horizontalArrangement = if (isMine) Arrangement.End else Arrangement.Start,
                                     verticalAlignment = Alignment.Bottom
                                 ) {
@@ -719,6 +1000,8 @@ private fun DirectChatView(
                                         MaterialTheme.colorScheme.surfaceVariant
                                     }
                                     val bubbleBorder = when {
+                                        isSearchHit -> com.example.ui.theme.StadiumGold
+                                        isPinnedHere -> com.example.ui.theme.StadiumGold.copy(alpha = 0.7f)
                                         useApex && isMine -> apexCustomization.activeAccentColor
                                         !isMine -> if (useApex) apexCustomization.activeAccentColor.copy(alpha = 0.4f) else MaterialTheme.colorScheme.outlineVariant
                                         else -> null
@@ -736,22 +1019,36 @@ private fun DirectChatView(
                                             .widthIn(max = 280.dp)
                                             .then(
                                                 if (bubbleBorder != null) {
-                                                    Modifier.border(1.dp, bubbleBorder, bubbleShape)
+                                                    Modifier.border(if (isSearchHit) 2.dp else 1.dp, bubbleBorder, bubbleShape)
                                                 } else {
                                                     Modifier
                                                 }
+                                            )
+                                            .combinedClickable(
+                                                onClick = {},
+                                                onLongClick = { actionTargetMsg = msg }
                                             )
                                     ) {
                                         Column(
                                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
                                         ) {
+                                            decoded.replyTo?.let { replyRef ->
+                                                val isOriginalDeleted = deletedMsgIds.contains(replyRef.messageId) || !existingMsgIds.contains(replyRef.messageId)
+                                                com.example.ui.components.ReplyQuoteInsideBubble(
+                                                    replyTo = replyRef,
+                                                    isMine = isMine,
+                                                    originalDeleted = isOriginalDeleted,
+                                                    strings = cs,
+                                                    onTapQuote = { jumpToMessageById(replyRef.messageId) }
+                                                )
+                                            }
                                             val isSharedReel = msg.type.equals("reel", ignoreCase = true)
                                             val isReelUnavailable = isSharedReel && (
                                                 msg.videoUrl.isNullOrBlank() ||
                                                     (!msg.reelId.isNullOrBlank() && deletedReelIds.contains(msg.reelId))
                                                 )
-                                            val voiceSec = remember(msg.text) { com.example.data.VoiceNotePolicy.parseVoiceDurationSec(msg.text) }
-                                            val songRef = remember(msg.text) { com.example.data.VoiceNotePolicy.parseSongMessage(msg.text) }
+                                            val voiceSec = remember(bodyText) { com.example.data.VoiceNotePolicy.parseVoiceDurationSec(bodyText) }
+                                            val songRef = remember(bodyText) { com.example.data.VoiceNotePolicy.parseSongMessage(bodyText) }
                                             when {
                                                 isSharedReel -> {
                                                     com.example.ui.components.SharedReelChatBubbleCard(
@@ -764,7 +1061,7 @@ private fun DirectChatView(
                                                 voiceSec != null -> {
                                                     com.example.ui.components.VoiceNoteBubble(
                                                         durationSec = voiceSec,
-                                                        caption = com.example.data.VoiceNotePolicy.stripVoiceTag(msg.text),
+                                                        caption = com.example.data.VoiceNotePolicy.stripVoiceTag(bodyText),
                                                         isMine = isMine,
                                                         s = px
                                                     )
@@ -782,7 +1079,7 @@ private fun DirectChatView(
                                                         com.example.data.JlnsPlusFontStyle.fromKey(key)
                                                     }
                                                     Text(
-                                                        text = msg.text,
+                                                        text = bodyText,
                                                         style = MaterialTheme.typography.bodyMedium.copy(
                                                             fontFamily = msgFont.fontFamily,
                                                             fontWeight = msgFont.fontWeight,
@@ -802,6 +1099,14 @@ private fun DirectChatView(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(5.dp)
                                             ) {
+                                                if (isPinnedHere) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.PushPin,
+                                                        contentDescription = cs.pinnedMessageTitle,
+                                                        tint = com.example.ui.theme.StadiumGold,
+                                                        modifier = Modifier.size(12.dp)
+                                                    )
+                                                }
                                                 Text(
                                                     text = formatRelativeTime(msg.createdAt, strings),
                                                     style = MaterialTheme.typography.labelSmall,
@@ -863,18 +1168,51 @@ private fun DirectChatView(
                     Text(px.adminProtectedNoDm, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
                 }
             }
+        } else if (isBlocked) {
+            Surface(
+                color = com.example.ui.theme.HeartRed.copy(alpha = 0.14f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(12.dp)
+                    .border(1.dp, com.example.ui.theme.HeartRed.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                    .testTag("chat_blocked_banner"),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Filled.Block, contentDescription = null, tint = com.example.ui.theme.HeartRed)
+                    Text(cs.blockedBanner, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
+                    TextButton(onClick = {
+                        onToggleBlockUser()
+                        onShowToast(cs.unblockedToast)
+                    }) {
+                        Text(cs.unblockUserAction, color = com.example.ui.theme.LaneTeal, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
         } else if (showVoiceRecorder) {
             com.example.ui.components.VoiceNoteRecorderBar(
                 s = px,
                 onSendVoice = { durSec ->
                     val safeDur = com.example.data.VoiceNotePolicy.validateDurationSec(durSec)
-                    onSendMessage(com.example.data.VoiceNotePolicy.encodeVoiceMessage(safeDur))
+                    onSendMessage(com.example.data.VoiceNotePolicy.encodeVoiceMessage(safeDur), replyTarget)
+                    replyTarget = null
                     showVoiceRecorder = false
                 },
                 onPermissionDenied = { msg -> onShowToast(msg) },
                 onCancel = { showVoiceRecorder = false }
             )
         } else {
+            replyTarget?.let { activeReply ->
+                com.example.ui.components.ReplyPreviewInputBar(
+                    replyTo = activeReply,
+                    strings = cs,
+                    onCancel = { replyTarget = null }
+                )
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -917,8 +1255,9 @@ private fun DirectChatView(
                     onClick = {
                         val text = draft.trim()
                         if (text.isNotBlank()) {
-                            onSendMessage(text)
+                            onSendMessage(text, replyTarget)
                             draft = ""
+                            replyTarget = null
                         }
                     },
                     enabled = draft.trim().isNotBlank(),
@@ -940,11 +1279,48 @@ private fun DirectChatView(
         }
     }
 
+    actionTargetMsg?.let { target ->
+        val isPinnedHere = pinnedMessage?.messageId == target.id
+        com.example.ui.components.MessageContextActionsDialog(
+            strings = cs,
+            isPinned = isPinnedHere,
+            canPin = true,
+            canDelete = target.senderUid == currentUserId,
+            canReport = target.senderUid != currentUserId,
+            cancelLabel = strings.cancel,
+            deleteLabel = strings.deleteMessage,
+            reportLabel = finalStrings.reportActionLabel,
+            onReply = { replyTarget = buildReplyRef(target) },
+            onTogglePin = {
+                if (isPinnedHere) {
+                    onUnpinMessage()
+                    onShowToast(cs.unpinnedToast)
+                } else {
+                    val (_, preview) = com.example.data.ReplyMessageCodec.previewBodyForMessage(target.text, target.type, target.reelCaption)
+                    onPinMessage(
+                        com.example.data.PinnedMessageRef(
+                            chatKey = chatKey,
+                            messageId = target.id,
+                            senderName = target.senderName.ifBlank { peerName },
+                            previewText = preview,
+                            pinnedByUid = currentUserId
+                        )
+                    )
+                    onShowToast(cs.pinnedToast)
+                }
+            },
+            onDelete = { deleteTargetMsg = target },
+            onReport = { reportTargetMsg = target },
+            onDismiss = { actionTargetMsg = null }
+        )
+    }
+
     if (showSongDialog) {
         com.example.ui.components.ExternalSongAttachmentDialog(
             s = px,
             onAttach = { song ->
-                onSendMessage(com.example.data.VoiceNotePolicy.encodeSongMessage(song))
+                onSendMessage(com.example.data.VoiceNotePolicy.encodeSongMessage(song), replyTarget)
+                replyTarget = null
                 showSongDialog = false
             },
             onDismiss = { showSongDialog = false }

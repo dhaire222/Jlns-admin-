@@ -387,9 +387,19 @@ fun ApexPresetCustomizationCard(
                 )
             }
 
+            if (state.frozen || state.isExpired) {
+                Text(
+                    text = if (state.frozen) strings.apexFrozenBadge else strings.apexExpiredBadge,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = HeartRed,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.testTag("apex_lock_reason_hint")
+                )
+            }
+
             Button(
                 onClick = { onSavePreset(editingSlot, selectedStyle.key, selectedHex) },
-                enabled = !state.frozen,
+                enabled = !state.frozen && !state.isExpired,
                 modifier = Modifier.fillMaxWidth().height(48.dp).testTag("apex_save_preset_btn")
             ) {
                 Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))

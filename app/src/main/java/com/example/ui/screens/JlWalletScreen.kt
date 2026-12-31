@@ -23,6 +23,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -135,14 +138,39 @@ fun JlWalletScreen(
     onJlnsPlusAppIconChange: (com.example.data.JlnsPlusAppIcon) -> Unit = {},
     expiredStickyNotice: Boolean = false,
     vipActive: Boolean = false,
+    subscriptionState: com.example.data.EffectiveSubscriptionState? = null,
+    isPurchasing: Boolean = false,
     onDismiss: () -> Unit
 ) {
     BackHandler(onBack = onDismiss)
     val haptics = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
     val px = remember(language) { com.example.localization.profileExperienceStringsFor(language) }
+    val jpStrings = remember(language) { com.example.localization.jlnsPlusStringsFor(language) }
     var activeTab by remember { mutableIntStateOf(0) }
     var pendingPurchaseTier by remember { mutableStateOf<PlanTier?>(null) }
-    val countdown = remember(expiresAtMs, nowMs) { RemainingCountdown.fromExpiryMs(expiresAtMs, nowMs) }
+
+    val effectiveSub = remember(subscriptionState, currentTier, expiresAtMs, jlnsPlusExpiresAtMs, jlnsPlusFrozen, nowMs) {
+        subscriptionState ?: com.example.data.resolveEffectiveSubscriptionState(
+            sub = null,
+            tierOverride = currentTier,
+            planExpiryOverrideMs = expiresAtMs ?: 0L,
+            jpExpiryOverrideMs = jlnsPlusExpiresAtMs,
+            jpFrozenOverride = jlnsPlusFrozen,
+            nowMs = nowMs
+        )
+    }
+    val resolvedTier = effectiveSub.activeTier
+    val resolvedHeroExpiry = effectiveSub.effectiveHeroExpiresAtMs
+    val countdown = remember(resolvedHeroExpiry, nowMs) { RemainingCountdown.fromExpiryMs(resolvedHeroExpiry, nowMs) }
+    val heroPlanLabel = remember(resolvedTier, effectiveSub.isJlnsPlusActive, economyStrings) {
+        when {
+            effectiveSub.isJlnsPlusActive && resolvedTier == PlanTier.FREE -> "JLNS ++"
+            effectiveSub.isJlnsPlusActive && resolvedTier != PlanTier.FREE -> "${economyStrings.planName(resolvedTier)} + JLNS ++"
+            else -> economyStrings.planName(resolvedTier)
+        }
+    }
 
     // One-time subtle shimmer sweep on opening (lightweight, never loops infinitely)
     val sweepAlpha = remember { Animatable(if (displayModePaused) 0f else 0.35f) }
@@ -152,8 +180,8 @@ fun JlWalletScreen(
         }
     }
 
-    val nextTier = remember(currentTier) {
-        PlanTier.entries.firstOrNull { it.costJl > currentTier.costJl } ?: PlanTier.PRO_JL
+    val nextTier = remember(resolvedTier) {
+        PlanTier.entries.firstOrNull { it.costJl > resolvedTier.costJl } ?: PlanTier.PRO_JL
     }
     val remainingToNext = (planCostProvider(nextTier) - balanceJl).coerceAtLeast(0L)
     val progressFraction = if (planCostProvider(nextTier) > 0L) {
@@ -212,7 +240,7 @@ fun JlWalletScreen(
                 }
             }
 
-            if (expiredStickyNotice) {
+            if (expiredStickyNotice || effectiveSub.hasExpiredHistory) {
                 Surface(
                     color = StadiumGold.copy(alpha = 0.14f),
                     modifier = Modifier.fillMaxWidth().testTag("wallet_expired_sticky_banner")
@@ -236,7 +264,7 @@ fun JlWalletScreen(
                     .padding(horizontal = 14.dp, vertical = 10.dp)
                     .border(
                         width = 1.dp,
-                        color = if (currentTier == PlanTier.PRO_JL && !displayModePaused) StadiumGoldBright else MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
+                        color = if ((resolvedTier == PlanTier.PRO_JL || effectiveSub.isJlnsPlusActive) && !displayModePaused) StadiumGoldBright else MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
                         shape = RoundedCornerShape(18.dp)
                     )
             ) {
@@ -258,8 +286,13 @@ fun JlWalletScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
-                            Text(economyStrings.currentPlanLabel + ": " + economyStrings.planName(currentTier), style = MaterialTheme.typography.labelMedium, color = StadiumGoldBright, fontWeight = FontWeight.Bold)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${economyStrings.currentPlanLabel}: $heroPlanLabel",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (effectiveSub.isAnyPaidOrPlusActive) StadiumGoldBright else MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.Bold
+                            )
                             Text(
                                 text = "$balanceJl ${economyStrings.walletShort}",
                                 style = MaterialTheme.typography.headlineMedium,
@@ -290,7 +323,7 @@ fun JlWalletScreen(
                         }
                     }
 
-                    // Role / isolation badges
+                    // Role / isolation badges + strictly separated independent VIP badge
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (currentRole == JlsnRole.MODERATOR) {
                             TinyPill(economyStrings.modMultiplierBadge, LaneTeal)
@@ -299,7 +332,7 @@ fun JlWalletScreen(
                             TinyPill(px.memberIsolationBadge, LaneTeal)
                         }
                         if (vipActive) {
-                            TinyPill("VIP", StadiumGoldBright)
+                            TinyPill(jpStrings.independentVipBadge, StadiumGoldBright)
                         }
                     }
 
@@ -359,6 +392,7 @@ fun JlWalletScreen(
                 contentAlignment = Alignment.TopCenter
             ) {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.fillMaxSize().widthIn(max = 640.dp),
                     contentPadding = PaddingValues(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -479,22 +513,21 @@ fun JlWalletScreen(
                                 }
                             }
                             item(key = "jlns_plus_plans_card") {
-                                val jpStrings = remember(language) { com.example.localization.jlnsPlusStringsFor(language) }
                                 com.example.ui.components.JlnsPlusPlansCard(
                                     s = jpStrings,
                                     balanceJl = balanceJl,
-                                    expiresAtMs = jlnsPlusExpiresAtMs,
-                                    frozen = jlnsPlusFrozen,
+                                    expiresAtMs = effectiveSub.jlnsPlusExpiresAtMs,
+                                    frozen = effectiveSub.jlnsPlusFrozen,
                                     priceForPlan = jlnsPlusPriceProvider,
-                                    onPurchaseConfirmed = onPurchaseJlnsPlus
+                                    onPurchaseConfirmed = onPurchaseJlnsPlus,
+                                    nowMs = nowMs,
+                                    isPurchasing = isPurchasing
                                 )
                             }
                             item(key = "jlns_plus_customization_card") {
-                                val jpStrings = remember(language) { com.example.localization.jlnsPlusStringsFor(language) }
-                                val isJpActive = com.example.data.isJlnsPlusActive(jlnsPlusExpiresAtMs, jlnsPlusFrozen, nowMs)
                                 com.example.ui.components.JlnsPlusCustomizationCard(
                                     s = jpStrings,
-                                    active = isJpActive,
+                                    active = effectiveSub.isJlnsPlusActive,
                                     ghostStory = jlnsPlusGhostStory,
                                     ghostChat = jlnsPlusGhostChat,
                                     storyFont = jlnsPlusStoryFont,
@@ -507,11 +540,15 @@ fun JlWalletScreen(
                                     onBioFontChange = onJlnsPlusBioFontChange,
                                     onChatFontChange = onJlnsPlusChatFontChange,
                                     onAppIconChange = onJlnsPlusAppIconChange,
-                                    onOpenPlans = { activeTab = 1 }
+                                    lockReason = effectiveSub.jlnsPlusLockReason,
+                                    onOpenPlans = {
+                                        activeTab = 1
+                                        scope.launch { listState.animateScrollToItem(2) }
+                                    }
                                 )
                             }
                             items(PlanTier.entries, key = { it.key }) { tier ->
-                                val isCurrent = tier == currentTier
+                                val isCurrent = tier == resolvedTier
                                 val isPaid = tier != PlanTier.FREE && tier.costJl > 0L
                                 val effectiveCost = planCostProvider(tier)
                                 val discountPct = planDiscountPctProvider(tier)
@@ -558,7 +595,7 @@ fun JlWalletScreen(
                                             if (balanceJl >= effectiveCost) {
                                                 Button(
                                                     onClick = { pendingPurchaseTier = tier },
-                                                    enabled = canAfford,
+                                                    enabled = canAfford && !isPurchasing,
                                                     colors = ButtonDefaults.buttonColors(
                                                         containerColor = if (tier == PlanTier.PRO_JL) StadiumGold else MaterialTheme.colorScheme.primary,
                                                         contentColor = if (tier == PlanTier.PRO_JL) Color(0xFF1A1405) else Color.White
@@ -841,7 +878,7 @@ fun JlWalletScreen(
                         pendingPurchaseTier = null
                         onPurchasePlan(chosen)
                     },
-                    enabled = balanceJl >= finalCost && !systemConfig.economyFrozen && isOnline,
+                    enabled = balanceJl >= finalCost && !systemConfig.economyFrozen && isOnline && !isPurchasing,
                     modifier = Modifier.height(48.dp).testTag("confirm_purchase_jl_btn")
                 ) {
                     Text(economyStrings.confirmPurchaseBtn, fontWeight = FontWeight.Bold)

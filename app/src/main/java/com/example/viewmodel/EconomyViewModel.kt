@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AccountStatus
 import com.example.data.ChatGroup
+import com.example.data.CloudPurchaseErrorType
 import com.example.data.CoachInboxItem
 import com.example.data.DhaivAiRepository
 import com.example.data.DhaivAnalysisResult
@@ -18,12 +19,15 @@ import com.example.data.JlsnRole
 import com.example.data.LootDrawResult
 import com.example.data.ModerationReport
 import com.example.data.PlanTier
+import com.example.data.PurchasePlanException
 import com.example.data.ReelItem
 import com.example.data.ReelUploadPolicy
 import com.example.data.SystemConfig
 import com.example.data.UserSubscription
 import com.example.data.VerificationRequest
+import com.example.data.resolveEffectiveSubscriptionState
 import com.example.localization.AppLanguage
+import com.example.localization.jlnsPlusStringsFor
 import com.google.firebase.Timestamp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -47,7 +51,8 @@ class EconomyViewModel(
     private val currentUserId: String,
     private val isJlnsAdmin: Boolean,
     private val isDemoSession: Boolean = false,
-    private val dhaivRepo: DhaivAiRepository = FirebaseAiLogicDhaivRepository()
+    private val dhaivRepo: DhaivAiRepository = FirebaseAiLogicDhaivRepository(),
+    private val firebaseProjectId: String = ""
 ) : ViewModel() {
 
     private val _todayKey = MutableStateFlow(JlTaskId.utcDateKey())
@@ -84,8 +89,16 @@ class EconomyViewModel(
     val localExpiresAtMsOverride: StateFlow<Long?> = _localExpiresAtMsOverride.asStateFlow()
 
     private val _localJlnsPlusExpiryOverride = MutableStateFlow<Long?>(null)
+    val localJlnsPlusExpiryOverride: StateFlow<Long?> = _localJlnsPlusExpiryOverride.asStateFlow()
     private val _localJlnsPlusFrozenOverride = MutableStateFlow<Boolean?>(null)
+    val localJlnsPlusFrozenOverride: StateFlow<Boolean?> = _localJlnsPlusFrozenOverride.asStateFlow()
     private val _localJlnsPlusPricesOverride = MutableStateFlow<Triple<Long, Long, Long>?>(null)
+
+    private val _syncedBalanceOverride = MutableStateFlow<Long?>(null)
+    val syncedBalanceOverride: StateFlow<Long?> = _syncedBalanceOverride.asStateFlow()
+
+    private val _isPurchasing = MutableStateFlow(false)
+    val isPurchasing: StateFlow<Boolean> = _isPurchasing.asStateFlow()
 
     private val _dhaivResult = MutableStateFlow<DhaivAnalysisResult?>(null)
     val dhaivResult: StateFlow<DhaivAnalysisResult?> = _dhaivResult.asStateFlow()
@@ -150,15 +163,62 @@ class EconomyViewModel(
     val localClaimedTasks: StateFlow<Set<String>> = _localClaimedTasks.asStateFlow()
 
     init {
+        // Keep remote Firestore subscription as the single source of truth: whenever a fresh
+        // document arrives from the server, drop transient local overrides so revokes/expiries
+        // take effect immediately even if an older local cache existed.
+        if (!isDemoSession) {
+            viewModelScope.launch {
+                wallet.collect { remoteWallet ->
+                    if (remoteWallet != null) {
+                        _syncedBalanceOverride.value = null
+                    }
+                }
+            }
+            viewModelScope.launch {
+                subscription.collect { remoteSub ->
+                    if (remoteSub != null) {
+                        val remoteUpdatedMs = remoteSub.updatedAt?.toDate()?.time ?: 0L
+                        val remotePlanExp = maxOf(
+                            remoteSub.planExpiresAt?.toDate()?.time ?: 0L,
+                            remoteSub.expiresAt?.toDate()?.time ?: 0L
+                        )
+                        val remoteJpExp = remoteSub.jlnsPlusExpiresAt?.toDate()?.time ?: 0L
+                        if (remoteUpdatedMs > 0L || remotePlanExp > 0L || remoteJpExp > 0L || remoteSub.tier.equals("FREE", true)) {
+                            _localActiveTierOverride.value = null
+                            _localExpiresAtMsOverride.value = null
+                            _localJlnsPlusExpiryOverride.value = null
+                            _localJlnsPlusFrozenOverride.value = null
+                        }
+                        _nowMs.value = System.currentTimeMillis()
+                    }
+                }
+            }
+        }
+        // Lightweight clock + exact expiry transition scheduler so plans downgrade the moment time runs out.
         viewModelScope.launch {
             while (true) {
-                delay(60_000L)
-                _nowMs.value = System.currentTimeMillis()
-                val k = JlTaskId.utcDateKey(_nowMs.value)
+                val now = System.currentTimeMillis()
+                _nowMs.value = now
+                val k = JlTaskId.utcDateKey(now)
                 if (k != _todayKey.value) {
                     _todayKey.value = k
                     _localClaimedTasks.value = emptySet()
                 }
+                val nextExpiry = resolveEffectiveSubscriptionState(
+                    sub = subscription.value,
+                    tierOverride = _localActiveTierOverride.value,
+                    planExpiryOverrideMs = _localExpiresAtMsOverride.value,
+                    jpExpiryOverrideMs = _localJlnsPlusExpiryOverride.value,
+                    jpFrozenOverride = _localJlnsPlusFrozenOverride.value,
+                    isDemoSession = isDemoSession,
+                    nowMs = now
+                ).nextExpiryTransitionMs
+                val sleepMs = if (nextExpiry != null && nextExpiry > now) {
+                    (nextExpiry - now + 250L).coerceIn(500L, 60_000L)
+                } else {
+                    60_000L
+                }
+                delay(sleepMs)
             }
         }
     }
@@ -166,11 +226,31 @@ class EconomyViewModel(
     fun clearToast() { _toast.value = null }
     fun dismissEmergencyBanner() { _emergencyBannerDismissed.value = true }
 
-    fun effectiveBalance(): Long = (wallet.value?.balance ?: 0L) + _localBonusBalance.value
+    fun effectiveBalance(): Long = if (isDemoSession) {
+        (wallet.value?.balance ?: 0L) + _localBonusBalance.value
+    } else {
+        _syncedBalanceOverride.value ?: (wallet.value?.balance ?: 0L)
+    }
 
-    fun effectiveTier(): PlanTier = _localActiveTierOverride.value ?: PlanTier.fromKey(subscription.value?.tier)
+    fun effectiveSubscriptionState(
+        localPrefJpExpiryMs: Long = 0L,
+        localPrefJpFrozen: Boolean = false,
+        nowMs: Long = _nowMs.value
+    ) = resolveEffectiveSubscriptionState(
+        sub = subscription.value,
+        tierOverride = _localActiveTierOverride.value,
+        planExpiryOverrideMs = _localExpiresAtMsOverride.value,
+        jpExpiryOverrideMs = _localJlnsPlusExpiryOverride.value,
+        jpFrozenOverride = _localJlnsPlusFrozenOverride.value,
+        localPrefJpExpiryMs = localPrefJpExpiryMs,
+        localPrefJpFrozen = localPrefJpFrozen,
+        isDemoSession = isDemoSession,
+        nowMs = nowMs
+    )
 
-    fun effectiveExpiresMs(): Long? = _localExpiresAtMsOverride.value ?: subscription.value?.expiresAt?.toDate()?.time
+    fun effectiveTier(): PlanTier = effectiveSubscriptionState().activeTier
+
+    fun effectiveExpiresMs(): Long? = effectiveSubscriptionState().effectiveHeroExpiresAtMs
 
     fun effectiveJlnsPlusPrice(plan: JlnsPlusPlan): Long {
         val local = _localJlnsPlusPricesOverride.value
@@ -182,18 +262,11 @@ class EconomyViewModel(
         }
     }
 
-    fun effectiveJlnsPlusExpiresMs(localPrefMs: Long = 0L): Long {
-        val overrideMs = _localJlnsPlusExpiryOverride.value
-        if (overrideMs != null) return overrideMs
-        val remoteMs = subscription.value?.jlnsPlusExpiresAt?.toDate()?.time ?: 0L
-        return if (isDemoSession) maxOf(remoteMs, localPrefMs) else remoteMs
-    }
+    fun effectiveJlnsPlusExpiresMs(localPrefMs: Long = 0L): Long =
+        effectiveSubscriptionState(localPrefJpExpiryMs = localPrefMs).jlnsPlusExpiresAtMs
 
-    fun effectiveJlnsPlusFrozen(localPrefFrozen: Boolean = false): Boolean {
-        val override = _localJlnsPlusFrozenOverride.value
-        if (override != null) return override
-        return if (isDemoSession) localPrefFrozen else (subscription.value?.jlnsPlusFrozen ?: false)
-    }
+    fun effectiveJlnsPlusFrozen(localPrefFrozen: Boolean = false): Boolean =
+        effectiveSubscriptionState(localPrefJpFrozen = localPrefFrozen).jlnsPlusFrozen
 
     fun effectiveTaskReward(task: JlTaskId, role: JlsnRole, tier: PlanTier): Long {
         if (task == JlTaskId.WEEKLY_STREAK_7D && tier == PlanTier.PRO_JL) {
@@ -255,7 +328,9 @@ class EconomyViewModel(
 
     private fun recordLocalTaskClaim(task: JlTaskId, dateKey: String, reward: Long, successMsg: String) {
         _localClaimedTasks.update { it + task.key }
-        _localBonusBalance.update { it + reward }
+        if (isDemoSession) {
+            _localBonusBalance.update { it + reward }
+        }
         _localReceipts.update {
             listOf(
                 JlTransaction(
@@ -274,9 +349,44 @@ class EconomyViewModel(
         _toast.value = "$successMsg (+$reward JL)"
     }
 
+    private fun formatPurchaseError(
+        err: Throwable,
+        language: AppLanguage,
+        insufficientMsg: String,
+        frozenMsg: String
+    ): String {
+        val s = jlnsPlusStringsFor(language)
+        if (err is PurchasePlanException) {
+            return when (err.type) {
+                CloudPurchaseErrorType.NETWORK -> s.errNetwork
+                CloudPurchaseErrorType.FUNCTION_NOT_DEPLOYED -> s.errFunctionNotDeployed
+                CloudPurchaseErrorType.EMAIL_NOT_VERIFIED -> s.errEmailNotVerified
+                CloudPurchaseErrorType.UNAUTHENTICATED,
+                CloudPurchaseErrorType.PERMISSION_DENIED -> s.errPermissionDenied
+                CloudPurchaseErrorType.INSUFFICIENT_JL -> insufficientMsg
+                CloudPurchaseErrorType.FROZEN -> frozenMsg
+                CloudPurchaseErrorType.PRICE_MISMATCH -> s.errPriceMismatch
+                CloudPurchaseErrorType.DUPLICATE_TX -> s.errDuplicateTx
+                CloudPurchaseErrorType.FAILED_PRECONDITION -> s.errFailedPrecondition
+                CloudPurchaseErrorType.UNKNOWN -> err.message.ifBlank { s.errNetwork }
+            }
+        }
+        val raw = err.message.orEmpty()
+        return when {
+            raw.contains("INSUFFICIENT_JL", ignoreCase = true) -> insufficientMsg
+            raw.contains("FROZEN", ignoreCase = true) -> frozenMsg
+            raw.contains("DUPLICATE_TX", ignoreCase = true) -> s.errDuplicateTx
+            raw.contains("PRICE_MISMATCH", ignoreCase = true) -> s.errPriceMismatch
+            raw.contains("FAILED_PRECONDITION", ignoreCase = true) -> s.errFailedPrecondition
+            raw.contains("PERMISSION_DENIED", ignoreCase = true) -> s.errPermissionDenied
+            else -> err.localizedMessage ?: s.errNetwork
+        }
+    }
+
     /**
      * Manual JL Plan Purchase (ZERO real money).
-     * Never deducts or activates anything until the user confirms inside the dialog.
+     * Non-admin production purchases execute strictly through the `purchasePlanWithJl` Cloud Function
+     * (`us-central1`) with `idempotencyKey` and `planId`. Never performs fake client-side deduction.
      */
     fun purchasePlanWithJl(
         tier: PlanTier,
@@ -285,8 +395,10 @@ class EconomyViewModel(
         successMsg: String,
         frozenMsg: String,
         insufficientMsg: String,
+        language: AppLanguage = AppLanguage.AR,
         onAuditLog: (actionType: String, targetLabel: String, details: String) -> Unit
     ) {
+        if (_isPurchasing.value) return
         if (systemConfig.value.economyFrozen) {
             _toast.value = frozenMsg
             return
@@ -300,10 +412,12 @@ class EconomyViewModel(
             _toast.value = insufficientMsg
             return
         }
+        val idempotencyKey = "pl_${currentUserId}_${tier.key}_${UUID.randomUUID().toString().replace("-", "").take(12)}"
 
         if (isDemoSession) {
             val now = System.currentTimeMillis()
-            val baseStart = maxOf(now, effectiveExpiresMs() ?: 0L)
+            val curExp = effectiveSubscriptionState().planExpiresAtMs
+            val baseStart = maxOf(now, curExp)
             val newExpiry = baseStart + tier.durationDays * 86_400_000L
             val refId = UUID.randomUUID().toString().take(8).uppercase()
 
@@ -322,6 +436,7 @@ class EconomyViewModel(
                         delta = -finalCost,
                         reason = "Plan ${tier.key} (${tier.durationDays}d) via JL [DEMO]",
                         referenceId = refId,
+                        idempotencyKey = idempotencyKey,
                         createdAt = Timestamp.now()
                     )
                 ) + it
@@ -332,27 +447,77 @@ class EconomyViewModel(
         }
 
         viewModelScope.launch {
-            repo.purchasePlanWithJlTransaction(
-                uid = currentUserId,
-                actorName = actorName,
-                actorRole = role.key,
-                tier = tier,
-                expectedFinalCostJl = finalCost,
-                currentTier = curTier,
-                moderatorDiscountPct = systemConfig.value.moderatorDiscountPct
-            ).onSuccess { receipt ->
-                _nowMs.value = System.currentTimeMillis()
-                _localReceipts.update { listOf(receipt) + it }
-                _toast.value = "$successMsg (#${receipt.referenceId})"
-            }.onFailure { err ->
-                Log.w("EconomyViewModel", "purchasePlanWithJl failed", err)
-                val msg = when {
-                    err.message?.contains("INSUFFICIENT_JL") == true -> insufficientMsg
-                    err.message?.contains("PERMISSION_DENIED", ignoreCase = true) == true ->
-                        "Server purchase Cloud Function (purchasePlanWithJl) required for non-admin accounts."
-                    else -> err.localizedMessage ?: insufficientMsg
+            _isPurchasing.value = true
+            try {
+                val cfResult = repo.callPurchasePlanWithJlFunction(
+                    projectId = firebaseProjectId,
+                    planId = tier.key,
+                    idempotencyKey = idempotencyKey,
+                    expectedFinalCostJl = finalCost
+                )
+                cfResult.onSuccess { res ->
+                    val now = System.currentTimeMillis()
+                    _nowMs.value = now
+                    _syncedBalanceOverride.value = res.remainingJl
+                    _localActiveTierOverride.value = PlanTier.fromKey(res.tier)
+                    _localExpiresAtMsOverride.value = res.expiresAtMs
+                    // Pull authoritative wallet & subscription documents immediately after server commit
+                    repo.fetchWalletOnce(currentUserId)?.let { freshWallet ->
+                        _syncedBalanceOverride.value = freshWallet.balance
+                    }
+                    repo.fetchSubscriptionOnce(currentUserId)?.let { freshSub ->
+                        _localActiveTierOverride.value = PlanTier.fromKey(freshSub.tier)
+                        val exp = maxOf(
+                            freshSub.planExpiresAt?.toDate()?.time ?: 0L,
+                            freshSub.expiresAt?.toDate()?.time ?: 0L
+                        )
+                        if (exp > 0L) _localExpiresAtMsOverride.value = exp
+                    }
+                    _localReceipts.update {
+                        listOf(
+                            JlTransaction(
+                                id = UUID.randomUUID().toString(),
+                                team = "JLSN",
+                                userId = currentUserId,
+                                actorUid = currentUserId,
+                                type = "PLAN_PURCHASE",
+                                delta = -res.chargedJl,
+                                reason = "Plan ${res.tier} (${tier.durationDays}d) via JL",
+                                referenceId = res.referenceId,
+                                idempotencyKey = res.idempotencyKey,
+                                createdAt = Timestamp.now()
+                            )
+                        ) + it
+                    }
+                    _toast.value = "$successMsg (#${res.referenceId})"
+                }.onFailure { err ->
+                    Log.w("EconomyViewModel", "purchasePlanWithJl Cloud Function failed", err)
+                    val isNotDeployed = err is PurchasePlanException && err.type == CloudPurchaseErrorType.FUNCTION_NOT_DEPLOYED
+                    if (isJlnsAdmin && isNotDeployed) {
+                        // Admin-only Firestore atomic fallback (permitted strictly by firestore.rules).
+                        repo.purchasePlanWithJlTransaction(
+                            uid = currentUserId,
+                            actorName = actorName,
+                            actorRole = role.key,
+                            tier = tier,
+                            expectedFinalCostJl = finalCost,
+                            currentTier = curTier,
+                            moderatorDiscountPct = systemConfig.value.moderatorDiscountPct
+                        ).onSuccess { receipt ->
+                            _nowMs.value = System.currentTimeMillis()
+                            repo.fetchWalletOnce(currentUserId)?.let { _syncedBalanceOverride.value = it.balance }
+                            _localReceipts.update { listOf(receipt) + it }
+                            _toast.value = "$successMsg (#${receipt.referenceId})"
+                        }.onFailure { txErr ->
+                            _toast.value = formatPurchaseError(txErr, language, insufficientMsg, frozenMsg)
+                        }
+                    } else {
+                        // Non-admin accounts strictly NEVER fall back to client writes or fake deduction.
+                        _toast.value = formatPurchaseError(err, language, insufficientMsg, frozenMsg)
+                    }
                 }
-                _toast.value = msg
+            } finally {
+                _isPurchasing.value = false
             }
         }
     }
@@ -771,9 +936,11 @@ class EconomyViewModel(
         successMsg: String,
         insufficientMsg: String,
         frozenMsg: String,
+        language: AppLanguage = AppLanguage.AR,
         onLocalApplied: (expiresMs: Long, frozen: Boolean) -> Unit = { _, _ -> },
         onAuditLog: (actionType: String, targetLabel: String, details: String) -> Unit = { _, _, _ -> }
     ) {
+        if (_isPurchasing.value) return
         if (systemConfig.value.economyFrozen || effectiveJlnsPlusFrozen(localPrefFrozen)) {
             _toast.value = frozenMsg
             return
@@ -783,7 +950,7 @@ class EconomyViewModel(
             _toast.value = insufficientMsg
             return
         }
-        val idempotencyKey = "jp_${currentUserId}_${plan.id}_${System.currentTimeMillis() / 10_000L}"
+        val idempotencyKey = "jp_${currentUserId}_${plan.id}_${UUID.randomUUID().toString().replace("-", "").take(12)}"
 
         if (isDemoSession) {
             val now = System.currentTimeMillis()
@@ -793,6 +960,7 @@ class EconomyViewModel(
             _localBonusBalance.update { (it - price).coerceAtLeast(0L) }
             _localJlnsPlusExpiryOverride.value = newExpiry
             _localJlnsPlusFrozenOverride.value = false
+            _nowMs.value = now
             onLocalApplied(newExpiry, false)
             _localReceipts.update {
                 listOf(
@@ -816,28 +984,74 @@ class EconomyViewModel(
         }
 
         viewModelScope.launch {
-            repo.purchaseJlnsPlusWithJlTransaction(
-                uid = currentUserId,
-                actorName = actorName,
-                actorRole = role.key,
-                plan = plan,
-                idempotencyKey = idempotencyKey,
-                expectedPriceJl = price
-            ).onSuccess { (receipt, newExpiryMs) ->
-                _localJlnsPlusExpiryOverride.value = newExpiryMs
-                _localJlnsPlusFrozenOverride.value = false
-                _localReceipts.update { listOf(receipt) + it }
-                onLocalApplied(newExpiryMs, false)
-                _toast.value = "$successMsg (#${receipt.referenceId})"
-            }.onFailure { err ->
-                val msg = when {
-                    err.message?.contains("INSUFFICIENT_JL") == true -> insufficientMsg
-                    err.message?.contains("JLNS_PLUS_FROZEN") == true -> frozenMsg
-                    err.message?.contains("PERMISSION_DENIED", ignoreCase = true) == true ->
-                        "Server purchase Cloud Function required to activate JLNS ++ for non-admin accounts."
-                    else -> err.localizedMessage ?: insufficientMsg
+            _isPurchasing.value = true
+            try {
+                val cfResult = repo.callPurchasePlanWithJlFunction(
+                    projectId = firebaseProjectId,
+                    planId = plan.id,
+                    idempotencyKey = idempotencyKey,
+                    expectedFinalCostJl = price
+                )
+                cfResult.onSuccess { res ->
+                    val now = System.currentTimeMillis()
+                    _nowMs.value = now
+                    _syncedBalanceOverride.value = res.remainingJl
+                    _localJlnsPlusExpiryOverride.value = res.expiresAtMs
+                    _localJlnsPlusFrozenOverride.value = false
+                    repo.fetchWalletOnce(currentUserId)?.let { freshWallet ->
+                        _syncedBalanceOverride.value = freshWallet.balance
+                    }
+                    repo.fetchSubscriptionOnce(currentUserId)?.let { freshSub ->
+                        val jpExp = freshSub.jlnsPlusExpiresAt?.toDate()?.time ?: 0L
+                        if (jpExp > 0L) _localJlnsPlusExpiryOverride.value = jpExp
+                        _localJlnsPlusFrozenOverride.value = freshSub.jlnsPlusFrozen
+                    }
+                    onLocalApplied(res.expiresAtMs, false)
+                    _localReceipts.update {
+                        listOf(
+                            JlTransaction(
+                                id = UUID.randomUUID().toString(),
+                                team = "JLSN",
+                                userId = currentUserId,
+                                actorUid = currentUserId,
+                                type = "JLNS_PLUS_PURCHASE",
+                                delta = -res.chargedJl,
+                                reason = "JLNS ++ (${plan.days}d) via JL",
+                                referenceId = res.referenceId,
+                                idempotencyKey = res.idempotencyKey,
+                                createdAt = Timestamp.now()
+                            )
+                        ) + it
+                    }
+                    _toast.value = "$successMsg (#${res.referenceId})"
+                }.onFailure { err ->
+                    Log.w("EconomyViewModel", "purchaseJlnsPlusPlan Cloud Function failed", err)
+                    val isNotDeployed = err is PurchasePlanException && err.type == CloudPurchaseErrorType.FUNCTION_NOT_DEPLOYED
+                    if (isJlnsAdmin && isNotDeployed) {
+                        repo.purchaseJlnsPlusWithJlTransaction(
+                            uid = currentUserId,
+                            actorName = actorName,
+                            actorRole = role.key,
+                            plan = plan,
+                            idempotencyKey = idempotencyKey,
+                            expectedPriceJl = price
+                        ).onSuccess { (receipt, newExpiryMs) ->
+                            _nowMs.value = System.currentTimeMillis()
+                            repo.fetchWalletOnce(currentUserId)?.let { _syncedBalanceOverride.value = it.balance }
+                            _localJlnsPlusExpiryOverride.value = newExpiryMs
+                            _localJlnsPlusFrozenOverride.value = false
+                            _localReceipts.update { listOf(receipt) + it }
+                            onLocalApplied(newExpiryMs, false)
+                            _toast.value = "$successMsg (#${receipt.referenceId})"
+                        }.onFailure { txErr ->
+                            _toast.value = formatPurchaseError(txErr, language, insufficientMsg, frozenMsg)
+                        }
+                    } else {
+                        _toast.value = formatPurchaseError(err, language, insufficientMsg, frozenMsg)
+                    }
                 }
-                _toast.value = msg
+            } finally {
+                _isPurchasing.value = false
             }
         }
     }
@@ -853,6 +1067,7 @@ class EconomyViewModel(
         onAuditLog: (actionType: String, targetLabel: String, details: String) -> Unit = { _, _, _ -> }
     ) {
         if (!isJlnsAdmin || reason.trim().length < 3 || targetUid.isBlank()) return
+        val idempotencyKey = "adm_jp_${targetUid}_${action}_${System.currentTimeMillis() / 10_000L}"
         if (isDemoSession) {
             val now = System.currentTimeMillis()
             val curExp = _localJlnsPlusExpiryOverride.value ?: 0L
@@ -867,23 +1082,39 @@ class EconomyViewModel(
             if (targetUid == currentUserId) {
                 _localJlnsPlusExpiryOverride.value = nextExp
                 _localJlnsPlusFrozenOverride.value = nextFrz
+                _nowMs.value = now
+                if (action == "REVOKE") {
+                    _localActiveTierOverride.value = PlanTier.FREE
+                    _localExpiresAtMsOverride.value = now
+                }
                 onLocalApplied(nextExp, nextFrz)
             }
-            onAuditLog("JLNS_PLUS_$action", targetUid, "Demo $action (${durationDays}d) | $reason")
+            onAuditLog("JLNS_PLUS_$action", targetUid, "Demo $action (${durationDays}d, idem=$idempotencyKey) | $reason")
             _toast.value = okMsg
             return
         }
         viewModelScope.launch {
-            repo.adminManageJlnsPlusTransaction(currentUserId, adminName, targetUid, action, durationDays, reason)
-                .onSuccess { (nextExp, nextFrz) ->
-                    if (targetUid == currentUserId) {
-                        _localJlnsPlusExpiryOverride.value = nextExp
-                        _localJlnsPlusFrozenOverride.value = nextFrz
-                        onLocalApplied(nextExp, nextFrz)
+            repo.adminManageJlnsPlusTransaction(
+                adminUid = currentUserId,
+                adminName = adminName,
+                targetUid = targetUid,
+                action = action,
+                durationDays = durationDays,
+                reason = reason,
+                idempotencyKey = idempotencyKey
+            ).onSuccess { (nextExp, nextFrz) ->
+                if (targetUid == currentUserId) {
+                    _localJlnsPlusExpiryOverride.value = nextExp
+                    _localJlnsPlusFrozenOverride.value = nextFrz
+                    _nowMs.value = System.currentTimeMillis()
+                    if (action == "REVOKE") {
+                        _localActiveTierOverride.value = PlanTier.FREE
+                        _localExpiresAtMsOverride.value = nextExp
                     }
-                    _toast.value = okMsg
+                    onLocalApplied(nextExp, nextFrz)
                 }
-                .onFailure { _toast.value = it.localizedMessage }
+                _toast.value = okMsg
+            }.onFailure { _toast.value = it.localizedMessage }
         }
     }
 

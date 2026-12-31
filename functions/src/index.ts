@@ -17,22 +17,59 @@
  */
 
 import * as admin from "firebase-admin";
+import { getFirestore } from "firebase-admin/firestore";
 import { onCall, HttpsError } from "firebase-functions/v2/https";
 import { onSchedule } from "firebase-functions/v2/scheduler";
 
-admin.initializeApp();
-const db = admin.firestore();
+const app = admin.initializeApp();
+const FIRESTORE_DATABASE_ID =
+  process.env.FIRESTORE_DATABASE_ID ||
+  "ai-studio-android-jlsntrac-f436a0a1-2ff8-4fe0-a50e-d37ee641f70a";
+const db = getFirestore(app, FIRESTORE_DATABASE_ID);
 
 const JLNS_ADMIN_EMAIL = "daiaareziouk86@gmail.com";
+const FUNCTIONS_REGION = "us-central1";
 const BASE_DAILY_CAP = 50;
 const MOD_MULTIPLIER = 1.7;
 const PRO_JL_MULTIPLIER = 1.5;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const VALID_BASE_TIERS = new Set(["FREE", "WEEKLY", "MONTHLY", "YEARLY", "PRO_JL"]);
+
+function tsToMillis(val: unknown): number {
+  if (!val) return 0;
+  if (typeof val === "number" && Number.isFinite(val)) return val;
+  const maybeTs = val as { toMillis?: () => number; toDate?: () => Date };
+  if (typeof maybeTs.toMillis === "function") return maybeTs.toMillis();
+  if (typeof maybeTs.toDate === "function") return maybeTs.toDate().getTime();
+  return 0;
+}
+
+function isPlanTimestampActive(expiresAt: unknown, nowMs: number): boolean {
+  const expMs = tsToMillis(expiresAt);
+  return expMs > 0 && expMs > nowMs;
+}
+
+function resolveEffectiveBaseTier(subData: Record<string, unknown> | undefined, nowMs: number): string {
+  if (!subData) return "FREE";
+  const rawTier = String(subData.tier || "FREE").toUpperCase();
+  if (rawTier === "FREE" || !VALID_BASE_TIERS.has(rawTier)) return "FREE";
+  const expMs = Math.max(tsToMillis(subData.planExpiresAt), tsToMillis(subData.expiresAt));
+  return expMs > nowMs ? rawTier : "FREE";
+}
 
 function requireAuth(request: { auth?: { uid: string; token: Record<string, unknown> } }) {
   if (!request.auth) {
     throw new HttpsError("unauthenticated", "Authentication required.");
   }
   return request.auth;
+}
+
+function requireVerifiedAuth(request: { auth?: { uid: string; token: Record<string, unknown> } }) {
+  const auth = requireAuth(request);
+  if (auth.token.email_verified !== true) {
+    throw new HttpsError("permission-denied", "EMAIL_NOT_VERIFIED: Verified email address required.");
+  }
+  return auth;
 }
 
 function requireJlnsAdmin(request: { auth?: { uid: string; token: Record<string, unknown> } }) {
@@ -91,7 +128,7 @@ export const claimDailyTask = onCall(async (request) => {
     }
 
     const role = String(roleSnap.data()?.role || "MEMBER");
-    const tier = String(subSnap.data()?.tier || "FREE");
+    const tier = resolveEffectiveBaseTier(subSnap.data(), now.getTime());
     const wallet = walletSnap.data() || { balance: 0, dailyEarned: 0, lastTaskDate: "", streakDays: 0 };
 
     // Calculate server-capped multiplier
@@ -186,22 +223,37 @@ export const giftJlCoins = onCall(async (request) => {
 /**
  * 3. adminGrantJlOrPlan — Exclusive jlns-admin grant/deduct/plan-grant/revoke with mandatory reason
  */
-export const adminGrantJlOrPlan = onCall(async (request) => {
+export const adminGrantJlOrPlan = onCall({ region: FUNCTIONS_REGION }, async (request) => {
   const adminAuth = requireJlnsAdmin(request);
-  const targetUid = String(request.data?.targetUid || "");
-  const reason = String(request.data?.reason || "").trim();
+  const targetUid = String(request.data?.targetUid || "").trim();
+  const reason = String(request.data?.adminReason || request.data?.reason || "").trim();
+  const idempotencyKey = String(request.data?.idempotencyKey || "").trim();
   if (!targetUid || reason.length < 3) {
-    throw new HttpsError("invalid-argument", "Target UID and mandatory reason (>= 3 chars) required.");
+    throw new HttpsError("invalid-argument", "Target UID and mandatory adminReason (>= 3 chars) required.");
   }
 
   const delta = Number(request.data?.delta || 0);
-  const planTier = request.data?.planTier ? String(request.data.planTier) : null;
-  const durationDays = Number(request.data?.durationDays || 30);
+  const action = String(request.data?.action || "GRANT_EXTEND").toUpperCase();
+  const planTierRaw = request.data?.planTier ? String(request.data.planTier).toUpperCase() : null;
+  const durationDays = Math.min(3650, Math.max(1, Math.floor(Number(request.data?.durationDays || 30))));
+
+  const idemRef = idempotencyKey.length >= 6 ? db.collection("idempotency_keys").doc(idempotencyKey) : null;
 
   return db.runTransaction(async (tx) => {
     const walletRef = db.collection("jl_wallets").doc(targetUid);
-    const walletSnap = await tx.get(walletRef);
+    const subRef = db.collection("subscriptions").doc(targetUid);
+    const [walletSnap, subSnap, idemSnap] = await Promise.all([
+      tx.get(walletRef),
+      tx.get(subRef),
+      idemRef ? tx.get(idemRef) : Promise.resolve(null),
+    ]);
+    if (idemSnap?.exists) {
+      return { ok: true, idempotent: true };
+    }
+
     const currentBalance = Number(walletSnap.data()?.balance || 0);
+    const subData = subSnap.data() || {};
+    const nowMs = Date.now();
 
     if (delta !== 0) {
       tx.set(
@@ -216,25 +268,96 @@ export const adminGrantJlOrPlan = onCall(async (request) => {
       );
     }
 
-    if (planTier) {
-      const expiresAt = admin.firestore.Timestamp.fromMillis(
-        Date.now() + durationDays * 24 * 60 * 60 * 1000
-      );
-      tx.set(
-        db.collection("subscriptions").doc(targetUid),
-        {
-          team: "JLSN",
-          userId: targetUid,
-          tier: planTier,
-          source: "ADMIN_GRANT",
-          expiresAt,
-          // Reset reminder flags on every renewal/grant
-          reminder3dSentAt: null,
-          expiredNoticeSentAt: null,
-          updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-        },
-        { merge: true }
-      );
+    let nextExpiryMs = 0;
+    if (planTierRaw || ["GRANT_EXTEND", "FREEZE", "UNFREEZE", "REVOKE"].includes(action)) {
+      const existingBaseTier = resolveEffectiveBaseTier(subData, nowMs);
+      const currentJpExp = tsToMillis(subData.jlnsPlusExpiresAt);
+      const currentPlanExp = Math.max(tsToMillis(subData.planExpiresAt), tsToMillis(subData.expiresAt));
+      const baseStart = Math.max(nowMs, currentJpExp, currentPlanExp);
+      const isJlnsPlus = !planTierRaw || planTierRaw === "JLNS_PLUS" || planTierRaw.startsWith("JLNS_PLUS_");
+
+      if (action === "REVOKE" || planTierRaw === "FREE") {
+        nextExpiryMs = nowMs;
+        tx.set(
+          subRef,
+          {
+            team: "JLSN",
+            userId: targetUid,
+            tier: "FREE",
+            activePlan: "FREE",
+            subscriptionTier: "FREE",
+            source: "ADMIN_REVOKE",
+            expiresAt: admin.firestore.Timestamp.fromMillis(nowMs),
+            planExpiresAt: admin.firestore.Timestamp.fromMillis(nowMs),
+            jlnsPlusExpiresAt: admin.firestore.Timestamp.fromMillis(nowMs),
+            jlnsPlusFrozen: false,
+            jlnsPlusSource: "ADMIN_REVOKE",
+            adminReason: reason.slice(0, 240),
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        );
+      } else if (action === "FREEZE" || action === "UNFREEZE") {
+        const frozen = action === "FREEZE";
+        tx.set(
+          subRef,
+          {
+            team: "JLSN",
+            userId: targetUid,
+            tier: VALID_BASE_TIERS.has(String(subData.tier || "FREE").toUpperCase()) ? String(subData.tier).toUpperCase() : "FREE",
+            jlnsPlusFrozen: frozen,
+            jlnsPlusSource: `ADMIN_${action}`,
+            adminReason: reason.slice(0, 240),
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        );
+      } else {
+        nextExpiryMs = baseStart + durationDays * DAY_MS;
+        const expiresAtTs = admin.firestore.Timestamp.fromMillis(nextExpiryMs);
+        const safeTier = !isJlnsPlus && planTierRaw && VALID_BASE_TIERS.has(planTierRaw)
+          ? planTierRaw
+          : existingBaseTier;
+        const activePlanLabel = isJlnsPlus ? "JLNS_PLUS" : safeTier;
+
+        tx.set(
+          subRef,
+          {
+            team: "JLSN",
+            userId: targetUid,
+            tier: safeTier,
+            activePlan: activePlanLabel,
+            subscriptionTier: activePlanLabel,
+            source: "ADMIN_GRANT",
+            expiresAt: expiresAtTs,
+            planExpiresAt: expiresAtTs,
+            ...(isJlnsPlus
+              ? {
+                  jlnsPlusExpiresAt: expiresAtTs,
+                  jlnsPlusFrozen: false,
+                  jlnsPlusDurationDays: durationDays,
+                  jlnsPlusSource: "ADMIN_GRANT_EXTEND",
+                  ...(idempotencyKey ? { jlnsPlusLastTxKey: idempotencyKey } : {}),
+                }
+              : {}),
+            adminReason: reason.slice(0, 240),
+            // Reset reminder flags on every renewal/grant
+            reminder3dSentAt: null,
+            expiredNoticeSentAt: null,
+            updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+          },
+          { merge: true }
+        );
+      }
+    }
+
+    if (idemRef) {
+      tx.set(idemRef, {
+        actorUid: adminAuth.uid,
+        action: `ADMIN_${action}`,
+        targetUid,
+        createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
     }
 
     const logRef = db.collection("audit_logs").doc();
@@ -243,13 +366,13 @@ export const adminGrantJlOrPlan = onCall(async (request) => {
       actorUid: adminAuth.uid,
       actorName: "jlns-admin",
       actorRole: "ADMIN",
-      actionType: planTier ? "PLAN_ADMIN_GRANT" : "JL_ADMIN_ADJUST",
+      actionType: planTierRaw ? `PLAN_ADMIN_${action}` : "JL_ADMIN_ADJUST",
       targetLabel: targetUid,
-      details: `${reason} (delta=${delta}, plan=${planTier || "none"}, days=${durationDays})`,
+      details: `${reason} (delta=${delta}, plan=${planTierRaw || "JLNS_PLUS"}, action=${action}, days=${durationDays}${idempotencyKey ? `, idem=${idempotencyKey}` : ""})`,
       createdAt: admin.firestore.FieldValue.serverTimestamp(),
     });
 
-    return { ok: true };
+    return { ok: true, expiresAtMs: nextExpiryMs };
   });
 });
 
@@ -259,28 +382,50 @@ export const adminGrantJlOrPlan = onCall(async (request) => {
  */
 export const sendSubscriptionReminders = onSchedule("every 60 minutes", async () => {
   const nowMs = Date.now();
-  const threeDaysMs = 3 * 24 * 60 * 60 * 1000;
-  const subs = await db.collection("subscriptions").where("tier", "!=", "FREE").get();
+  const threeDaysMs = 3 * DAY_MS;
+  const subs = await db.collection("subscriptions").get();
 
   for (const doc of subs.docs) {
     const data = doc.data();
-    const expiresAtMs = data.expiresAt?.toMillis?.() ?? 0;
-    if (!expiresAtMs) continue;
+    const rawTier = String(data.tier || "FREE").toUpperCase();
+    const activePlan = String(data.activePlan || data.subscriptionTier || rawTier).toUpperCase();
+    const planExpMs = Math.max(tsToMillis(data.planExpiresAt), tsToMillis(data.expiresAt));
+    const jpExpMs = tsToMillis(data.jlnsPlusExpiresAt);
+    const hasPaidOrJp = rawTier !== "FREE" || activePlan !== "FREE" || jpExpMs > 0;
+    if (!hasPaidOrJp) continue;
 
-    if (expiresAtMs <= nowMs && !data.expiredNoticeSentAt) {
-      // TODO: plug in SMTP / SendGrid / Trigger Email extension using private email from /users/{uid}/private/info
-      await doc.ref.update({ expiredNoticeSentAt: admin.firestore.FieldValue.serverTimestamp() });
-      await db.collection("audit_logs").add({
-        team: "JLSN",
-        actorUid: "system_scheduler",
-        actorName: "JLSN Scheduler",
-        actorRole: "SYSTEM",
-        actionType: "SUB_EXPIRED_NOTICE",
-        targetLabel: doc.id,
-        details: `Expired notice queued for tier ${data.tier}`,
-        createdAt: admin.firestore.FieldValue.serverTimestamp(),
-      });
-    } else if (expiresAtMs - nowMs <= threeDaysMs && !data.reminder3dSentAt) {
+    const latestExpMs = Math.max(planExpMs, jpExpMs);
+    if (!latestExpMs) continue;
+
+    if (latestExpMs <= nowMs) {
+      // Strictly downgrade expired plans/JLNS++ back to FREE WITHOUT deleting any receipt history.
+      const updates: Record<string, unknown> = {
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      };
+      if (rawTier !== "FREE" && planExpMs <= nowMs) {
+        updates.tier = "FREE";
+      }
+      if (activePlan !== "FREE" && latestExpMs <= nowMs) {
+        updates.activePlan = "FREE";
+        updates.subscriptionTier = "FREE";
+      }
+      if (!data.expiredNoticeSentAt) {
+        updates.expiredNoticeSentAt = admin.firestore.FieldValue.serverTimestamp();
+      }
+      await doc.ref.update(updates);
+      if (!data.expiredNoticeSentAt) {
+        await db.collection("audit_logs").add({
+          team: "JLSN",
+          actorUid: "system_scheduler",
+          actorName: "JLSN Scheduler",
+          actorRole: "SYSTEM",
+          actionType: "SUB_EXPIRED_DOWNGRADED",
+          targetLabel: doc.id,
+          details: `Expired plan (${activePlan}) strictly downgraded to FREE; receipts preserved.`,
+          createdAt: admin.firestore.FieldValue.serverTimestamp(),
+        });
+      }
+    } else if (latestExpMs - nowMs <= threeDaysMs && !data.reminder3dSentAt) {
       await doc.ref.update({ reminder3dSentAt: admin.firestore.FieldValue.serverTimestamp() });
       await db.collection("audit_logs").add({
         team: "JLSN",
@@ -289,7 +434,7 @@ export const sendSubscriptionReminders = onSchedule("every 60 minutes", async ()
         actorRole: "SYSTEM",
         actionType: "SUB_REMINDER_3D",
         targetLabel: doc.id,
-        details: `3-day renewal reminder queued for tier ${data.tier}`,
+        details: `3-day renewal reminder queued for plan ${activePlan}`,
         createdAt: admin.firestore.FieldValue.serverTimestamp(),
       });
     }
@@ -297,76 +442,147 @@ export const sendSubscriptionReminders = onSchedule("every 60 minutes", async ()
 });
 
 /**
- * 5. purchasePlanWithJl — Manual JL-only plan purchase/early renewal (ZERO real money).
- *    - Enforces server-side price, moderator 25% discount, and PRO-JL loyalty discount.
- *    - Rejects tampered client prices or insufficient balance inside a Firestore transaction.
- *    - Resets server-only reminder3dSentAt & expiredNoticeSentAt for the new cycle.
- *    - Emits immutable jl_transactions receipt with reference ID and logs audit_logs entry.
+ * 5. purchasePlanWithJl — Unified atomic JL-only plan & JLNS ++ purchase (region: us-central1).
+ *    - Enforces Firebase Auth + email_verified == true.
+ *    - Enforces idempotencyKey via /idempotency_keys/{key} & jlnsPlusLastTxKey (zero double debit).
+ *    - Supports planId: WEEKLY | MONTHLY | YEARLY | PRO_JL | jlns_plus_7d | jlns_plus_30d | jlns_plus_90d.
+ *    - Rejects negative balance, frozen economy/subscription, and price tampering server-side.
+ *    - Syncs tier, activePlan, subscriptionTier, expiresAt, planExpiresAt, and jlnsPlusExpiresAt.
+ *    - Emits immutable jl_transactions receipt and audit_logs entry.
  */
-export const purchasePlanWithJl = onCall(async (request) => {
-  const auth = requireAuth(request);
-  const tier = String(request.data?.tier || "").toUpperCase();
+export const purchasePlanWithJl = onCall({ region: FUNCTIONS_REGION }, async (request) => {
+  const auth = requireVerifiedAuth(request);
+  const rawPlanId = String(request.data?.planId || request.data?.tier || "").trim();
+  const normalizedPlanId = rawPlanId.toUpperCase();
+  const idempotencyKey = String(request.data?.idempotencyKey || "").trim();
   const expectedFinalCost = Number(request.data?.expectedFinalCostJl);
 
-  const catalog: Record<string, { cost: number; days: number; loyaltyPct: number }> = {
+  if (!rawPlanId) {
+    throw new HttpsError("invalid-argument", "Missing planId.");
+  }
+  if (!idempotencyKey || idempotencyKey.length < 6 || idempotencyKey.length > 160) {
+    throw new HttpsError("invalid-argument", "Valid idempotencyKey is required.");
+  }
+
+  const baseCatalog: Record<string, { cost: number; days: number; loyaltyPct: number }> = {
     WEEKLY: { cost: 250, days: 7, loyaltyPct: 0 },
     MONTHLY: { cost: 850, days: 30, loyaltyPct: 0 },
     YEARLY: { cost: 7500, days: 365, loyaltyPct: 0 },
     PRO_JL: { cost: 14000, days: 365, loyaltyPct: 12 },
   };
-  const plan = catalog[tier];
-  if (!plan) {
-    throw new HttpsError("invalid-argument", "Invalid paid plan tier.");
+  const jlnsPlusCatalog: Record<string, { priceField: string; defaultCost: number; days: number }> = {
+    jlns_plus_7d: { priceField: "jlnsPlusPrice7d", defaultCost: 250, days: 7 },
+    jlns_plus_30d: { priceField: "jlnsPlusPrice30d", defaultCost: 800, days: 30 },
+    jlns_plus_90d: { priceField: "jlnsPlusPrice90d", defaultCost: 2000, days: 90 },
+  };
+
+  const basePlan = baseCatalog[normalizedPlanId];
+  const jpPlan = jlnsPlusCatalog[rawPlanId.toLowerCase()];
+  if (!basePlan && !jpPlan) {
+    throw new HttpsError("invalid-argument", "Invalid planId.");
   }
 
   const walletRef = db.collection("jl_wallets").doc(auth.uid);
   const subRef = db.collection("subscriptions").doc(auth.uid);
   const roleRef = db.collection("roles").doc(auth.uid);
   const sysRef = db.collection("system_config").doc("jlsn");
+  const idemRef = db.collection("idempotency_keys").doc(idempotencyKey);
   const txRef = db.collection("jl_transactions").doc();
   const auditRef = db.collection("audit_logs").doc();
   const refId = txRef.id.slice(0, 8).toUpperCase();
 
   return db.runTransaction(async (tx) => {
-    const [walletSnap, subSnap, roleSnap, sysSnap] = await Promise.all([
+    const [idemSnap, walletSnap, subSnap, roleSnap, sysSnap] = await Promise.all([
+      tx.get(idemRef),
       tx.get(walletRef),
       tx.get(subRef),
       tx.get(roleRef),
       tx.get(sysRef),
     ]);
 
+    if (idemSnap.exists) {
+      throw new HttpsError("already-exists", "DUPLICATE_TX: This purchase was already processed.");
+    }
+
     const sysData = sysSnap.data() || {};
     if (sysData.economyFrozen === true) {
-      throw new HttpsError("failed-precondition", "JL economy is temporarily frozen.");
+      throw new HttpsError("failed-precondition", "ECONOMY_FROZEN: JL economy is temporarily frozen.");
     }
 
-    const role = String(roleSnap.data()?.role || "MEMBER");
-    const currentTier = String(subSnap.data()?.tier || "FREE");
-    const modDiscountPct =
-      role === "MODERATOR" ? Math.min(50, Math.max(0, Number(sysData.moderatorDiscountPct ?? 25))) : 0;
-    const loyaltyPct = tier === currentTier ? plan.loyaltyPct : 0;
-    const bestDiscount = Math.max(modDiscountPct, loyaltyPct);
-    const serverFinalCost = Math.floor((plan.cost * (100 - bestDiscount)) / 100);
+    const subData = subSnap.data() || {};
+    const nowMs = Date.now();
+    const role = String(roleSnap.data()?.role || "MEMBER").toUpperCase();
+    const currentEffectiveTier = resolveEffectiveBaseTier(subData, nowMs);
+    const rawBalance = Number(walletSnap.data()?.balance ?? 0);
+    const balance = Number.isFinite(rawBalance) ? Math.max(0, Math.floor(rawBalance)) : 0;
 
-    if (Number.isFinite(expectedFinalCost) && expectedFinalCost !== serverFinalCost) {
-      throw new HttpsError("failed-precondition", "Price mismatch detected.");
+    let serverFinalCost = 0;
+    let daysToAdd = 0;
+    let targetTier = currentEffectiveTier;
+    let targetActivePlan = "FREE";
+    let isJlnsPlusPurchase = false;
+
+    if (jpPlan) {
+      isJlnsPlusPurchase = true;
+      if (subData.jlnsPlusFrozen === true) {
+        throw new HttpsError("failed-precondition", "JLNS_PLUS_FROZEN: Subscription is frozen by admin.");
+      }
+      if (subData.jlnsPlusLastTxKey === idempotencyKey) {
+        throw new HttpsError("already-exists", "DUPLICATE_TX: This purchase was already processed.");
+      }
+      serverFinalCost = Math.max(1, Number(sysData[jpPlan.priceField] ?? jpPlan.defaultCost));
+      daysToAdd = jpPlan.days;
+      targetActivePlan = "JLNS_PLUS";
+    } else if (basePlan) {
+      const modDiscountPct =
+        role === "MODERATOR" ? Math.min(50, Math.max(0, Number(sysData.moderatorDiscountPct ?? 25))) : 0;
+      const loyaltyPct = normalizedPlanId === currentEffectiveTier ? basePlan.loyaltyPct : 0;
+      const bestDiscount = Math.max(modDiscountPct, loyaltyPct);
+      serverFinalCost = Math.floor((basePlan.cost * (100 - bestDiscount)) / 100);
+      daysToAdd = basePlan.days;
+      targetTier = normalizedPlanId;
+      targetActivePlan = normalizedPlanId;
     }
 
-    const balance = Number(walletSnap.data()?.balance || 0);
+    if (Number.isFinite(expectedFinalCost) && expectedFinalCost > 0 && expectedFinalCost !== serverFinalCost) {
+      throw new HttpsError("failed-precondition", "PRICE_MISMATCH: Plan price changed on server.");
+    }
+
     if (balance < serverFinalCost) {
       throw new HttpsError("failed-precondition", `INSUFFICIENT_JL:${serverFinalCost - balance}`);
     }
 
-    const existingExpiryMs = subSnap.data()?.expiresAt?.toMillis?.() ?? 0;
-    const baseStartMs = Math.max(Date.now(), existingExpiryMs);
-    const newExpiryMs = baseStartMs + plan.days * 24 * 60 * 60 * 1000;
+    const existingPlanExpMs = Math.max(tsToMillis(subData.planExpiresAt), tsToMillis(subData.expiresAt));
+    const existingJpExpMs = tsToMillis(subData.jlnsPlusExpiresAt);
+    const existingExpiryMs = isJlnsPlusPurchase ? existingJpExpMs : existingPlanExpMs;
+    const baseStartMs = Math.max(nowMs, existingExpiryMs);
+    const newExpiryMs = baseStartMs + daysToAdd * DAY_MS;
+    const nextPlanExpMs = isJlnsPlusPurchase
+      ? Math.max(existingPlanExpMs, newExpiryMs)
+      : newExpiryMs;
+    const nextJpExpMs = isJlnsPlusPurchase ? newExpiryMs : existingJpExpMs;
+    const heroExpiresAtTs = admin.firestore.Timestamp.fromMillis(Math.max(nextPlanExpMs, nextJpExpMs));
+    const planExpiresAtTs = admin.firestore.Timestamp.fromMillis(nextPlanExpMs);
+    const jpExpiresAtTs = admin.firestore.Timestamp.fromMillis(nextJpExpMs);
+    const nextBalance = balance - serverFinalCost;
+    if (nextBalance < 0) {
+      throw new HttpsError("failed-precondition", `INSUFFICIENT_JL:${serverFinalCost - balance}`);
+    }
+
+    tx.set(idemRef, {
+      actorUid: auth.uid,
+      action: isJlnsPlusPurchase ? "JLNS_PLUS_PURCHASE" : "PLAN_PURCHASE_JL",
+      planId: rawPlanId,
+      referenceId: refId,
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
 
     tx.set(
       walletRef,
       {
         team: "JLSN",
         userId: auth.uid,
-        balance: balance - serverFinalCost,
+        balance: nextBalance,
         updatedAt: admin.firestore.FieldValue.serverTimestamp(),
       },
       { merge: true }
@@ -377,9 +593,21 @@ export const purchasePlanWithJl = onCall(async (request) => {
       {
         team: "JLSN",
         userId: auth.uid,
-        tier,
+        tier: VALID_BASE_TIERS.has(targetTier) ? targetTier : "FREE",
+        activePlan: targetActivePlan,
+        subscriptionTier: targetActivePlan,
         source: "JL_PURCHASE",
-        expiresAt: admin.firestore.Timestamp.fromMillis(newExpiryMs),
+        expiresAt: heroExpiresAtTs,
+        planExpiresAt: planExpiresAtTs,
+        ...(isJlnsPlusPurchase
+          ? {
+              jlnsPlusExpiresAt: jpExpiresAtTs,
+              jlnsPlusFrozen: false,
+              jlnsPlusDurationDays: daysToAdd,
+              jlnsPlusSource: "JL_PURCHASE",
+              jlnsPlusLastTxKey: idempotencyKey,
+            }
+          : {}),
         reminder3dSentAt: null,
         expiredNoticeSentAt: null,
         updatedAt: admin.firestore.FieldValue.serverTimestamp(),
@@ -387,14 +615,20 @@ export const purchasePlanWithJl = onCall(async (request) => {
       { merge: true }
     );
 
+    const txType = isJlnsPlusPurchase ? "JLNS_PLUS_PURCHASE" : "PLAN_PURCHASE";
+    const txReason = isJlnsPlusPurchase
+      ? `JLNS ++ (${daysToAdd}d) via JL`
+      : `Plan ${targetTier} (${daysToAdd}d) via JL`;
+
     tx.set(txRef, {
       team: "JLSN",
       userId: auth.uid,
       actorUid: auth.uid,
-      type: "PLAN_PURCHASE",
+      type: txType,
       delta: -serverFinalCost,
-      reason: `Plan ${tier} (${plan.days}d) via JL`,
+      reason: txReason,
       referenceId: refId,
+      idempotencyKey,
       createdAt: admin.firestore.FieldValue.serverTimestamp(),
     });
 
@@ -403,21 +637,65 @@ export const purchasePlanWithJl = onCall(async (request) => {
       actorUid: auth.uid,
       actorName: String(auth.token.name || auth.uid.slice(0, 8)),
       actorRole: role,
-      actionType: "PLAN_PURCHASE_JL",
-      targetLabel: tier,
-      details: `Purchased ${tier} (${plan.days}d) for ${serverFinalCost} JL (ref #${refId})`,
+      actionType: isJlnsPlusPurchase ? "JLNS_PLUS_PURCHASE" : "PLAN_PURCHASE_JL",
+      targetLabel: rawPlanId,
+      details: `Purchased ${rawPlanId} (${daysToAdd}d) for ${serverFinalCost} JL (ref #${refId}, idem=${idempotencyKey})`,
       createdAt: admin.firestore.FieldValue.serverTimestamp(),
     });
 
     return {
       ok: true,
-      tier,
+      planId: rawPlanId,
+      tier: targetTier,
+      activePlan: targetActivePlan,
       chargedJl: serverFinalCost,
-      remainingJl: balance - serverFinalCost,
+      remainingJl: nextBalance,
       expiresAtMs: newExpiryMs,
       referenceId: refId,
+      idempotencyKey,
+      isJlnsPlus: isJlnsPlusPurchase,
     };
   });
+});
+
+/**
+ * 5b. syncMySubscriptionStatus — Server-side authoritative expiry check for the signed-in user.
+ */
+export const syncMySubscriptionStatus = onCall({ region: FUNCTIONS_REGION }, async (request) => {
+  const auth = requireAuth(request);
+  const subRef = db.collection("subscriptions").doc(auth.uid);
+  const snap = await subRef.get();
+  const nowMs = Date.now();
+  if (!snap.exists) {
+    return { activePlan: "FREE", tier: "FREE", isJlnsPlusActive: false, expiresAtMs: 0, serverNowMs: nowMs };
+  }
+  const data = snap.data() || {};
+  const effectiveTier = resolveEffectiveBaseTier(data, nowMs);
+  const jpExpMs = tsToMillis(data.jlnsPlusExpiresAt);
+  const jpFrozen = data.jlnsPlusFrozen === true;
+  const isJpActive = !jpFrozen && jpExpMs > nowMs;
+  const planExpMs = Math.max(tsToMillis(data.planExpiresAt), tsToMillis(data.expiresAt));
+  const rawTier = String(data.tier || "FREE").toUpperCase();
+  const storedActive = String(data.activePlan || data.subscriptionTier || "FREE").toUpperCase();
+
+  if ((rawTier !== "FREE" && effectiveTier === "FREE") || (storedActive === "JLNS_PLUS" && !isJpActive)) {
+    await subRef.update({
+      tier: effectiveTier,
+      activePlan: isJpActive ? "JLNS_PLUS" : effectiveTier,
+      subscriptionTier: isJpActive ? "JLNS_PLUS" : effectiveTier,
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+  }
+
+  return {
+    activePlan: isJpActive ? "JLNS_PLUS" : effectiveTier,
+    tier: effectiveTier,
+    isJlnsPlusActive: isJpActive,
+    jlnsPlusFrozen: jpFrozen,
+    jlnsPlusExpiresAtMs: jpExpMs,
+    expiresAtMs: Math.max(isJpActive ? jpExpMs : 0, isPlanTimestampActive(planExpMs, nowMs) ? planExpMs : 0),
+    serverNowMs: nowMs,
+  };
 });
 
 // =====================================================================
@@ -884,5 +1162,104 @@ export const getActiveTeamLeaderboard = onCall(async () => {
   const closedIds = new Set(closedSnap.docs.map((d) => d.id));
   return { closedTeamIds: Array.from(closedIds), restDayAlgiers: isAlgiersRestDay() };
 });
+
+/**
+ * 13. generateAgoraToken — Free-compatible server-side Agora AccessToken2 ("007") minter.
+ *     - Reads AGORA_APP_ID and AGORA_APP_CERTIFICATE strictly from server env/secrets.
+ *     - NEVER expose AGORA_APP_CERTIFICATE to client code.
+ *     - Requires authenticated non-admin user; rejects jlns-admin.
+ *     - Issues 1-hour (3600s) RTC tokens with zero recording privileges.
+ */
+export const generateAgoraToken = onCall(
+  { region: FUNCTIONS_REGION, secrets: ["AGORA_APP_ID", "AGORA_APP_CERTIFICATE"] },
+  async (request) => {
+    const auth = requireAuth(request);
+    if (
+      auth.uid === JLNS_ADMIN_UID ||
+      String(auth.token.email || "").toLowerCase() === JLNS_ADMIN_EMAIL
+    ) {
+      throw new HttpsError("permission-denied", "ADMIN_PROTECTED_NO_CALL");
+    }
+
+    const appId = process.env.AGORA_APP_ID || "";
+    const appCert = process.env.AGORA_APP_CERTIFICATE || "";
+    if (!appId || !appCert) {
+      throw new HttpsError("failed-precondition", "AGORA_SECRETS_MISSING");
+    }
+
+    const channelName = String(request.data?.channelName || "").trim();
+    if (!/^[a-zA-Z0-9_-]{3,64}$/.test(channelName)) {
+      throw new HttpsError("invalid-argument", "INVALID_CHANNEL_NAME");
+    }
+
+    const uid = Number(request.data?.uid ?? 0);
+    if (!Number.isInteger(uid) || uid < 0 || uid > 0xffffffff) {
+      throw new HttpsError("invalid-argument", "INVALID_UID");
+    }
+
+    const role = String(request.data?.role || "publisher").toLowerCase() === "subscriber"
+      ? "subscriber"
+      : "publisher";
+    const expireSeconds = 3600;
+
+    const crypto = await import("crypto");
+    const zlib = await import("zlib");
+
+    const packU16 = (v: number) => {
+      const b = Buffer.alloc(2);
+      b.writeUInt16LE(v & 0xffff, 0);
+      return b;
+    };
+    const packU32 = (v: number) => {
+      const b = Buffer.alloc(4);
+      b.writeUInt32LE(v >>> 0, 0);
+      return b;
+    };
+    const packBytes = (buf: Buffer) => Buffer.concat([packU16(buf.length), buf]);
+    const packStr = (s: string) => packBytes(Buffer.from(s, "utf8"));
+    const hmac = (key: Buffer, msg: Buffer) =>
+      crypto.createHmac("sha256", key).update(msg).digest();
+
+    const issueTs = Math.floor(Date.now() / 1000);
+    const salt = crypto.randomInt(1, 99999999);
+    const privileges: Array<[number, number]> = [[1, expireSeconds]];
+    if (role === "publisher") {
+      privileges.push([2, expireSeconds], [3, expireSeconds], [4, expireSeconds]);
+    }
+    const privBuf = Buffer.concat([
+      packU16(privileges.length),
+      ...privileges.sort((a, b) => a[0] - b[0]).map(([k, v]) => Buffer.concat([packU16(k), packU32(v)])),
+    ]);
+    const serviceRtc = Buffer.concat([
+      packU16(1),
+      privBuf,
+      packStr(channelName),
+      packStr(uid === 0 ? "" : String(uid)),
+    ]);
+    const signingInfo = Buffer.concat([
+      packStr(appId),
+      packU32(issueTs),
+      packU32(expireSeconds),
+      packU32(salt),
+      packU16(1),
+      serviceRtc,
+    ]);
+    let signing = hmac(packU32(issueTs), Buffer.from(appCert, "utf8"));
+    signing = hmac(packU32(salt), signing);
+    const signature = hmac(signing, signingInfo);
+    const content = Buffer.concat([packBytes(signature), signingInfo]);
+    const token = "007" + zlib.deflateSync(content).toString("base64");
+
+    return {
+      token,
+      channelName,
+      uid,
+      role,
+      expiresIn: expireSeconds,
+      issuedAt: issueTs,
+    };
+  }
+);
+
 
 

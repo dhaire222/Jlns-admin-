@@ -304,12 +304,31 @@ fun ActiveSessionsCard(
     strings: FinalPackageStrings,
     deviceSessionId: String,
     revokedAtMsText: String,
-    onSignOutAllDevices: () -> Unit
+    onSignOutAllDevices: () -> Unit,
+    registeredSessions: List<com.example.data.RegisteredDeviceSession> = emptyList(),
+    chatStrings: com.example.localization.ChatAndSessionStrings? = null,
+    onRevokeOtherSessions: (() -> Unit)? = null
 ) {
     var confirmRevoke by remember { mutableStateOf(false) }
+    var confirmRevokeOthers by remember { mutableStateOf(false) }
     val deviceLabel = remember {
         "${Build.MANUFACTURER.replaceFirstChar { it.uppercase() }} ${Build.MODEL}".trim()
     }
+    val effectiveSessions = remember(registeredSessions, deviceSessionId, deviceLabel) {
+        if (registeredSessions.isNotEmpty()) {
+            registeredSessions
+        } else {
+            listOf(
+                com.example.data.RegisteredDeviceSession(
+                    sessionId = deviceSessionId,
+                    deviceName = deviceLabel,
+                    lastActiveMs = System.currentTimeMillis(),
+                    isCurrent = true
+                )
+            )
+        }
+    }
+    val otherCount = remember(effectiveSessions) { effectiveSessions.count { !it.isCurrent } }
 
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
@@ -335,47 +354,78 @@ fun ActiveSessionsCard(
                 Text(
                     text = strings.sessionsTitle,
                     style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
                 )
+                chatStrings?.let { cs ->
+                    Text(
+                        text = cs.sessionsCountLabel(effectiveSessions.size),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
 
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, LaneTeal.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-            ) {
-                Row(
+            effectiveSessions.forEach { session ->
+                val isCurrent = session.isCurrent || session.sessionId == deviceSessionId
+                val lastSeenStr = remember(session.lastActiveMs) {
+                    if (session.lastActiveMs > 0L) {
+                        SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(session.lastActiveMs))
+                    } else ""
+                }
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                        .border(
+                            1.dp,
+                            if (isCurrent) LaneTeal.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant,
+                            RoundedCornerShape(12.dp)
+                        )
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "${strings.sessionsCurrentDevice}: $deviceLabel",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            text = "ID: $deviceSessionId",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Surface(
-                        color = LaneTeal.copy(alpha = 0.16f),
-                        shape = RoundedCornerShape(999.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(
-                            text = strings.sessionsActiveNow,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = LaneTeal,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isCurrent) "${strings.sessionsCurrentDevice}: ${session.deviceName}" else session.deviceName,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = buildString {
+                                    append("ID: ${session.sessionId}")
+                                    if (lastSeenStr.isNotBlank()) append(" • $lastSeenStr")
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (isCurrent) {
+                            Surface(
+                                color = LaneTeal.copy(alpha = 0.16f),
+                                shape = RoundedCornerShape(999.dp)
+                            ) {
+                                Text(
+                                    text = strings.sessionsActiveNow,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = LaneTeal,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        } else if (chatStrings != null) {
+                            Text(
+                                text = chatStrings.sessionsOtherDeviceLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }
@@ -391,6 +441,28 @@ fun ActiveSessionsCard(
                         text = "Last revoke: $formatted",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            if (onRevokeOtherSessions != null && chatStrings != null) {
+                OutlinedButton(
+                    onClick = { confirmRevokeOthers = true },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("sign_out_other_devices_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Logout,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (otherCount > 0) "${chatStrings.sessionsRevokeOthersBtn} ($otherCount)" else chatStrings.sessionsRevokeOthersBtn,
+                        maxLines = 1
                     )
                 }
             }
@@ -413,6 +485,30 @@ fun ActiveSessionsCard(
                 Text(strings.sessionsSignOutAllBtn, maxLines = 1)
             }
         }
+    }
+
+    if (confirmRevokeOthers && chatStrings != null && onRevokeOtherSessions != null) {
+        AlertDialog(
+            onDismissRequest = { confirmRevokeOthers = false },
+            title = { Text(chatStrings.sessionsRevokeOthersConfirmTitle, fontWeight = FontWeight.Bold) },
+            text = { Text(chatStrings.sessionsRevokeOthersConfirmBody) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmRevokeOthers = false
+                        onRevokeOtherSessions()
+                    },
+                    modifier = Modifier.testTag("confirm_revoke_other_devices_btn")
+                ) {
+                    Text(chatStrings.sessionsRevokeOthersBtn)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRevokeOthers = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     if (confirmRevoke) {

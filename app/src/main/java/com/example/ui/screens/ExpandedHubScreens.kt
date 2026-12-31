@@ -508,218 +508,28 @@ fun VoiceVideoCallScreen(
     initialMode: CallMode,
     videoAllowedByPolicy: Boolean,
     targetIsAdmin: Boolean,
+    callDoc: com.example.data.CallSessionDoc? = null,
+    currentUid: String = "",
+    callsRepository: com.example.data.CallsRepository? = null,
+    allMembers: List<AthleteProfile> = emptyList(),
+    adminUids: Set<String> = emptySet(),
+    blockedUids: Set<String> = emptySet(),
     onHangUp: () -> Unit
 ) {
-    BackHandler(onBack = onHangUp)
-    val context = LocalContext.current
-    val hx = remember(selectedLanguage) { expandedHubStringsFor(selectedLanguage) }
-
-    // Defense-in-depth: never render an active call UI targeting `jlns-admin`.
-    if (targetIsAdmin) {
-        AlertDialog(
-            onDismissRequest = onHangUp,
-            title = { Text(hx.callAudioBtn, fontWeight = FontWeight.Bold) },
-            text = { Text(hx.callAdminBlockedMsg, color = HeartRed) },
-            confirmButton = {
-                Button(onClick = onHangUp, modifier = Modifier.height(48.dp)) { Text("OK") }
-            }
-        )
-        return
-    }
-
-    var isMuted by remember { mutableStateOf(false) }
-    var isVideoActive by remember { mutableStateOf(initialMode == CallMode.VIDEO && videoAllowedByPolicy) }
-    var isFrontCamera by remember { mutableStateOf(true) }
-    var elapsedSec by remember { mutableLongStateOf(0L) }
-    var hasMicPermission by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-        )
-    }
-    var hasCamPermission by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
-        )
-    }
-
-    val permissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) { result ->
-        hasMicPermission = result[Manifest.permission.RECORD_AUDIO] == true || hasMicPermission
-        hasCamPermission = result[Manifest.permission.CAMERA] == true || hasCamPermission
-    }
-
-    LaunchedEffect(Unit) {
-        val needed = buildList {
-            if (!hasMicPermission) add(Manifest.permission.RECORD_AUDIO)
-            if (isVideoActive && !hasCamPermission) add(Manifest.permission.CAMERA)
-        }
-        if (needed.isNotEmpty()) permissionLauncher.launch(needed.toTypedArray())
-    }
-
-    LaunchedEffect(hasMicPermission) {
-        if (!hasMicPermission) return@LaunchedEffect
-        while (true) {
-            delay(1000L)
-            elapsedSec += 1L
-        }
-    }
-
-    // Immediate resource cleanup when leaving call screen (zero background audio/video streams)
-    DisposableEffect(Unit) {
-        onDispose {
-            isVideoActive = false
-            isMuted = true
-        }
-    }
-
-    Surface(
-        color = Color(0xFF0A0D13),
-        modifier = Modifier
-            .fillMaxSize()
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-            .testTag("voice_video_call_screen")
-    ) {
-        Column(
-            modifier = Modifier.fillMaxSize().padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(hx.callConnectedLabel, style = MaterialTheme.typography.labelMedium, color = LaneTeal, fontWeight = FontWeight.Bold)
-                Text(
-                    text = targetProfile.safePublicDisplayName(),
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = Color.White
-                )
-                Text(
-                    text = "@${targetProfile.safePublicHandle()}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = StadiumGoldBright
-                )
-                Text(
-                    text = String.format("%02d:%02d", elapsedSec / 60, elapsedSec % 60),
-                    style = MaterialTheme.typography.titleLarge,
-                    color = Color.White.copy(alpha = 0.85f)
-                )
-                if (!videoAllowedByPolicy && initialMode == CallMode.VIDEO) {
-                    Text(hx.callModAudioOnlyMsg, style = MaterialTheme.typography.labelSmall, color = StadiumGold)
-                }
-            }
-
-            // Lightweight avatar/video preview container (no heavy blur)
-            Box(
-                modifier = Modifier
-                    .size(210.dp)
-                    .clip(CircleShape)
-                    .background(
-                        Brush.radialGradient(
-                            listOf(
-                                if (isVideoActive && hasCamPermission) LaneTeal.copy(alpha = 0.28f) else StadiumGold.copy(alpha = 0.22f),
-                                Color(0xFF141822)
-                            )
-                        )
-                    )
-                    .border(2.dp, if (isMuted) HeartRed else StadiumGoldBright, CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(
-                        imageVector = if (isVideoActive && hasCamPermission) Icons.Filled.Videocam else Icons.Filled.Mic,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(54.dp)
-                    )
-                    if (isVideoActive && hasCamPermission) {
-                        Text(
-                            text = if (isFrontCamera) "Front" else "Rear",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = LaneTeal
-                        )
-                    }
-                    if (!hasMicPermission) {
-                        Text(
-                            text = hx.callPermissionMsg,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = StadiumGold,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(horizontal = 16.dp)
-                        )
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(
-                    onClick = { isMuted = !isMuted },
-                    modifier = Modifier
-                        .size(56.dp)
-                        .clip(CircleShape)
-                        .background(if (isMuted) HeartRed.copy(alpha = 0.25f) else Color(0xFF1D2430))
-                        .testTag("call_mute_btn")
-                ) {
-                    Icon(
-                        imageVector = if (isMuted) Icons.Filled.MicOff else Icons.Filled.Mic,
-                        contentDescription = if (isMuted) hx.callUnmuteBtn else hx.callMuteBtn,
-                        tint = Color.White
-                    )
-                }
-
-                if (videoAllowedByPolicy) {
-                    IconButton(
-                        onClick = {
-                            if (isVideoActive) isFrontCamera = !isFrontCamera
-                            else {
-                                isVideoActive = true
-                                if (!hasCamPermission) permissionLauncher.launch(arrayOf(Manifest.permission.CAMERA))
-                            }
-                        },
-                        modifier = Modifier
-                            .size(56.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFF1D2430))
-                            .testTag("call_flip_cam_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Cameraswitch,
-                            contentDescription = hx.callFlipCameraBtn,
-                            tint = Color.White
-                        )
-                    }
-                    IconButton(
-                        onClick = { isVideoActive = false },
-                        modifier = Modifier
-                            .size(56.dp)
-                            .clip(CircleShape)
-                            .background(if (!isVideoActive) StadiumGold.copy(alpha = 0.3f) else Color(0xFF1D2430))
-                            .testTag("call_audio_only_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.VideocamOff,
-                            contentDescription = hx.callAudioOnlyBtn,
-                            tint = Color.White
-                        )
-                    }
-                }
-
-                IconButton(
-                    onClick = onHangUp,
-                    modifier = Modifier
-                        .size(64.dp)
-                        .clip(CircleShape)
-                        .background(HeartRed)
-                        .testTag("call_hangup_btn")
-                ) {
-                    Icon(Icons.Filled.CallEnd, contentDescription = hx.callEndBtn, tint = Color.White, modifier = Modifier.size(28.dp))
-                }
-            }
-        }
-    }
+    LiveAgoraCallScreen(
+        selectedLanguage = selectedLanguage,
+        targetProfile = targetProfile,
+        initialMode = initialMode,
+        videoAllowedByPolicy = videoAllowedByPolicy,
+        targetIsAdmin = targetIsAdmin,
+        callDoc = callDoc,
+        currentUid = currentUid,
+        callsRepository = callsRepository,
+        allMembers = allMembers,
+        adminUids = adminUids,
+        blockedUids = blockedUids,
+        onHangUp = onHangUp
+    )
 }
 
 // ---------------- 4. Official Badge Showcase (Touch-Only Shine + Tap Info Dialog) ----------------

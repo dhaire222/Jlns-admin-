@@ -20,6 +20,8 @@ android {
     versionName = "1.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    buildConfigField("String", "AGORA_APP_ID", "\"f2415bc1ce7f4ab78a8001931fa9fec3\"")
+    buildConfigField("String", "TOKEN_SERVER_URL", "\"https://jlsn-agora-token.YOUR-SUBDOMAIN.workers.dev/token\"")
   }
 
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
@@ -120,6 +122,7 @@ dependencies {
   implementation(libs.firebase.appcheck.debug)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
+  implementation(libs.agora.rtc.full.sdk)
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   // implementation(libs.okhttp)

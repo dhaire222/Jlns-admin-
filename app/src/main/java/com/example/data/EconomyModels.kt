@@ -102,8 +102,11 @@ data class UserSubscription(
     val team: String = "JLSN",
     val userId: String = "",
     val tier: String = "FREE",
-    val source: String = "DEFAULT", // DEFAULT, JL_PURCHASE, ADMIN_GRANT, LOOT_TRIAL
+    val activePlan: String? = null,
+    val subscriptionTier: String? = null,
+    val source: String = "DEFAULT", // DEFAULT, JL_PURCHASE, ADMIN_GRANT, ADMIN_GRANT_EXTEND, LOOT_TRIAL
     val expiresAt: Timestamp? = null,
+    val planExpiresAt: Timestamp? = null,
     val displayModePaused: Boolean = false,
     // SECURITY: Read-only on client. Managed exclusively by server-side Cloud Functions / jlns-admin.
     val jlnsPlusExpiresAt: Timestamp? = null,
@@ -111,6 +114,7 @@ data class UserSubscription(
     val jlnsPlusDurationDays: Long = 0L,
     val jlnsPlusSource: String? = null,
     val jlnsPlusLastTxKey: String? = null,
+    val adminReason: String? = null,
     val reminder3dSentAt: Timestamp? = null,
     val expiredNoticeSentAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null

@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#0F1115" />
+  <title>JLNS Track — Profile</title>
+  <style>
+    :root {
+      --bg: #0F1115;
+      --surface: #181B22;
+      --border: #262A34;
+      --accent: #FF6B2C;
+      --accent-soft: rgba(255, 107, 44, 0.14);
+      --text: #F5F7FA;
+      --muted: #9BA3B4;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100vh;
+      background: radial-gradient(circle at top, rgba(255, 107, 44, 0.12), transparent 48%), var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans Arabic", sans-serif;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .card {
+      width: 100%;
+      max-width: 420px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 24px;
+      padding: 28px 24px;
+      text-align: center;
+      box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
+    }
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      margin-bottom: 20px;
+    }
+    .avatar-wrap {
+      width: 96px;
+      height: 96px;
+      margin: 0 auto 16px;
+      border-radius: 50%;
+      border: 2px solid var(--accent);
+      background: #222631;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      font-size: 32px;
+      font-weight: 700;
+      color: var(--accent);
+    }
+    .avatar-wrap img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    h1 {
+      font-size: 22px;
+      line-height: 1.3;
+      margin-bottom: 6px;
+      word-break: break-word;
+    }
+    .handle {
+      font-size: 14px;
+      color: var(--accent);
+      margin-bottom: 14px;
+      direction: ltr;
+      display: inline-block;
+    }
+    .bio {
+      font-size: 14px;
+      line-height: 1.6;
+      color: var(--muted);
+      margin-bottom: 24px;
+      white-space: pre-line;
+      word-break: break-word;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 100%;
+      min-height: 48px;
+      padding: 12px 18px;
+      border-radius: 14px;
+      border: none;
+      background: var(--accent);
+      color: #FFFFFF;
+      font-size: 15px;
+      font-weight: 700;
+      text-decoration: none;
+      cursor: pointer;
+      transition: transform 0.12s ease, opacity 0.12s ease;
+    }
+    .btn:active { transform: scale(0.98); opacity: 0.92; }
+    .hint {
+      margin-top: 14px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <main class="card" aria-live="polite">
+    <div class="brand">JLNS TRACK</div>
+    <div id="avatar" class="avatar-wrap">J</div>
+    <h1 id="displayName">جاري تحميل الملف الشخصي...</h1>
+    <div id="handle" class="handle hidden"></div>
+    <p id="bio" class="bio"></p>
+    <a id="openAppBtn" class="btn hidden" href="#">فتح في التطبيق</a>
+    <p id="hint" class="hint"></p>
+  </main>
+
+  <script>
+    (function () {
+      const CONFIG = {
+        host: "jlsntrack.app",
+        packageName: "com.aistudio.jlsntrack.kqrvmz",
+        projectId: "gen-lang-client-0530581886",
+        databaseId: "ai-studio-android-jlsntrac-f436a0a1-2ff8-4fe0-a50e-d37ee641f70a"
+      };
+
+      const COPY = {
+        ar: {
+          dir: "rtl",
+          loading: "جاري تحميل الملف الشخصي...",
+          notFound: "لم يتم العثور على هذا الملف الشخصي",
+          invalid: "رابط الملف الشخصي غير صالح",
+          noBio: "ملف شخصي عام على JLNS Track",
+          openBtn: "فتح في التطبيق",
+          hint: "معاينة عامة فقط — لا يتم عرض البريد الإلكتروني أو البيانات الخاصة."
+        },
+        fr: {
+          dir: "ltr",
+          loading: "Chargement du profil...",
+          notFound: "Profil introuvable",
+          invalid: "Lien de profil invalide",
+          noBio: "Profil public sur JLNS Track",
+          openBtn: "Ouvrir dans l'application",
+          hint: "Aperçu public uniquement — aucune adresse e-mail affichée."
+        },
+        en: {
+          dir: "ltr",
+          loading: "Loading profile...",
+          notFound: "Profile not found",
+          invalid: "Invalid profile link",
+          noBio: "Public profile on JLNS Track",
+          openBtn: "Open in app",
+          hint: "Public preview only — email and private data are never displayed."
+        }
+      };
+
+      const params = new URLSearchParams(window.location.search);
+      const navLang = (params.get("lang") || navigator.language || "ar").slice(0, 2).toLowerCase();
+      const lang = COPY[navLang] ? navLang : "ar";
+      const t = COPY[lang];
+
+      document.documentElement.lang = lang;
+      document.documentElement.dir = t.dir;
+
+      const avatarEl = document.getElementById("avatar");
+      const nameEl = document.getElementById("displayName");
+      const handleEl = document.getElementById("handle");
+      const bioEl = document.getElementById("bio");
+      const openBtn = document.getElementById("openAppBtn");
+      const hintEl = document.getElementById("hint");
+
+      nameEl.textContent = t.loading;
+      hintEl.textContent = t.hint;
+
+      // Extract {shareId} from /u/{shareId}
+      const match = window.location.pathname.match(/^\/u\/([A-Za-z0-9_-]{3,40})\/?$/);
+      if (!match) {
+        nameEl.textContent = t.invalid;
+        return;
+      }
+      const shareId = match[1];
+      const canonicalUrl = "https://" + CONFIG.host + "/u/" + encodeURIComponent(shareId);
+      const androidIntentUrl =
+        "intent://" + CONFIG.host + "/u/" + encodeURIComponent(shareId) +
+        "#Intent;scheme=https;package=" + CONFIG.packageName +
+        ";S.browser_fallback_url=" + encodeURIComponent(canonicalUrl) + ";end";
+
+      openBtn.textContent = t.openBtn;
+      openBtn.href = /Android/i.test(navigator.userAgent) ? androidIntentUrl : canonicalUrl;
+      openBtn.classList.remove("hidden");
+
+      const endpoint =
+        "https://firestore.googleapis.com/v1/projects/" + CONFIG.projectId +
+        "/databases/" + CONFIG.databaseId +
+        "/documents/profile_links/" + encodeURIComponent(shareId);
+
+      function stringField(fields, key) {
+        const entry = fields && fields[key];
+        return entry && typeof entry.stringValue === "string" ? entry.stringValue.trim() : "";
+      }
+
+      function renderAvatar(displayName, rawBase64) {
+        avatarEl.textContent = "";
+        if (rawBase64) {
+          const safeDataUrl = rawBase64.startsWith("data:image/")
+            ? rawBase64
+            : "data:image/jpeg;base64," + rawBase64;
+          if (/^data:image\/(png|jpe?g|webp);base64,[A-Za-z0-9+/=]+$/i.test(safeDataUrl)) {
+            const img = document.createElement("img");
+            img.src = safeDataUrl;
+            img.alt = displayName || "Profile";
+            avatarEl.appendChild(img);
+            return;
+          }
+        }
+        const initial = (displayName || shareId || "J").charAt(0).toUpperCase();
+        avatarEl.textContent = initial;
+      }
+
+      fetch(endpoint)
+        .then(function (res) {
+          if (!res.ok) throw new Error("NOT_FOUND");
+          return res.json();
+        })
+        .then(function (doc) {
+          const fields = doc && doc.fields ? doc.fields : null;
+          if (!fields) throw new Error("EMPTY");
+
+          // Public preview fields ONLY — intentionally ignores any private fields/email.
+          const displayName = stringField(fields, "displayName");
+          const handle = stringField(fields, "handle").replace(/^@+/, "");
+          const bio = stringField(fields, "bio");
+          const avatarBase64 = stringField(fields, "avatarBase64");
+
+          const titleText = displayName || (handle ? "@" + handle : shareId);
+          nameEl.textContent = titleText;
+          document.title = titleText + " • JLNS Track";
+
+          if (handle) {
+            handleEl.textContent = "@" + handle;
+            handleEl.classList.remove("hidden");
+          }
+          bioEl.textContent = bio || t.noBio;
+          renderAvatar(titleText, avatarBase64);
+        })
+        .catch(function () {
+          nameEl.textContent = t.notFound;
+          bioEl.textContent = "";
+          renderAvatar(shareId, "");
+        });
+    })();
+  </script>
+</body>
+</html>

@@ -92,6 +92,110 @@ data class JlnsPlusWatchAlert(
     val timestampMs: Long
 )
 
+enum class PlanLockReason {
+    NONE,
+    NOT_ACTIVATED,
+    EXPIRED,
+    FROZEN
+}
+
+/**
+ * Unified single source of truth for plan & JLNS ++ active status evaluated strictly against `nowMs`.
+ *
+ * SECURITY / SERVER CONTRACT:
+ *  - Identical expiry check (`nowMs < expiresAtMs && !frozen`) is enforced server-side in
+ *    `/functions/src/index.ts` (`claimDailyTask`, `sendSubscriptionReminders`, `syncMySubscriptionStatus`).
+ *  - VIP badges are tracked separately (`profile.isVipCurrentlyActive`) and NEVER imply an active paid plan or JLNS ++.
+ */
+data class EffectiveSubscriptionState(
+    val rawTier: PlanTier,
+    val activeTier: PlanTier,
+    val planExpiresAtMs: Long,
+    val isPaidTierActive: Boolean,
+    val jlnsPlusExpiresAtMs: Long,
+    val jlnsPlusFrozen: Boolean,
+    val isJlnsPlusActive: Boolean,
+    val jlnsPlusLockReason: PlanLockReason,
+    val isAnyPaidOrPlusActive: Boolean,
+    val effectiveHeroExpiresAtMs: Long?,
+    val hasExpiredHistory: Boolean,
+    val nextExpiryTransitionMs: Long?
+)
+
+fun resolveEffectiveSubscriptionState(
+    sub: UserSubscription?,
+    tierOverride: PlanTier? = null,
+    planExpiryOverrideMs: Long? = null,
+    jpExpiryOverrideMs: Long? = null,
+    jpFrozenOverride: Boolean? = null,
+    localPrefJpExpiryMs: Long = 0L,
+    localPrefJpFrozen: Boolean = false,
+    isDemoSession: Boolean = false,
+    nowMs: Long = System.currentTimeMillis()
+): EffectiveSubscriptionState {
+    // Base paid tier (WEEKLY / MONTHLY / YEARLY / PRO_JL)
+    val remoteBaseTier = PlanTier.fromKey(sub?.tier)
+    val rawTier = tierOverride ?: remoteBaseTier
+    val remotePlanExpMs = maxOf(
+        sub?.planExpiresAt?.toDate()?.time ?: 0L,
+        sub?.expiresAt?.toDate()?.time ?: 0L
+    )
+    // If subscription doc explicitly represents JLNS_PLUS admin grant only while tier == FREE, keep paid tier separate.
+    val planExpMs = planExpiryOverrideMs ?: if (rawTier != PlanTier.FREE) remotePlanExpMs else 0L
+    val isPaidTierActive = rawTier != PlanTier.FREE && planExpMs > nowMs
+    val activeTier = if (isPaidTierActive) rawTier else PlanTier.FREE
+
+    // JLNS ++ (strictly authoritative from remote Firestore in production; local cache only in Debug Demo)
+    val remoteJpExpMs = sub?.jlnsPlusExpiresAt?.toDate()?.time ?: 0L
+    val jpExpFromDoc = if (remoteJpExpMs > 0L) {
+        remoteJpExpMs
+    } else if (
+        sub?.activePlan.equals("JLNS_PLUS", ignoreCase = true) ||
+        sub?.subscriptionTier.equals("JLNS_PLUS", ignoreCase = true) ||
+        sub?.jlnsPlusSource?.startsWith("ADMIN_GRANT") == true
+    ) {
+        remotePlanExpMs
+    } else {
+        0L
+    }
+    val jpExpMs = jpExpiryOverrideMs ?: if (isDemoSession) maxOf(jpExpFromDoc, localPrefJpExpiryMs) else jpExpFromDoc
+    val jpFrozen = jpFrozenOverride ?: if (isDemoSession) localPrefJpFrozen else (sub?.jlnsPlusFrozen ?: false)
+    val isJpActive = isJlnsPlusActive(jpExpMs, jpFrozen, nowMs)
+    val jpLockReason = when {
+        jpFrozen -> PlanLockReason.FROZEN
+        isJpActive -> PlanLockReason.NONE
+        jpExpMs > 0L && jpExpMs <= nowMs -> PlanLockReason.EXPIRED
+        else -> PlanLockReason.NOT_ACTIVATED
+    }
+
+    val planExpired = rawTier != PlanTier.FREE && planExpMs > 0L && planExpMs <= nowMs
+    val jpExpired = jpExpMs > 0L && jpExpMs <= nowMs
+    val heroExpiry = when {
+        isJpActive && isPaidTierActive -> maxOf(jpExpMs, planExpMs)
+        isJpActive -> jpExpMs
+        isPaidTierActive -> planExpMs
+        else -> null
+    }
+    val futureExpiries = listOfNotNull(
+        planExpMs.takeIf { it > nowMs },
+        jpExpMs.takeIf { it > nowMs }
+    )
+    return EffectiveSubscriptionState(
+        rawTier = rawTier,
+        activeTier = activeTier,
+        planExpiresAtMs = planExpMs,
+        isPaidTierActive = isPaidTierActive,
+        jlnsPlusExpiresAtMs = jpExpMs,
+        jlnsPlusFrozen = jpFrozen,
+        isJlnsPlusActive = isJpActive,
+        jlnsPlusLockReason = jpLockReason,
+        isAnyPaidOrPlusActive = isPaidTierActive || isJpActive,
+        effectiveHeroExpiresAtMs = heroExpiry,
+        hasExpiredHistory = (planExpired || jpExpired) && !isPaidTierActive && !isJpActive,
+        nextExpiryTransitionMs = futureExpiries.minOrNull()
+    )
+}
+
 /**
  * Server-aligned check: JLNS ++ is active strictly when not frozen and
  * `jlnsPlusExpiresAt` is in the future. Grants ZERO admin or moderator privileges.

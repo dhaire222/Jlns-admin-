@@ -100,7 +100,21 @@ data class JlnsPlusStrings(
     val adminSuccessMsg: String,
     val adminConfirmTitle: String,
     val adminConfirmBody: String,
-    val adminServerNote: String
+    val adminServerNote: String,
+    // Strict expiry, lock reasons, independent VIP badge & Cloud Function error feedback
+    val statusExpired: String,
+    val lockExpiredHint: String,
+    val lockFrozenHint: String,
+    val lockNotActivatedHint: String,
+    val renewBtn: String,
+    val independentVipBadge: String,
+    val errNetwork: String,
+    val errFunctionNotDeployed: String,
+    val errPermissionDenied: String,
+    val errEmailNotVerified: String,
+    val errDuplicateTx: String,
+    val errPriceMismatch: String,
+    val errFailedPrecondition: String
 )
 
 fun jlnsPlusStringsFor(lang: AppLanguage): JlnsPlusStrings = when (lang) {
@@ -200,7 +214,20 @@ fun jlnsPlusStringsFor(lang: AppLanguage): JlnsPlusStrings = when (lang) {
         adminSuccessMsg = "تم التنفيذ وتسجيل العملية في سجل التدقيق.",
         adminConfirmTitle = "تأكيد إجراء إداري",
         adminConfirmBody = "سيتم تنفيذ التعديل على اشتراك JLNS ++ وتسجيله في audit_logs.",
-        adminServerNote = "مقيّد أمنياً على الخادم وفي firestore.rules لحساب jlns-admin فقط."
+        adminServerNote = "مقيّد أمنياً على الخادم وفي firestore.rules لحساب jlns-admin فقط.",
+        statusExpired = "منتهية الصلاحية",
+        lockExpiredHint = "التعديل مقفل لأن مدة الباقة انتهت — تم إعادة الحساب إلى «مجانية» وإيقاف المزايا المؤقتة مع الاحتفاظ بالإيصالات.",
+        lockFrozenHint = "التعديل مقفل لأن اشتراك JLNS ++ مجمّد حالياً من الإدارة.",
+        lockNotActivatedHint = "التعديل مقفل لأن باقة JLNS ++ غير مفعّلة — فعّلها بعملات JL لفتح التخصيص.",
+        renewBtn = "تجديد الباقة",
+        independentVipBadge = "شارة VIP مستقلة (لا تعني تفعيل باقة)",
+        errNetwork = "تعذّر الاتصال بالشبكة أثناء الشراء. لم يتم خصم أي رصيد JL.",
+        errFunctionNotDeployed = "خدمة الشراء الخلفية (purchasePlanWithJl) غير منشورة أو غير متاحة حالياً. لم يتم خصم أي رصيد JL.",
+        errPermissionDenied = "رُفضت الصلاحيات على الخادم لتنفيذ عملية الشراء. لم يتم خصم أي رصيد JL.",
+        errEmailNotVerified = "يجب تأكيد البريد الإلكتروني أولاً قبل شراء الباقات بعملات JL.",
+        errDuplicateTx = "تم تنفيذ هذه العملية مسبقاً (حماية منع الخصم المزدوج).",
+        errPriceMismatch = "تغيّر سعر الباقة على الخادم. أعد فتح المحفظة وحاول مجدداً.",
+        errFailedPrecondition = "تعذّر إتمام الشراء بسبب شرط غير مستوفى على الخادم (تحقق من الرصيد وحالة الاشتراك). لم يتم خصم أي JL."
     )
 
     AppLanguage.FR -> JlnsPlusStrings(
@@ -299,7 +326,20 @@ fun jlnsPlusStringsFor(lang: AppLanguage): JlnsPlusStrings = when (lang) {
         adminSuccessMsg = "Action exécutée et journalisée dans audit_logs.",
         adminConfirmTitle = "Confirmer l'action admin",
         adminConfirmBody = "La modification JLNS ++ sera enregistrée dans audit_logs.",
-        adminServerNote = "Protégé côté serveur et firestore.rules pour jlns-admin uniquement."
+        adminServerNote = "Protégé côté serveur et firestore.rules pour jlns-admin uniquement.",
+        statusExpired = "Expiré",
+        lockExpiredHint = "Modification verrouillée : le forfait a expiré. Retour au plan Gratuit avec conservation des reçus.",
+        lockFrozenHint = "Modification verrouillée : l'abonnement JLNS ++ est gelé par l'administration.",
+        lockNotActivatedHint = "Modification verrouillée : activez JLNS ++ avec vos JL pour débloquer la personnalisation.",
+        renewBtn = "Renouveler",
+        independentVipBadge = "Badge VIP indépendant (n'active aucun forfait)",
+        errNetwork = "Erreur réseau pendant l'achat. Aucun JL n'a été débité.",
+        errFunctionNotDeployed = "La Cloud Function purchasePlanWithJl n'est pas déployée ou est indisponible. Aucun JL débité.",
+        errPermissionDenied = "Permission refusée par le serveur pour cet achat. Aucun JL n'a été débité.",
+        errEmailNotVerified = "Veuillez vérifier votre adresse e-mail avant d'acheter un forfait avec des JL.",
+        errDuplicateTx = "Transaction déjà traitée (protection anti-double débit).",
+        errPriceMismatch = "Le prix du forfait a changé côté serveur. Actualisez et réessayez.",
+        errFailedPrecondition = "Achat refusé : condition préalable non remplie côté serveur (solde ou état). Aucun JL débité."
     )
 
     AppLanguage.EN -> JlnsPlusStrings(
@@ -398,6 +438,19 @@ fun jlnsPlusStringsFor(lang: AppLanguage): JlnsPlusStrings = when (lang) {
         adminSuccessMsg = "Executed and recorded in audit_logs.",
         adminConfirmTitle = "Confirm Admin Action",
         adminConfirmBody = "This JLNS ++ change will be logged in audit_logs.",
-        adminServerNote = "Server-enforced in firestore.rules strictly for jlns-admin."
+        adminServerNote = "Server-enforced in firestore.rules strictly for jlns-admin.",
+        statusExpired = "Expired",
+        lockExpiredHint = "Editing is locked because your plan expired. Account reverted to Free and temporary perks were removed (receipts preserved).",
+        lockFrozenHint = "Editing is locked because JLNS ++ is currently frozen by admin.",
+        lockNotActivatedHint = "Editing is locked because JLNS ++ is not active. Activate with JL coins to unlock customization.",
+        renewBtn = "Renew Plan",
+        independentVipBadge = "Independent VIP Badge (does not activate a plan)",
+        errNetwork = "Network error during purchase. No JL balance was deducted.",
+        errFunctionNotDeployed = "Purchase Cloud Function (purchasePlanWithJl) is not deployed or unavailable. No JL was deducted.",
+        errPermissionDenied = "Server permission denied for this purchase. No JL was deducted.",
+        errEmailNotVerified = "Please verify your email address before purchasing plans with JL.",
+        errDuplicateTx = "This purchase was already processed (double-debit protection).",
+        errPriceMismatch = "Plan price changed on the server. Please refresh and try again.",
+        errFailedPrecondition = "Purchase could not be completed due to a server precondition (check balance and plan status). No JL was deducted."
     )
 }

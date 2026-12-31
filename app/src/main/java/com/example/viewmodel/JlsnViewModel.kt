@@ -618,6 +618,7 @@ class JlsnViewModel(
         otherName: String,
         text: String,
         fontStyle: String? = null,
+        replyTo: com.example.data.MessageReplyRef? = null,
         onDone: () -> Unit = {}
     ) {
         val convId = JlsnRepository.conversationIdFor(currentUserId, otherUid)
@@ -631,7 +632,8 @@ class JlsnViewModel(
                 myProfile = currentAthleteProfile(),
                 text = text,
                 conversationKnownToExist = knownToExist,
-                fontStyle = fontStyle
+                fontStyle = fontStyle,
+                replyTo = replyTo
             )
                 .onSuccess { onDone() }
                 .onFailure { _toastMessage.value = it.localizedMessage ?: "Error" }
@@ -808,9 +810,13 @@ class JlsnViewModel(
         }
     }
 
-    fun sendTeamChatMessage(text: String, onDone: () -> Unit = {}) {
+    fun sendTeamChatMessage(
+        text: String,
+        replyTo: com.example.data.MessageReplyRef? = null,
+        onDone: () -> Unit = {}
+    ) {
         viewModelScope.launch {
-            repository.sendTeamChatMessage(currentAthleteProfile(), text)
+            repository.sendTeamChatMessage(currentAthleteProfile(), text, replyTo = replyTo)
                 .onSuccess { onDone() }
                 .onFailure { _toastMessage.value = it.localizedMessage ?: "Error" }
         }

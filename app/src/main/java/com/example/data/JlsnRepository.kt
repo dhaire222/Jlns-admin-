@@ -1496,7 +1496,8 @@ class JlsnRepository(
         myProfile: AthleteProfile,
         text: String,
         conversationKnownToExist: Boolean,
-        fontStyle: String? = null
+        fontStyle: String? = null,
+        replyTo: MessageReplyRef? = null
     ): Result<Unit> {
         var path = "conversations"
         return try {
@@ -1506,11 +1507,12 @@ class JlsnRepository(
             if (uid != SuperAdminPolicy.SUPER_ADMIN_UID && otherUid == SuperAdminPolicy.SUPER_ADMIN_UID) {
                 error("ADMIN_PROTECTED_NO_DM")
             }
-            val cleanText = text.trim().take(600)
-            require(cleanText.isNotBlank()) { "Message cannot be empty" }
+            val rawBody = text.trim()
+            require(rawBody.isNotBlank()) { "Message cannot be empty" }
+            val cleanText = ReplyMessageCodec.encode(replyTo, rawBody, maxTotalLength = 600)
             // Enforce hard 60-second ceiling for encoded voice messages BEFORE write/upload.
-            if (cleanText.startsWith("[JLNS_VOICE:")) {
-                val parsedDuration = VoiceNotePolicy.parseVoiceDurationSec(cleanText)
+            if (rawBody.startsWith("[JLNS_VOICE:")) {
+                val parsedDuration = VoiceNotePolicy.parseVoiceDurationSec(rawBody)
                 require(parsedDuration != null && VoiceNotePolicy.isDurationAllowed(parsedDuration)) {
                     "VOICE_DURATION_EXCEEDS_60S"
                 }
@@ -1536,7 +1538,8 @@ class JlsnRepository(
             if (!fontStyle.isNullOrBlank() && fontStyle != "DEFAULT") {
                 messagePayload["fontStyle"] = fontStyle.take(30)
             }
-            val lastMsgPreview = cleanText.take(300)
+            // Keep conversation preview clean without the reply header token.
+            val lastMsgPreview = rawBody.take(300)
 
             suspend fun writeCreateBatch() {
                 val batch = db.batch()
@@ -1807,12 +1810,21 @@ class JlsnRepository(
 
     // --- Shared Team Quick Chat ---
 
-    suspend fun sendTeamChatMessage(sender: AthleteProfile, text: String): Result<Unit> {
+    suspend fun sendTeamChatMessage(
+        sender: AthleteProfile,
+        text: String,
+        replyTo: MessageReplyRef? = null
+    ): Result<Unit> {
         var path = "team_chat"
         return try {
             val uid = requireUserId()
-            val cleanText = text.trim().take(300)
-            require(cleanText.isNotBlank()) { "Message cannot be empty" }
+            val rawBody = text.trim()
+            require(rawBody.isNotBlank()) { "Message cannot be empty" }
+            val cleanText = ReplyMessageCodec.encode(
+                replyTo = replyTo,
+                bodyText = rawBody,
+                maxTotalLength = ReplyMessageCodec.maxTeamLimit()
+            )
             val ref = db.collection("team_chat").document()
             path = ref.path
             ref.set(

@@ -161,6 +161,11 @@ fun ProfileSettingsScreen(
     myTeamCreationRequest: com.example.data.TeamCreationRequest?,
     myPicodeRequest: com.example.data.PicodeChangeRequest?,
     savedAccounts: List<SavedAccountEntry>,
+    blockedUids: Set<String> = emptySet(),
+    athletesForBlockList: List<AthleteProfile> = emptyList(),
+    registeredSessions: List<com.example.data.RegisteredDeviceSession> = emptyList(),
+    onUnblockUser: (String) -> Unit = {},
+    onRevokeOtherSessions: (() -> Unit)? = null,
     onOpenAccountSwitcher: () -> Unit,
     onAddAccount: () -> Unit,
     onSelectLanguage: (AppLanguage) -> Unit,
@@ -213,6 +218,8 @@ fun ProfileSettingsScreen(
     val reelsStrings = remember(selectedLanguage) { reelsAndDhaivStringsFor(selectedLanguage) }
     val svStrings = remember(selectedLanguage) { socialVaultStringsFor(selectedLanguage) }
     val finalPkgStrings = remember(selectedLanguage) { finalPackageStringsFor(selectedLanguage) }
+    val chatSessionStrings = remember(selectedLanguage) { com.example.localization.chatAndSessionStringsFor(selectedLanguage) }
+    var showBlockedUsersDialog by remember { mutableStateOf(false) }
     val effectiveTilt = luxuryTiltEnabled && !displayModePaused
 
     val settingsTitle = remember(selectedLanguage) {
@@ -826,11 +833,24 @@ fun ProfileSettingsScreen(
                                     }
                                 }
                             }
+                            OutlinedButton(
+                                onClick = { showBlockedUsersDialog = true },
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, HeartRed.copy(alpha = 0.45f)),
+                                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("settings_blocked_users_btn")
+                            ) {
+                                Icon(Icons.Filled.Shield, contentDescription = null, tint = HeartRed, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("${chatSessionStrings.blockedUsersTitle} (${blockedUids.size})", color = Color.White, fontWeight = FontWeight.SemiBold)
+                            }
                             ActiveSessionsCard(
                                 strings = finalPkgStrings,
                                 deviceSessionId = deviceSessionId,
                                 revokedAtMsText = sessionsRevokedAtMs,
-                                onSignOutAllDevices = onSignOutAllDevices
+                                onSignOutAllDevices = onSignOutAllDevices,
+                                registeredSessions = registeredSessions,
+                                chatStrings = chatSessionStrings,
+                                onRevokeOtherSessions = onRevokeOtherSessions
                             )
                             OutlinedButton(
                                 onClick = onSignOut,
@@ -847,5 +867,16 @@ fun ProfileSettingsScreen(
                 }
             }
         }
+    }
+
+    if (showBlockedUsersDialog) {
+        com.example.ui.components.BlockedUsersManagementDialog(
+            blockedUids = blockedUids,
+            athletes = athletesForBlockList,
+            strings = chatSessionStrings,
+            closeLabel = strings.close,
+            onUnblock = onUnblockUser,
+            onDismiss = { showBlockedUsersDialog = false }
+        )
     }
 }

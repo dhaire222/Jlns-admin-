@@ -37,6 +37,9 @@ data class EffectiveTemporaryPerks(
     val flexibleNoteDurationHours: Int,
     val vipFrameEffective: Boolean,
     val customChatFontEffective: String,
+    val customStoryFontEffective: String = "DEFAULT",
+    val customBioFontEffective: String = "DEFAULT",
+    val priorityBoostEffective: Boolean = false,
     val expiredNoticeNeeded: Boolean
 )
 
@@ -47,6 +50,8 @@ fun resolveEffectiveTemporaryPerks(
     savedGhostStory: Boolean,
     savedGhostChat: Boolean,
     savedChatFont: String,
+    savedStoryFont: String = "DEFAULT",
+    savedBioFont: String = "DEFAULT",
     nowMs: Long = System.currentTimeMillis()
 ): EffectiveTemporaryPerks {
     val jpActive = isJlnsPlusActive(jlnsPlusExpiresAtMs, jlnsPlusFrozen, nowMs)
@@ -64,6 +69,9 @@ fun resolveEffectiveTemporaryPerks(
         flexibleNoteDurationHours = if (vipActive) 48 else 24,
         vipFrameEffective = vipActive,
         customChatFontEffective = if (jpActive) savedChatFont else "DEFAULT",
+        customStoryFontEffective = if (jpActive) savedStoryFont else "DEFAULT",
+        customBioFontEffective = if (jpActive) savedBioFont else "DEFAULT",
+        priorityBoostEffective = jpActive,
         expiredNoticeNeeded = (jpExpired || vipExpired) && !anyActive
     )
 }

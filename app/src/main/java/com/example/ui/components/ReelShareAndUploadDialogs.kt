@@ -356,6 +356,7 @@ fun ReelSharePickerDialog(
     athletes: List<AthleteProfile>,
     conversations: List<Conversation>,
     adminUids: Set<String>,
+    blockedUids: Set<String> = emptySet(),
     onSelectRecipient: (peerUid: String, peerName: String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -396,11 +397,12 @@ fun ReelSharePickerDialog(
         }
     }
 
-    val recipients = remember(athletes, conversations, currentUserId, adminUids, query) {
+    val recipients = remember(athletes, conversations, currentUserId, adminUids, blockedUids, query) {
         val convPeerIds = conversations.flatMap { it.participantUids }.filter { it != currentUserId }.toSet()
         val mapped = athletes.filter { a ->
             val uid = a.userId.ifBlank { a.id }
             uid.isNotBlank() && uid != currentUserId &&
+                !blockedUids.contains(uid) &&
                 (currentUserId == SuperAdminPolicy.SUPER_ADMIN_UID || !isJlnsAdminTarget(a, uid, adminUids))
         }.sortedByDescending { convPeerIds.contains(it.userId.ifBlank { it.id }) }
         val q = query.trim().lowercase()

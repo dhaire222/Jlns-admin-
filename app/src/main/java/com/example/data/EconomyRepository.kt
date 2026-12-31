@@ -8,11 +8,50 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
 import com.google.firebase.storage.FirebaseStorage
 import com.google.firebase.storage.StorageMetadata
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
+import java.net.URL
+import java.net.UnknownHostException
 import java.util.UUID
+
+enum class CloudPurchaseErrorType {
+    NETWORK,
+    FUNCTION_NOT_DEPLOYED,
+    UNAUTHENTICATED,
+    EMAIL_NOT_VERIFIED,
+    PERMISSION_DENIED,
+    INSUFFICIENT_JL,
+    FROZEN,
+    PRICE_MISMATCH,
+    DUPLICATE_TX,
+    FAILED_PRECONDITION,
+    UNKNOWN
+}
+
+class PurchasePlanException(
+    val type: CloudPurchaseErrorType,
+    override val message: String
+) : Exception(message)
+
+data class CloudPurchaseResponse(
+    val planId: String,
+    val tier: String,
+    val activePlan: String,
+    val chargedJl: Long,
+    val remainingJl: Long,
+    val expiresAtMs: Long,
+    val referenceId: String,
+    val idempotencyKey: String,
+    val isJlnsPlus: Boolean
+)
 
 /**
  * Firestore repository for JL Economy, Subscriptions, System Feature Flags,
@@ -22,6 +61,8 @@ import java.util.UUID
  *  - Client mutations for JL balances, plan grants, economy freeze, and feature flags
  *    are restricted in /firestore.rules exclusively to verified jlns-admin
  *    (daiaareziouk86@gmail.com) or server-side Cloud Functions (see /functions/src/index.ts).
+ *  - Non-admin plan purchases execute strictly via the `purchasePlanWithJl` Cloud Function
+ *    (region: `us-central1`) with Firebase Auth + `email_verified == true` + `idempotencyKey`.
  *  - reminder3dSentAt and expiredNoticeSentAt are strictly READ-ONLY on client.
  */
 class EconomyRepository(private val db: FirebaseFirestore) {
@@ -47,6 +88,16 @@ class EconomyRepository(private val db: FirebaseFirestore) {
         }
         awaitClose { reg.remove() }
     }
+
+    suspend fun fetchWalletOnce(uid: String): JlWallet? =
+        runCatching {
+            db.collection("jl_wallets").document(uid).get().await().toObject(JlWallet::class.java)
+        }.getOrNull()
+
+    suspend fun fetchSubscriptionOnce(uid: String): UserSubscription? =
+        runCatching {
+            db.collection("subscriptions").document(uid).get().await().toObject(UserSubscription::class.java)
+        }.getOrNull()
 
     fun observeSystemConfig(): Flow<SystemConfig> = callbackFlow {
         val reg = db.collection("system_config").document("jlsn").addSnapshotListener { snap, err ->
@@ -229,21 +280,186 @@ class EconomyRepository(private val db: FirebaseFirestore) {
         tier: PlanTier,
         durationDays: Int
     ): Result<Unit> = runCatching {
-        val expiresMs = if (tier == PlanTier.FREE) 0L else System.currentTimeMillis() + durationDays * 86_400_000L
-        val payload = mutableMapOf<String, Any>(
-            "team" to "JLSN",
-            "userId" to targetUid,
-            "tier" to tier.key,
-            "source" to "ADMIN_GRANT",
-            "updatedAt" to FieldValue.serverTimestamp()
-        )
-        if (expiresMs > 0L) {
-            payload["expiresAt"] = Timestamp(java.util.Date(expiresMs))
+        val subRef = db.collection("subscriptions").document(targetUid)
+        val safeDays = durationDays.coerceIn(1, 3650)
+        db.runTransaction { tx ->
+            val snap = tx.get(subRef)
+            val nowMs = System.currentTimeMillis()
+            val existingExpMs = maxOf(
+                snap.getTimestamp("planExpiresAt")?.toDate()?.time ?: 0L,
+                snap.getTimestamp("expiresAt")?.toDate()?.time ?: 0L
+            )
+            val nextExpiryMs = if (tier == PlanTier.FREE) {
+                nowMs
+            } else {
+                maxOf(nowMs, existingExpMs) + safeDays * 86_400_000L
+            }
+            val expTs = Timestamp(java.util.Date(nextExpiryMs))
+            val payload = mutableMapOf<String, Any>(
+                "team" to "JLSN",
+                "userId" to targetUid,
+                "tier" to tier.key,
+                "activePlan" to tier.key,
+                "subscriptionTier" to tier.key,
+                "source" to if (tier == PlanTier.FREE) "ADMIN_REVOKE" else "ADMIN_GRANT",
+                "expiresAt" to expTs,
+                "planExpiresAt" to expTs,
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            // Note: reminder3dSentAt and expiredNoticeSentAt are intentionally NOT written from client.
+            tx.set(subRef, payload, com.google.firebase.firestore.SetOptions.merge())
+        }.await()
+    }
+
+    /**
+     * Calls the unified server-side `purchasePlanWithJl` Cloud Function (region: `us-central1`).
+     * Uses the Firebase Callable HTTPS protocol with the signed-in user's ID token and
+     * strictly validates `emailVerified == true` before sending.
+     *
+     * Never performs any local/fake balance deduction on failure.
+     */
+    suspend fun callPurchasePlanWithJlFunction(
+        projectId: String,
+        planId: String,
+        idempotencyKey: String,
+        expectedFinalCostJl: Long? = null
+    ): Result<CloudPurchaseResponse> = withContext(Dispatchers.IO) {
+        val cleanProjectId = projectId.trim()
+        val cleanPlanId = planId.trim()
+        val cleanIdempotencyKey = idempotencyKey.trim()
+        if (cleanProjectId.isBlank()) {
+            return@withContext Result.failure(
+                PurchasePlanException(CloudPurchaseErrorType.FUNCTION_NOT_DEPLOYED, "Missing Firebase projectId")
+            )
         }
-        // Note: reminder3dSentAt and expiredNoticeSentAt are intentionally NOT written from client.
-        db.collection("subscriptions").document(targetUid)
-            .set(payload, com.google.firebase.firestore.SetOptions.merge())
-            .await()
+        if (cleanPlanId.isBlank()) {
+            return@withContext Result.failure(
+                PurchasePlanException(CloudPurchaseErrorType.FAILED_PRECONDITION, "Missing planId")
+            )
+        }
+        if (cleanIdempotencyKey.length !in 6..160) {
+            return@withContext Result.failure(
+                PurchasePlanException(CloudPurchaseErrorType.FAILED_PRECONDITION, "Invalid idempotencyKey")
+            )
+        }
+        val user = FirebaseAuth.getInstance().currentUser
+            ?: return@withContext Result.failure(
+                PurchasePlanException(CloudPurchaseErrorType.UNAUTHENTICATED, "Authentication required")
+            )
+        var forceTokenRefresh = false
+        if (!user.isEmailVerified) {
+            runCatching { user.reload().await() }
+            forceTokenRefresh = true
+        }
+        if (!user.isEmailVerified) {
+            return@withContext Result.failure(
+                PurchasePlanException(CloudPurchaseErrorType.EMAIL_NOT_VERIFIED, "EMAIL_NOT_VERIFIED")
+            )
+        }
+        val idToken = try {
+            user.getIdToken(forceTokenRefresh).await().token.orEmpty()
+        } catch (t: Throwable) {
+            return@withContext Result.failure(
+                PurchasePlanException(CloudPurchaseErrorType.UNAUTHENTICATED, t.localizedMessage ?: "Token error")
+            )
+        }
+        if (idToken.isBlank()) {
+            return@withContext Result.failure(
+                PurchasePlanException(CloudPurchaseErrorType.UNAUTHENTICATED, "Missing auth token")
+            )
+        }
+
+        val endpoint = "https://$CLOUD_FUNCTIONS_REGION-$cleanProjectId.cloudfunctions.net/$PURCHASE_PLAN_FUNCTION_NAME"
+        val conn = try {
+            (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 10_000
+                readTimeout = 15_000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                setRequestProperty("Authorization", "Bearer $idToken")
+            }
+        } catch (e: IOException) {
+            return@withContext Result.failure(
+                PurchasePlanException(CloudPurchaseErrorType.NETWORK, e.localizedMessage ?: "Network error")
+            )
+        }
+
+        try {
+            val dataObj = JSONObject().apply {
+                put("planId", cleanPlanId)
+                put("idempotencyKey", cleanIdempotencyKey)
+                if (expectedFinalCostJl != null && expectedFinalCostJl > 0L) {
+                    put("expectedFinalCostJl", expectedFinalCostJl)
+                }
+            }
+            val bodyJson = JSONObject().put("data", dataObj).toString()
+            conn.outputStream.use { it.write(bodyJson.toByteArray(Charsets.UTF_8)) }
+
+            val statusCode = conn.responseCode
+            val stream = if (statusCode in 200..299) conn.inputStream else conn.errorStream
+            val rawResponse = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+
+            if (statusCode !in 200..299) {
+                val parsedErr = runCatching { JSONObject(rawResponse).optJSONObject("error") }.getOrNull()
+                val errStatus = parsedErr?.optString("status").orEmpty().uppercase()
+                val errMsg = parsedErr?.optString("message").orEmpty()
+                val type = when {
+                    statusCode == 404 || statusCode == 503 || errStatus == "NOT_FOUND" || errStatus == "UNAVAILABLE" ->
+                        CloudPurchaseErrorType.FUNCTION_NOT_DEPLOYED
+                    errMsg.contains("EMAIL_NOT_VERIFIED", ignoreCase = true) ->
+                        CloudPurchaseErrorType.EMAIL_NOT_VERIFIED
+                    statusCode == 401 || errStatus == "UNAUTHENTICATED" ->
+                        CloudPurchaseErrorType.UNAUTHENTICATED
+                    statusCode == 403 || errStatus == "PERMISSION_DENIED" ->
+                        CloudPurchaseErrorType.PERMISSION_DENIED
+                    errMsg.contains("INSUFFICIENT_JL", ignoreCase = true) ->
+                        CloudPurchaseErrorType.INSUFFICIENT_JL
+                    errMsg.contains("FROZEN", ignoreCase = true) ->
+                        CloudPurchaseErrorType.FROZEN
+                    errMsg.contains("PRICE_MISMATCH", ignoreCase = true) ->
+                        CloudPurchaseErrorType.PRICE_MISMATCH
+                    errStatus == "ALREADY_EXISTS" || errMsg.contains("DUPLICATE_TX", ignoreCase = true) ->
+                        CloudPurchaseErrorType.DUPLICATE_TX
+                    errStatus == "FAILED_PRECONDITION" ->
+                        CloudPurchaseErrorType.FAILED_PRECONDITION
+                    else -> CloudPurchaseErrorType.UNKNOWN
+                }
+                return@withContext Result.failure(
+                    PurchasePlanException(type, errMsg.ifBlank { "HTTP $statusCode ($errStatus)" })
+                )
+            }
+
+            val root = JSONObject(rawResponse)
+            val result = root.optJSONObject("result")
+                ?: return@withContext Result.failure(
+                    PurchasePlanException(CloudPurchaseErrorType.UNKNOWN, "Malformed server response")
+                )
+
+            Result.success(
+                CloudPurchaseResponse(
+                    planId = result.optString("planId", planId),
+                    tier = result.optString("tier", "FREE"),
+                    activePlan = result.optString("activePlan", "FREE"),
+                    chargedJl = result.optLong("chargedJl", 0L),
+                    remainingJl = result.optLong("remainingJl", 0L),
+                    expiresAtMs = result.optLong("expiresAtMs", 0L),
+                    referenceId = result.optString("referenceId", ""),
+                    idempotencyKey = result.optString("idempotencyKey", idempotencyKey),
+                    isJlnsPlus = result.optBoolean("isJlnsPlus", false)
+                )
+            )
+        } catch (e: UnknownHostException) {
+            Result.failure(PurchasePlanException(CloudPurchaseErrorType.NETWORK, e.localizedMessage ?: "No internet"))
+        } catch (e: SocketTimeoutException) {
+            Result.failure(PurchasePlanException(CloudPurchaseErrorType.NETWORK, e.localizedMessage ?: "Timeout"))
+        } catch (e: IOException) {
+            Result.failure(PurchasePlanException(CloudPurchaseErrorType.NETWORK, e.localizedMessage ?: "Network I/O error"))
+        } catch (t: Throwable) {
+            Result.failure(PurchasePlanException(CloudPurchaseErrorType.UNKNOWN, t.localizedMessage ?: "Purchase error"))
+        } finally {
+            conn.disconnect()
+        }
     }
 
     suspend fun updateSystemConfig(config: SystemConfig): Result<Unit> = runCatching {
@@ -557,9 +773,13 @@ class EconomyRepository(private val db: FirebaseFirestore) {
                 throw IllegalStateException("INSUFFICIENT_JL")
             }
 
-            val existingExpiryMs = subSnap.getTimestamp("expiresAt")?.toDate()?.time ?: 0L
+            val existingExpiryMs = maxOf(
+                subSnap.getTimestamp("planExpiresAt")?.toDate()?.time ?: 0L,
+                subSnap.getTimestamp("expiresAt")?.toDate()?.time ?: 0L
+            )
             val baseStartMs = maxOf(System.currentTimeMillis(), existingExpiryMs)
             val newExpiryMs = baseStartMs + tier.durationDays * 86_400_000L
+            val expTs = Timestamp(java.util.Date(newExpiryMs))
 
             tx.set(
                 walletRef,
@@ -580,8 +800,11 @@ class EconomyRepository(private val db: FirebaseFirestore) {
                     "team" to "JLSN",
                     "userId" to uid,
                     "tier" to tier.key,
+                    "activePlan" to tier.key,
+                    "subscriptionTier" to tier.key,
                     "source" to "JL_PURCHASE",
-                    "expiresAt" to Timestamp(java.util.Date(newExpiryMs)),
+                    "expiresAt" to expTs,
+                    "planExpiresAt" to expTs,
                     "updatedAt" to FieldValue.serverTimestamp()
                 ),
                 com.google.firebase.firestore.SetOptions.merge()
@@ -825,6 +1048,7 @@ class EconomyRepository(private val db: FirebaseFirestore) {
             val existingExpiryMs = subSnap.getTimestamp("jlnsPlusExpiresAt")?.toDate()?.time ?: 0L
             val baseStartMs = maxOf(System.currentTimeMillis(), existingExpiryMs)
             val newExpiryMs = baseStartMs + plan.days * 86_400_000L
+            val expTs = Timestamp(java.util.Date(newExpiryMs))
 
             tx.set(
                 walletRef,
@@ -842,7 +1066,11 @@ class EconomyRepository(private val db: FirebaseFirestore) {
                     "team" to "JLSN",
                     "userId" to uid,
                     "tier" to (subSnap.getString("tier") ?: PlanTier.FREE.key),
-                    "jlnsPlusExpiresAt" to Timestamp(java.util.Date(newExpiryMs)),
+                    "activePlan" to "JLNS_PLUS",
+                    "subscriptionTier" to "JLNS_PLUS",
+                    "expiresAt" to expTs,
+                    "planExpiresAt" to expTs,
+                    "jlnsPlusExpiresAt" to expTs,
                     "jlnsPlusFrozen" to false,
                     "jlnsPlusDurationDays" to plan.days,
                     "jlnsPlusSource" to "JL_PURCHASE",
@@ -905,7 +1133,8 @@ class EconomyRepository(private val db: FirebaseFirestore) {
         targetUid: String,
         action: String,
         durationDays: Long,
-        reason: String
+        reason: String,
+        idempotencyKey: String = "adm_jp_${targetUid}_${action}_${System.currentTimeMillis() / 10_000L}"
     ): Result<Pair<Long, Boolean>> = runCatching {
         val cleanReason = reason.trim().take(240)
         require(cleanReason.length >= 3) { "REASON_REQUIRED" }
@@ -918,33 +1147,61 @@ class EconomyRepository(private val db: FirebaseFirestore) {
 
         db.runTransaction { tx ->
             val subSnap = tx.get(subRef)
-            val currentExpiryMs = subSnap.getTimestamp("jlnsPlusExpiresAt")?.toDate()?.time ?: 0L
+            if (idempotencyKey.isNotBlank() && subSnap.getString("jlnsPlusLastTxKey") == idempotencyKey) {
+                throw IllegalStateException("DUPLICATE_TX")
+            }
+            val currentJpExpMs = subSnap.getTimestamp("jlnsPlusExpiresAt")?.toDate()?.time ?: 0L
+            val currentPlanExpMs = maxOf(
+                subSnap.getTimestamp("planExpiresAt")?.toDate()?.time ?: 0L,
+                subSnap.getTimestamp("expiresAt")?.toDate()?.time ?: 0L
+            )
             val currentFrozen = subSnap.getBoolean("jlnsPlusFrozen") ?: false
+            val existingTier = PlanTier.fromKey(subSnap.getString("tier"))
             val nowMs = System.currentTimeMillis()
 
             val (nextExpiryMs, nextFrozen) = when (action) {
                 "GRANT_EXTEND" -> {
                     val safeDays = durationDays.coerceIn(1L, 3650L)
-                    val baseStart = maxOf(nowMs, currentExpiryMs)
+                    // Always extend from max(currentExpiresAt, now) so active plans are never shortened.
+                    val baseStart = maxOf(nowMs, currentJpExpMs, currentPlanExpMs)
                     (baseStart + safeDays * 86_400_000L) to false
                 }
-                "FREEZE" -> currentExpiryMs to true
-                "UNFREEZE" -> currentExpiryMs to false
+                "FREEZE" -> currentJpExpMs to true
+                "UNFREEZE" -> currentJpExpMs to false
                 "REVOKE" -> nowMs to false
                 else -> throw IllegalArgumentException("INVALID_JLNS_PLUS_ACTION")
+            }
+
+            // Keep `tier` strictly inside firestore.rules enum ['FREE','WEEKLY','MONTHLY','YEARLY','PRO_JL'].
+            val nextTierKey = when (action) {
+                "REVOKE" -> PlanTier.FREE.key
+                else -> existingTier.key
+            }
+            val nextActivePlan = when (action) {
+                "GRANT_EXTEND" -> "JLNS_PLUS"
+                "REVOKE" -> PlanTier.FREE.key
+                else -> (subSnap.getString("activePlan") ?: subSnap.getString("subscriptionTier") ?: existingTier.key)
             }
 
             val payload = mutableMapOf<String, Any>(
                 "team" to "JLSN",
                 "userId" to targetUid,
-                "tier" to (subSnap.getString("tier") ?: PlanTier.FREE.key),
+                "tier" to nextTierKey,
+                "activePlan" to nextActivePlan,
+                "subscriptionTier" to nextActivePlan,
                 "jlnsPlusFrozen" to nextFrozen,
                 "jlnsPlusSource" to "ADMIN_$action",
                 "jlnsPlusDurationDays" to durationDays.coerceIn(0L, 3650L),
+                "jlnsPlusLastTxKey" to idempotencyKey,
+                "adminReason" to cleanReason,
                 "updatedAt" to FieldValue.serverTimestamp()
             )
             if (action == "GRANT_EXTEND" || action == "REVOKE") {
-                payload["jlnsPlusExpiresAt"] = Timestamp(java.util.Date(nextExpiryMs))
+                val expTs = Timestamp(java.util.Date(nextExpiryMs))
+                payload["jlnsPlusExpiresAt"] = expTs
+                payload["planExpiresAt"] = expTs
+                payload["expiresAt"] = expTs
+                payload["source"] = if (action == "GRANT_EXTEND") "ADMIN_GRANT" else "ADMIN_REVOKE"
             }
 
             tx.set(subRef, payload, com.google.firebase.firestore.SetOptions.merge())
@@ -958,6 +1215,7 @@ class EconomyRepository(private val db: FirebaseFirestore) {
                     "delta" to 0L,
                     "reason" to "[JLNS ++ $action] $cleanReason",
                     "referenceId" to refId,
+                    "idempotencyKey" to idempotencyKey,
                     "createdAt" to FieldValue.serverTimestamp()
                 )
             )
@@ -970,7 +1228,7 @@ class EconomyRepository(private val db: FirebaseFirestore) {
                     "actorRole" to "ADMIN",
                     "actionType" to "JLNS_PLUS_$action",
                     "targetLabel" to targetUid,
-                    "details" to "[days=$durationDays, frozen=$nextFrozen] $cleanReason (ref #$refId)",
+                    "details" to "[days=$durationDays, frozen=$nextFrozen, idem=$idempotencyKey] $cleanReason (ref #$refId)",
                     "createdAt" to FieldValue.serverTimestamp()
                 )
             )
@@ -979,6 +1237,8 @@ class EconomyRepository(private val db: FirebaseFirestore) {
     }
 
     companion object {
+        const val PURCHASE_PLAN_FUNCTION_NAME = "purchasePlanWithJl"
+        const val CLOUD_FUNCTIONS_REGION = "us-central1"
         val ALLOWED_APEX_DURATION_DAYS = listOf(7, 15, 30, 90, 120, 365)
     }
 }

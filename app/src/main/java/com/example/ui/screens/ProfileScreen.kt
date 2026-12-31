@@ -50,6 +50,7 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SwitchAccount
 import androidx.compose.material.icons.filled.WorkspacePremium
@@ -281,6 +282,13 @@ fun ProfileScreen(
     onSwitchAccount: (SavedAccountEntry) -> Unit = {},
     onAddAccount: () -> Unit = {},
     onRemoveSavedAccount: (String) -> Unit = {},
+    blockedUids: Set<String> = emptySet(),
+    athletesForBlockList: List<AthleteProfile> = emptyList(),
+    registeredSessions: List<com.example.data.RegisteredDeviceSession> = emptyList(),
+    onUnblockUser: (String) -> Unit = {},
+    onRevokeOtherSessions: (() -> Unit)? = null,
+    onSharePrCardAsStory: ((photoBase64: String, caption: String) -> Unit)? = null,
+    onSharePrCardAsReel: ((caption: String) -> Unit)? = null,
     isProfileLoading: Boolean = false,
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier
@@ -310,9 +318,14 @@ fun ProfileScreen(
     var activeTab by remember { mutableIntStateOf(0) }
     var showEditDialog by remember { mutableStateOf(false) }
     var showShareDialog by remember { mutableStateOf(false) }
+    var showPrShareDialog by remember { mutableStateOf(false) }
     var showNewFolderDialog by remember { mutableStateOf(false) }
     var selectedFolderId by remember { mutableStateOf<String?>(null) }
     var folderAssignPost by remember { mutableStateOf<Post?>(null) }
+    val chatSessionStrings = remember(selectedLanguage) { com.example.localization.chatAndSessionStringsFor(selectedLanguage) }
+    val isAthleteAccount = remember(currentUserRole, profile.role) {
+        com.example.data.isEligibleAthleteForPrCard(currentUserRole, profile)
+    }
     var isProcessingAvatar by remember { mutableStateOf(false) }
     var showFollowersDialog by remember { mutableStateOf(false) }
     var showFollowingDialog by remember { mutableStateOf(false) }
@@ -908,6 +921,23 @@ fun ProfileScreen(
                                 }
                             }
                         }
+                        // Athlete-ONLY shareable Personal Records Card trigger (strictly hidden for non-athletes)
+                        if (isAthleteAccount) {
+                            Spacer(Modifier.height(10.dp))
+                            OutlinedButton(
+                                onClick = { showPrShareDialog = true },
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, StadiumGold.copy(alpha = 0.6f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("athlete_pr_share_card_btn")
+                            ) {
+                                Icon(Icons.Filled.EmojiEvents, contentDescription = null, tint = StadiumGoldBright, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(chatSessionStrings.prCardButtonLabel, color = StadiumGoldBright, fontWeight = FontWeight.Bold)
+                            }
+                        }
                     }
                 }
                 if (isSovereignAdmin) {
@@ -1181,6 +1211,11 @@ fun ProfileScreen(
             myTeamCreationRequest = myTeamCreationRequest,
             myPicodeRequest = myPicodeRequest,
             savedAccounts = savedAccounts,
+            blockedUids = blockedUids,
+            athletesForBlockList = athletesForBlockList,
+            registeredSessions = registeredSessions,
+            onUnblockUser = onUnblockUser,
+            onRevokeOtherSessions = onRevokeOtherSessions,
             onOpenAccountSwitcher = { showAccountSwitcher = true },
             onAddAccount = {
                 showSettingsScreen = false
@@ -1252,6 +1287,29 @@ fun ProfileScreen(
 
     if (showShareDialog) {
         ProfileShareDialog(profile = profile, onLinkCopied = { onLinkCopied(strings.linkCopied) }, onDismiss = { showShareDialog = false })
+    }
+
+    if (showPrShareDialog && isAthleteAccount) {
+        val records = listOfNotNull(
+            profile.best100m?.takeIf { it.isNotBlank() }?.let { strings.best100mLabel to it },
+            profile.best200m?.takeIf { it.isNotBlank() }?.let { strings.best200mLabel to it },
+            profile.best400m?.takeIf { it.isNotBlank() }?.let { strings.best400mLabel to it },
+            profile.bestLongJump?.takeIf { it.isNotBlank() }?.let { strings.bestLongJumpLabel to it }
+        )
+        com.example.ui.components.AthletePrShareDialog(
+            profile = profile,
+            specialtyLabel = strings.disciplineLabel(TrackDiscipline.fromKey(profile.specialty)),
+            records = records,
+            strings = chatSessionStrings,
+            cancelLabel = strings.cancel,
+            onShareAsStory = { b64, caption ->
+                onSharePrCardAsStory?.invoke(b64, caption)
+            },
+            onShareAsReel = { caption ->
+                onSharePrCardAsReel?.invoke(caption)
+            },
+            onDismiss = { showPrShareDialog = false }
+        )
     }
 
     if (showFollowersDialog) {

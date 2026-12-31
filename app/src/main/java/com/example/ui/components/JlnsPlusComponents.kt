@@ -63,6 +63,7 @@ import androidx.compose.ui.window.Dialog
 import com.example.data.JlnsPlusAppIcon
 import com.example.data.JlnsPlusFontStyle
 import com.example.data.JlnsPlusPlan
+import com.example.data.PlanLockReason
 import com.example.data.StoryViewerEntry
 import com.example.data.isJlnsPlusActive
 import com.example.data.remainingJlnsPlusDays
@@ -93,10 +94,13 @@ fun JlnsPlusPlansCard(
     frozen: Boolean,
     priceForPlan: (JlnsPlusPlan) -> Long,
     onPurchaseConfirmed: (JlnsPlusPlan) -> Unit,
+    nowMs: Long = System.currentTimeMillis(),
+    isPurchasing: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val active = isJlnsPlusActive(expiresAtMs, frozen)
-    val daysLeft = remainingJlnsPlusDays(expiresAtMs)
+    val active = isJlnsPlusActive(expiresAtMs, frozen, nowMs)
+    val isExpired = !frozen && expiresAtMs > 0L && expiresAtMs <= nowMs
+    val daysLeft = remainingJlnsPlusDays(expiresAtMs, nowMs)
     var pendingPlan by remember { mutableStateOf<JlnsPlusPlan?>(null) }
 
     Surface(
@@ -151,6 +155,7 @@ fun JlnsPlusPlansCard(
                 val (statusText, statusColor) = when {
                     frozen -> s.statusFrozen to MaterialTheme.colorScheme.error
                     active -> s.statusActive to Color(0xFF34D399)
+                    isExpired -> s.statusExpired to MaterialTheme.colorScheme.error
                     else -> s.statusInactive to MaterialTheme.colorScheme.onSurfaceVariant
                 }
                 Surface(
@@ -206,7 +211,7 @@ fun JlnsPlusPlansCard(
                         }
                         Button(
                             onClick = { pendingPlan = plan },
-                            enabled = !frozen,
+                            enabled = !frozen && !isPurchasing,
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
                                 .testTag("jlns_plus_plan_${plan.id}"),
@@ -217,7 +222,11 @@ fun JlnsPlusPlansCard(
                             shape = RoundedCornerShape(10.dp)
                         ) {
                             Text(
-                                text = if (active) s.extendBtn else s.activateBtn,
+                                text = when {
+                                    active -> s.extendBtn
+                                    isExpired -> s.renewBtn
+                                    else -> s.activateBtn
+                                },
                                 fontWeight = FontWeight.Bold
                             )
                         }
@@ -252,6 +261,7 @@ fun JlnsPlusPlansCard(
                         pendingPlan = null
                         onPurchaseConfirmed(plan)
                     },
+                    enabled = !isPurchasing,
                     modifier = Modifier.testTag("jlns_plus_confirm_purchase_btn"),
                     colors = ButtonDefaults.buttonColors(containerColor = EmberAccent)
                 ) {
@@ -284,6 +294,7 @@ fun JlnsPlusCustomizationCard(
     onChatFontChange: (String) -> Unit,
     onAppIconChange: (JlnsPlusAppIcon) -> Unit,
     onOpenPlans: () -> Unit,
+    lockReason: PlanLockReason = if (active) PlanLockReason.NONE else PlanLockReason.NOT_ACTIVATED,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -322,17 +333,48 @@ fun JlnsPlusCustomizationCard(
                             .heightIn(min = 48.dp)
                             .testTag("jlns_plus_unlock_btn")
                     ) {
-                        Text(s.openPlansBtn, style = MaterialTheme.typography.labelMedium)
+                        Text(
+                            text = if (lockReason == PlanLockReason.EXPIRED) s.renewBtn else s.openPlansBtn,
+                            style = MaterialTheme.typography.labelMedium
+                        )
                     }
                 }
             }
 
             if (!active) {
-                Text(
-                    text = s.lockedHint,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                val (reasonHint, reasonColor) = when (lockReason) {
+                    PlanLockReason.FROZEN -> s.lockFrozenHint to MaterialTheme.colorScheme.error
+                    PlanLockReason.EXPIRED -> s.lockExpiredHint to MaterialTheme.colorScheme.error
+                    PlanLockReason.NOT_ACTIVATED,
+                    PlanLockReason.NONE -> s.lockNotActivatedHint to GoldAccent
+                }
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("jlns_plus_lock_reason_banner"),
+                    shape = RoundedCornerShape(12.dp),
+                    color = reasonColor.copy(alpha = 0.12f),
+                    border = BorderStroke(1.dp, reasonColor.copy(alpha = 0.45f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Lock,
+                            contentDescription = null,
+                            tint = reasonColor,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = reasonHint,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = reasonColor
+                        )
+                    }
+                }
             }
 
             // Ghost Story View Toggle
@@ -347,7 +389,8 @@ fun JlnsPlusCustomizationCard(
                 }
                 Switch(
                     checked = active && ghostStory,
-                    onCheckedChange = { if (active) onGhostStoryChange(it) else onOpenPlans() },
+                    onCheckedChange = { if (active) onGhostStoryChange(it) },
+                    enabled = active,
                     modifier = Modifier.testTag("jlns_plus_ghost_story_switch"),
                     colors = SwitchDefaults.colors(checkedTrackColor = EmberAccent)
                 )
@@ -365,7 +408,8 @@ fun JlnsPlusCustomizationCard(
                 }
                 Switch(
                     checked = active && ghostChat,
-                    onCheckedChange = { if (active) onGhostChatChange(it) else onOpenPlans() },
+                    onCheckedChange = { if (active) onGhostChatChange(it) },
+                    enabled = active,
                     modifier = Modifier.testTag("jlns_plus_ghost_chat_switch"),
                     colors = SwitchDefaults.colors(checkedTrackColor = EmberAccent)
                 )
@@ -470,6 +514,7 @@ private fun FontSelectorRow(
                 FilterChip(
                     selected = isSelected,
                     onClick = { onSelect(style.key) },
+                    enabled = active || style == JlnsPlusFontStyle.DEFAULT,
                     label = {
                         Text(
                             text = fontStyleLabel(style, s),

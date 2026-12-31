@@ -108,7 +108,15 @@ fun ClubEventsScreen(
     onMarkAnnouncementRead: (String) -> Unit = {},
     onDeleteTrainingPlan: (String) -> Unit,
     onSendTeamChat: (String) -> Unit,
+    onSendTeamChatWithReply: ((String, com.example.data.MessageReplyRef?) -> Unit)? = null,
     onDeleteTeamChat: (String) -> Unit,
+    deletedMsgIds: Set<String> = emptySet(),
+    teamChatPinnedMessage: com.example.data.PinnedMessageRef? = null,
+    teamChatMuted: Boolean = false,
+    onPinTeamChatMessage: (com.example.data.PinnedMessageRef) -> Unit = {},
+    onUnpinTeamChatMessage: () -> Unit = {},
+    onMuteTeamChat: (com.example.data.MuteDurationOption) -> Unit = {},
+    onUnmuteTeamChat: () -> Unit = {},
     onSubmitJoinRequest: (TrackDiscipline, String) -> Unit,
     onWithdrawJoinRequest: (String) -> Unit,
     onOpenCoachPanel: () -> Unit,
@@ -132,6 +140,7 @@ fun ClubEventsScreen(
     onDeleteEmergencyContact: (String) -> Unit = {},
     onShowOpsToast: (String) -> Unit = {},
     onOpenVoiceRoom: () -> Unit = {},
+    onStartTeamCall: ((com.example.data.CallMode) -> Unit)? = null,
     marketNewsStrings: com.example.localization.MarketNewsStrings? = null,
     isJlnsAdmin: Boolean = false,
     teamNewsItems: List<com.example.data.TeamNewsItem> = emptyList(),
@@ -202,6 +211,7 @@ fun ClubEventsScreen(
 
             item(key = "dhaiv_voice_room_entry") {
                 val updStrings = remember(strings.language) { com.example.localization.updatePackageStringsFor(strings.language) }
+                val cs = remember(strings.language) { com.example.localization.callStringsFor(strings.language) }
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
                     shape = RoundedCornerShape(16.dp),
@@ -209,22 +219,48 @@ fun ClubEventsScreen(
                         .fillMaxWidth()
                         .border(1.dp, StadiumGold.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(updStrings.voiceRoomTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = StadiumGold)
-                            Text(updStrings.voiceRoomSubtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        Button(
-                            onClick = onOpenVoiceRoom,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.height(48.dp).testTag("open_dhaiv_voice_room_btn")
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text(updStrings.voiceRoomEnterBtn, maxLines = 1)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(updStrings.voiceRoomTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = StadiumGold)
+                                Text(updStrings.voiceRoomSubtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Button(
+                                onClick = onOpenVoiceRoom,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.height(48.dp).testTag("open_dhaiv_voice_room_btn")
+                            ) {
+                                Text(updStrings.voiceRoomEnterBtn, maxLines = 1)
+                            }
+                        }
+                        if (onStartTeamCall != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { onStartTeamCall(com.example.data.CallMode.AUDIO) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.weight(1f).height(48.dp).testTag("team_audio_call_btn")
+                                ) {
+                                    Text(cs.teamAudioCallBtn, maxLines = 1)
+                                }
+                                Button(
+                                    onClick = { onStartTeamCall(com.example.data.CallMode.VIDEO) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.weight(1f).height(48.dp).testTag("team_video_call_btn")
+                                ) {
+                                    Text(cs.teamVideoCallBtn, maxLines = 1)
+                                }
+                            }
                         }
                     }
                 }
@@ -466,7 +502,15 @@ fun ClubEventsScreen(
                     isVerifiedCoach = isVerifiedCoach,
                     isBusy = isBusy,
                     onSendMessage = onSendTeamChat,
-                    onDeleteMessage = onDeleteTeamChat
+                    onSendMessageWithReply = onSendTeamChatWithReply,
+                    onDeleteMessage = onDeleteTeamChat,
+                    deletedMsgIds = deletedMsgIds,
+                    pinnedMessage = teamChatPinnedMessage,
+                    isMuted = teamChatMuted,
+                    onPinMessage = onPinTeamChatMessage,
+                    onUnpinMessage = onUnpinTeamChatMessage,
+                    onMuteChat = onMuteTeamChat,
+                    onUnmuteChat = onUnmuteTeamChat
                 )
             }
 

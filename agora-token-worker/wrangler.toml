@@ -1,0 +1,10 @@
+name = "jlsn-agora-token"
+main = "worker.ts"
+compatibility_date = "2025-01-01"
+
+# IMPORTANT:
+# Do NOT put AGORA_APP_ID, AGORA_APP_CERTIFICATE, or secrets in this file.
+# Set them securely via Wrangler secrets:
+#   npx wrangler secret put AGORA_APP_ID
+#   npx wrangler secret put AGORA_APP_CERTIFICATE
+#   npx wrangler secret put FIREBASE_PROJECT_ID

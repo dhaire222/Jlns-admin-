@@ -57,6 +57,20 @@ import com.example.ui.theme.HeartRed
 import com.example.ui.theme.LaneTeal
 import com.example.ui.theme.StadiumGold
 
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.offset
+import androidx.compose.material.icons.filled.NotificationsOff
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TeamQuickChatCard(
     messages: List<TeamChatMessage>,
@@ -67,15 +81,50 @@ fun TeamQuickChatCard(
     isVerifiedCoach: Boolean,
     isBusy: Boolean,
     onSendMessage: (String) -> Unit,
+    onSendMessageWithReply: ((String, com.example.data.MessageReplyRef?) -> Unit)? = null,
     onDeleteMessage: (String) -> Unit,
+    deletedMsgIds: Set<String> = emptySet(),
+    pinnedMessage: com.example.data.PinnedMessageRef? = null,
+    isMuted: Boolean = false,
+    onPinMessage: (com.example.data.PinnedMessageRef) -> Unit = {},
+    onUnpinMessage: () -> Unit = {},
+    onMuteChat: (com.example.data.MuteDurationOption) -> Unit = {},
+    onUnmuteChat: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
+    val cs = remember(strings.language) { com.example.localization.chatAndSessionStringsFor(strings.language) }
     var draft by remember { mutableStateOf("") }
     var expanded by remember { mutableStateOf(false) }
+    var replyTarget by remember { mutableStateOf<com.example.data.MessageReplyRef?>(null) }
+    var actionTargetMsg by remember { mutableStateOf<TeamChatMessage?>(null) }
+    var showSearchBar by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var activeSearchIdx by remember { mutableIntStateOf(0) }
+    var showMuteMenu by remember { mutableStateOf(false) }
+    var highlightedMsgId by remember { mutableStateOf<String?>(null) }
+    val canPin = isVerifiedCoach || adminUids.contains(currentUserId) || currentUserId == com.example.data.SuperAdminPolicy.SUPER_ADMIN_UID
+    val existingIds = remember(messages) { messages.map { it.id }.toSet() }
 
-    val displayed = remember(messages, expanded) {
-        if (expanded) messages.takeLast(30) else messages.takeLast(4)
+    val displayed = remember(messages, expanded, searchQuery) {
+        if (searchQuery.isNotBlank()) {
+            val q = searchQuery.trim().lowercase()
+            messages.filter { m ->
+                val body = com.example.data.ReplyMessageCodec.decode(m.text).bodyText
+                body.lowercase().contains(q) || m.senderName.lowercase().contains(q)
+            }
+        } else if (expanded) messages.takeLast(40) else messages.takeLast(4)
+    }
+
+    fun buildReplyRef(m: TeamChatMessage): com.example.data.MessageReplyRef {
+        val (t, pv) = com.example.data.ReplyMessageCodec.previewBodyForMessage(m.text, "text")
+        return com.example.data.MessageReplyRef(
+            messageId = m.id,
+            senderId = m.senderUid,
+            senderName = m.senderName.ifBlank { "JLSN" },
+            type = t,
+            previewText = pv
+        )
     }
 
     Surface(
@@ -118,11 +167,81 @@ fun TeamQuickChatCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                IconButton(
+                    onClick = { showSearchBar = !showSearchBar; if (!showSearchBar) searchQuery = "" },
+                    modifier = Modifier.testTag("team_chat_search_btn")
+                ) {
+                    Icon(Icons.Filled.Search, contentDescription = cs.searchInChatHint, tint = if (showSearchBar) StadiumGold else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                }
+                Box {
+                    IconButton(
+                        onClick = { showMuteMenu = true },
+                        modifier = Modifier.testTag("team_chat_mute_btn")
+                    ) {
+                        Icon(
+                            Icons.Filled.NotificationsOff,
+                            contentDescription = cs.muteAction,
+                            tint = if (isMuted) StadiumGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    com.example.ui.components.MuteDurationDropdownMenu(
+                        expanded = showMuteMenu,
+                        isMuted = isMuted,
+                        strings = cs,
+                        onSelectDuration = onMuteChat,
+                        onUnmute = onUnmuteChat,
+                        onDismiss = { showMuteMenu = false }
+                    )
+                }
                 if (messages.size > 4) {
                     TextButton(onClick = { expanded = !expanded }) {
                         Text(if (expanded) strings.collapseChat else strings.expandChat)
                     }
                 }
+            }
+
+            if (showSearchBar) {
+                com.example.ui.components.InChatSearchBar(
+                    query = searchQuery,
+                    matchCount = displayed.size,
+                    activeMatchIndex = activeSearchIdx.coerceIn(0, (displayed.size - 1).coerceAtLeast(0)),
+                    strings = cs,
+                    onQueryChange = {
+                        searchQuery = it
+                        activeSearchIdx = 0
+                    },
+                    onPrevMatch = {
+                        if (displayed.isNotEmpty()) {
+                            activeSearchIdx = if (activeSearchIdx > 0) activeSearchIdx - 1 else displayed.lastIndex
+                            highlightedMsgId = displayed[activeSearchIdx].id
+                        }
+                    },
+                    onNextMatch = {
+                        if (displayed.isNotEmpty()) {
+                            activeSearchIdx = if (activeSearchIdx < displayed.lastIndex) activeSearchIdx + 1 else 0
+                            highlightedMsgId = displayed[activeSearchIdx].id
+                        }
+                    },
+                    onClose = {
+                        showSearchBar = false
+                        searchQuery = ""
+                        highlightedMsgId = null
+                    }
+                )
+            }
+
+            if (pinnedMessage != null) {
+                com.example.ui.components.PinnedMessageTopBanner(
+                    pinned = pinnedMessage,
+                    strings = cs,
+                    canUnpin = canPin,
+                    onJumpToPinned = {
+                        expanded = true
+                        highlightedMsgId = pinnedMessage.messageId
+                    },
+                    onUnpin = onUnpinMessage
+                )
             }
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -141,8 +260,28 @@ fun TeamQuickChatCard(
                         val isAuthorCoach = coachUids.contains(msg.senderUid)
                         val isAuthorAdmin = adminUids.contains(msg.senderUid)
                         val canDelete = msg.senderUid == currentUserId || isVerifiedCoach
+                        val decoded = remember(msg.text) { com.example.data.ReplyMessageCodec.decode(msg.text) }
+                        val isHighlighted = highlightedMsgId == msg.id
+                        var dragOffsetX by remember(msg.id) { mutableFloatStateOf(0f) }
+
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .offset { IntOffset(dragOffsetX.roundToInt(), 0) }
+                                .pointerInput(msg.id) {
+                                    detectHorizontalDragGestures(
+                                        onDragEnd = {
+                                            if (kotlin.math.abs(dragOffsetX) >= 56f) {
+                                                replyTarget = buildReplyRef(msg)
+                                            }
+                                            dragOffsetX = 0f
+                                        },
+                                        onDragCancel = { dragOffsetX = 0f },
+                                        onHorizontalDrag = { _, dragAmount ->
+                                            dragOffsetX = (dragOffsetX + dragAmount).coerceIn(-80f, 80f)
+                                        }
+                                    )
+                                },
                             verticalAlignment = Alignment.Top
                         ) {
                             if (isAuthorAdmin) {
@@ -166,9 +305,15 @@ fun TeamQuickChatCard(
                                 modifier = Modifier
                                     .weight(1f)
                                     .then(
-                                        if (isAuthorAdmin) {
-                                            Modifier.border(1.dp, StadiumGold.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
-                                        } else Modifier
+                                        when {
+                                            isHighlighted -> Modifier.border(2.dp, StadiumGold, RoundedCornerShape(12.dp))
+                                            isAuthorAdmin -> Modifier.border(1.dp, StadiumGold.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                                            else -> Modifier
+                                        }
+                                    )
+                                    .combinedClickable(
+                                        onClick = {},
+                                        onLongClick = { actionTargetMsg = msg }
                                     )
                             ) {
                                 Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
@@ -184,15 +329,32 @@ fun TeamQuickChatCard(
                                         if (isAuthorCoach) {
                                             CoachVerifiedBadge(label = strings.coachBadge)
                                         }
+                                        if (pinnedMessage?.messageId == msg.id) {
+                                            Icon(Icons.Filled.PushPin, contentDescription = cs.pinnedMessageTitle, tint = StadiumGold, modifier = Modifier.size(12.dp))
+                                        }
                                         Text(
                                             text = formatRelativeTime(msg.createdAt, strings),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
+                                    decoded.replyTo?.let { replyRef ->
+                                        Spacer(Modifier.height(4.dp))
+                                        val isOrigDeleted = deletedMsgIds.contains(replyRef.messageId) || !existingIds.contains(replyRef.messageId)
+                                        com.example.ui.components.ReplyQuoteInsideBubble(
+                                            replyTo = replyRef,
+                                            isMine = msg.senderUid == currentUserId,
+                                            originalDeleted = isOrigDeleted,
+                                            strings = cs,
+                                            onTapQuote = {
+                                                expanded = true
+                                                highlightedMsgId = replyRef.messageId
+                                            }
+                                        )
+                                    }
                                     Spacer(Modifier.height(2.dp))
                                     Text(
-                                        text = msg.text,
+                                        text = decoded.bodyText,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
@@ -215,6 +377,14 @@ fun TeamQuickChatCard(
                 }
             }
 
+            replyTarget?.let { activeReply ->
+                com.example.ui.components.ReplyPreviewInputBar(
+                    replyTo = activeReply,
+                    strings = cs,
+                    onCancel = { replyTarget = null }
+                )
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -234,8 +404,13 @@ fun TeamQuickChatCard(
                     onClick = {
                         val text = draft.trim()
                         if (text.isNotEmpty() && !isBusy) {
-                            onSendMessage(text)
+                            if (onSendMessageWithReply != null) {
+                                onSendMessageWithReply(text, replyTarget)
+                            } else {
+                                onSendMessage(com.example.data.ReplyMessageCodec.encode(replyTarget, text, com.example.data.ReplyMessageCodec.maxTeamLimit()))
+                            }
                             draft = ""
+                            replyTarget = null
                         }
                     },
                     color = MaterialTheme.colorScheme.primary,
@@ -255,6 +430,41 @@ fun TeamQuickChatCard(
                 }
             }
         }
+    }
+
+    actionTargetMsg?.let { target ->
+        val isPinnedHere = pinnedMessage?.messageId == target.id
+        val canDelete = target.senderUid == currentUserId || isVerifiedCoach
+        com.example.ui.components.MessageContextActionsDialog(
+            strings = cs,
+            isPinned = isPinnedHere,
+            canPin = canPin,
+            canDelete = canDelete,
+            canReport = false,
+            cancelLabel = strings.cancel,
+            deleteLabel = strings.deleteMessage,
+            reportLabel = "",
+            onReply = { replyTarget = buildReplyRef(target) },
+            onTogglePin = {
+                if (isPinnedHere) {
+                    onUnpinMessage()
+                } else {
+                    val (_, pv) = com.example.data.ReplyMessageCodec.previewBodyForMessage(target.text, "text")
+                    onPinMessage(
+                        com.example.data.PinnedMessageRef(
+                            chatKey = com.example.data.ChatStickyCodec.TEAM_CHAT_PIN_KEY,
+                            messageId = target.id,
+                            senderName = target.senderName,
+                            previewText = pv,
+                            pinnedByUid = currentUserId
+                        )
+                    )
+                }
+            },
+            onDelete = { onDeleteMessage(target.id) },
+            onReport = {},
+            onDismiss = { actionTargetMsg = null }
+        )
     }
 }
 
