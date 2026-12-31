@@ -298,7 +298,7 @@ class CallsRepository(
     suspend fun leaveOrEndCall(callId: String, uid: String, forceEndForAll: Boolean = false): Result<Unit> =
         try {
             val docRef = callsCollection.document(callId)
-            db.runTransaction { tx ->
+            db.runTransaction<Unit> { tx ->
                 val snap = tx.get(docRef)
                 if (!snap.exists()) return@runTransaction
                 val rawMap = snap.get("participantStatus") as? Map<*, *> ?: emptyMap<Any?, Any?>()
@@ -319,6 +319,7 @@ class CallsRepository(
                     updates["endedAt"] = FieldValue.serverTimestamp()
                 }
                 tx.update(docRef, updates)
+                Unit
             }.await()
             Result.success(Unit)
         } catch (e: Exception) {
