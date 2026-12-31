@@ -36,6 +36,13 @@ class CallsRepository(
 
     private val callsCollection get() = db.collection("calls")
 
+    private fun isProtectedAdmin(uid: String, adminUids: Set<String>): Boolean {
+        val clean = uid.trim()
+        return clean.isBlank() ||
+            clean == SuperAdminPolicy.SUPER_ADMIN_UID ||
+            adminUids.contains(clean)
+    }
+
     suspend fun createDirectCall(
         callerId: String,
         callerName: String,
@@ -47,7 +54,7 @@ class CallsRepository(
         if (callerId.isBlank() || receiverId.isBlank() || callerId == receiverId) {
             return Result.failure(IllegalArgumentException("INVALID_PARTICIPANTS"))
         }
-        if (adminUids.contains(receiverId) || receiverId == SuperAdminPolicy.SUPER_ADMIN_UID) {
+        if (isProtectedAdmin(callerId, adminUids) || isProtectedAdmin(receiverId, adminUids)) {
             return Result.failure(SecurityException("ADMIN_PROTECTED_NO_CALL"))
         }
         val callId = "call_${UUID.randomUUID().toString().replace("-", "").take(16)}"
@@ -104,12 +111,14 @@ class CallsRepository(
         mode: CallMode,
         adminUids: Set<String>
     ): Result<CallSessionDoc> {
+        if (isProtectedAdmin(callerId, adminUids)) {
+            return Result.failure(SecurityException("ADMIN_PROTECTED_NO_CALL"))
+        }
         val cleanInvited = invitedMembers
             .filter { (uid, _) ->
                 uid.isNotBlank() &&
                     uid != callerId &&
-                    uid != SuperAdminPolicy.SUPER_ADMIN_UID &&
-                    !adminUids.contains(uid)
+                    !isProtectedAdmin(uid, adminUids)
             }
             .distinctBy { it.first }
         if (cleanInvited.size < 2) {
@@ -177,13 +186,12 @@ class CallsRepository(
         teamMemberUids: List<String>,
         adminUids: Set<String>
     ): Result<CallSessionDoc> {
+        if (isProtectedAdmin(callerId, adminUids)) {
+            return Result.failure(SecurityException("ADMIN_PROTECTED_NO_CALL"))
+        }
         val cleanTeamId = teamId.trim().ifBlank { return Result.failure(IllegalArgumentException("EMPTY_TEAM_ID")) }
         val filteredMembers = (listOf(callerId) + teamMemberUids)
-            .filter {
-                it.isNotBlank() &&
-                    it != SuperAdminPolicy.SUPER_ADMIN_UID &&
-                    !adminUids.contains(it)
-            }
+            .filter { !isProtectedAdmin(it, adminUids) }
             .distinct()
         val callId = "team_${UUID.randomUUID().toString().replace("-", "").take(16)}"
         val channelName = AgoraCallConfig.buildChannelName("team", "${cleanTeamId}_$callId")
@@ -238,6 +246,9 @@ class CallsRepository(
     }
 
     suspend fun acceptCall(callId: String, uid: String, displayName: String): Result<Unit> = runCatching {
+        if (isProtectedAdmin(uid, emptySet())) {
+            throw SecurityException("ADMIN_PROTECTED_NO_CALL")
+        }
         callsCollection.document(callId).update(
             mapOf(
                 "status" to CallSignalStatus.ACCEPTED.wireValue,
@@ -266,7 +277,7 @@ class CallsRepository(
         newName: String,
         adminUids: Set<String>
     ): Result<Unit> {
-        if (newUid.isBlank() || newUid == SuperAdminPolicy.SUPER_ADMIN_UID || adminUids.contains(newUid)) {
+        if (isProtectedAdmin(newUid, adminUids)) {
             return Result.failure(SecurityException("ADMIN_PROTECTED_NO_CALL"))
         }
         return try {
@@ -343,9 +354,7 @@ class CallsRepository(
         adminUids: Set<String>
     ): Flow<List<CallSessionDoc>> = callbackFlow {
         if (
-            currentUid.isBlank() ||
-            currentUid == SuperAdminPolicy.SUPER_ADMIN_UID ||
-            adminUids.contains(currentUid) ||
+            isProtectedAdmin(currentUid, adminUids) ||
             auth.currentUser == null
         ) {
             trySend(emptyList())
@@ -368,7 +377,8 @@ class CallsRepository(
                         isFresh &&
                         call.callerId != currentUid &&
                         !blockedUids.contains(call.callerId) &&
-                        !adminUids.contains(call.callerId) &&
+                        !isProtectedAdmin(call.callerId, adminUids) &&
+                        !call.participants.any { isProtectedAdmin(it, adminUids) } &&
                         myState != "joined" &&
                         myState != "rejected" &&
                         myState != "left"
