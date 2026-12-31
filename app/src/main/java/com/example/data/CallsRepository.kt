@@ -299,8 +299,8 @@ class CallsRepository(
         callId: String,
         uid: String,
         forceEndForAll: Boolean = false
-    ): kotlin.Result<Unit> {
-        val result: kotlin.Result<Unit> = try {
+    ) {
+        try {
             val docRef = callsCollection.document(callId)
             val snap = docRef.get().await()
             if (snap.exists()) {
@@ -323,11 +323,9 @@ class CallsRepository(
                 }
                 docRef.update(updates).await()
             }
-            kotlin.Result.success(Unit)
         } catch (e: Exception) {
-            kotlin.Result.failure(wrapCallError("leaveOrEndCall", e))
+            wrapCallError("leaveOrEndCall", e)
         }
-        return result
     }
 
     fun observeCall(callId: String): Flow<CallSessionDoc?> = callbackFlow {
