@@ -298,9 +298,9 @@ class CallsRepository(
     suspend fun leaveOrEndCall(callId: String, uid: String, forceEndForAll: Boolean = false): Result<Unit> =
         try {
             val docRef = callsCollection.document(callId)
-            db.runTransaction<Unit> { tx ->
+            val txTask = db.runTransaction { tx ->
                 val snap = tx.get(docRef)
-                if (!snap.exists()) return@runTransaction
+                if (!snap.exists()) return@runTransaction null
                 val rawMap = snap.get("participantStatus") as? Map<*, *> ?: emptyMap<Any?, Any?>()
                 val nextStatus = rawMap.entries.associate { (k, v) ->
                     k.toString() to if (k.toString() == uid) "left" else v.toString()
@@ -319,8 +319,9 @@ class CallsRepository(
                     updates["endedAt"] = FieldValue.serverTimestamp()
                 }
                 tx.update(docRef, updates)
-                Unit
-            }.await()
+                null
+            }
+            txTask.await()
             Result.success(Unit)
         } catch (e: Exception) {
             Result.failure(wrapCallError("leaveOrEndCall", e))
