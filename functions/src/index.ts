@@ -1261,5 +1261,303 @@ export const generateAgoraToken = onCall(
   }
 );
 
+// =====================================================================
+// Four Independent Section-Isolated Draws (Server-Side Enforcement)
+// =====================================================================
+
+const APPROVED_DRAW_SECTIONS = new Set([
+  "member_draw",
+  "athlete_coach_draw",
+  "team_draw",
+  "moderator_draw",
+  "event_draw",
+]);
+const APPROVED_DRAW_POOLS = new Set(["jour", "friday", "win_loss", "rare_token"]);
+
+function algiersNowParts(now: Date = new Date()): { dateKey: string; weekday: string } {
+  const dateFmt = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Africa/Algiers",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  });
+  const dayFmt = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Africa/Algiers",
+    weekday: "short",
+  });
+  return { dateKey: dateFmt.format(now), weekday: dayFmt.format(now) };
+}
+
+function allowedSectionsForRoleServer(roleRaw: string): Set<string> {
+  const role = roleRaw.trim().toLowerCase();
+  if (role === "team_manager") return new Set(["team_draw", "event_draw"]);
+  if (role === "moderator") return new Set(["moderator_draw", "event_draw"]);
+  if (role === "athlete" || role === "coach") return new Set(["athlete_coach_draw", "team_draw", "event_draw"]);
+  return new Set(["member_draw", "event_draw"]);
+}
+
+/**
+ * 14. executeScopedDraw — Atomic server-side draw execution (Zero Cross-Leakage).
+ *     - Enforces Africa/Algiers timezone (jour Sun–Thu; friday Fri-only).
+ *     - Exact Friday weights: 100 JL (50%), 200 JL (10%), 500 JL (1.5%), 10000 JL (0.01%), 0 JL (38.49%).
+ *     - Exact win_loss balance guard: balance >= 100 JL before deduction.
+ *     - Exact rare_token range: integer [0..5] max, isolated from JL.
+ *     - Excludes jlns-admin, checks independent draw toggle, idempotencyKey, and writes audit_logs.
+ */
+export const executeScopedDraw = onCall({ region: FUNCTIONS_REGION }, async (request) => {
+  const auth = requireAuth(request);
+  if (auth.uid === JLNS_ADMIN_UID || String(auth.token.email || "").toLowerCase() === JLNS_ADMIN_EMAIL) {
+    throw new HttpsError("permission-denied", "ADMIN_EXCLUDED");
+  }
+  const section = String(request.data?.section || "member_draw").trim().toLowerCase();
+  const pool = String(request.data?.pool || "jour").trim().toLowerCase();
+  const useTicketIfAvailable = request.data?.useTicketIfAvailable === true;
+  const idempotencyKey = String(request.data?.idempotencyKey || "").trim();
+
+  if (!APPROVED_DRAW_SECTIONS.has(section) || !APPROVED_DRAW_POOLS.has(pool)) {
+    throw new HttpsError("invalid-argument", "INVALID_DRAW_PARAMS");
+  }
+  if (!idempotencyKey || idempotencyKey.length < 6 || idempotencyKey.length > 160) {
+    throw new HttpsError("invalid-argument", "IDEMPOTENCY_KEY_REQUIRED");
+  }
+
+  const crypto = await import("crypto");
+  const { dateKey, weekday } = algiersNowParts();
+  const idemRef = db.collection("idempotency_keys").doc(idempotencyKey);
+  const walletRef = db.collection("jl_wallets").doc(auth.uid);
+  const roleRef = db.collection("roles").doc(auth.uid);
+  const sysRef = db.collection("system_config").doc("jlsn");
+  const txRef = db.collection("jl_transactions").doc();
+  const auditRef = db.collection("audit_logs").doc();
+
+  return db.runTransaction(async (tx) => {
+    const [idemSnap, walletSnap, roleSnap, sysSnap] = await Promise.all([
+      tx.get(idemRef),
+      tx.get(walletRef),
+      tx.get(roleRef),
+      tx.get(sysRef),
+    ]);
+    if (idemSnap.exists) throw new HttpsError("already-exists", "DUPLICATE_TX");
+
+    const userRole = String(roleSnap.data()?.role || "member");
+    if (!allowedSectionsForRoleServer(userRole).has(section)) {
+      throw new HttpsError("permission-denied", "CROSS_SECTION_FORBIDDEN");
+    }
+
+    const sys = sysSnap.data() || {};
+    if (sys.economyFrozen === true) throw new HttpsError("failed-precondition", "ECONOMY_FROZEN");
+    const toggleField =
+      pool === "jour"
+        ? "jourDrawEnabled"
+        : pool === "friday"
+          ? "fridayDrawEnabled"
+          : pool === "win_loss"
+            ? "winLossDrawEnabled"
+            : "rareTokenEnabled";
+    if (sys[toggleField] === false) throw new HttpsError("failed-precondition", "DRAW_DISABLED");
+
+    const wallet = walletSnap.data() || {};
+    const balance = Math.max(0, Math.floor(Number(wallet.balance || 0)));
+    const rareTokens = Math.max(0, Math.floor(Number(wallet.rareTokens || 0)));
+    const poolTicketsMap = (wallet.poolTickets || {}) as Record<string, number>;
+    const scopedTicketsMap = (wallet.scopedTickets || {}) as Record<string, number>;
+    const poolKey = `${section}_${pool}`;
+    const availablePoolTkt = Math.max(0, Math.floor(Number(poolTicketsMap[poolKey] || 0)));
+    const currentSectionTkt = Math.max(0, Math.floor(Number(scopedTicketsMap[section] || 0)));
+
+    let jlDelta = 0;
+    let rareDelta = 0;
+    let ticketDelta = 0;
+    let usedFree = false;
+    let label = "0 JL";
+
+    if (pool === "jour") {
+      if (weekday === "Fri" || weekday === "Sat") {
+        throw new HttpsError("failed-precondition", "REST_DAY_JOUR");
+      }
+      const canUseFree = String(wallet.lastJourFreeDate || "") !== dateKey;
+      usedFree = canUseFree && !useTicketIfAvailable;
+      if (!usedFree && availablePoolTkt <= 0) {
+        throw new HttpsError("failed-precondition", "INSUFFICIENT_TICKETS");
+      }
+      const roll = crypto.randomInt(0, 100);
+      if (roll < 25) {
+        ticketDelta = usedFree ? 1 : 0; // 25% +1 same-section ticket; 75% 0 JL
+        label = `+1 ${section} ticket`;
+      } else {
+        ticketDelta = usedFree ? 0 : -1;
+        label = "0 JL";
+      }
+    } else if (pool === "friday") {
+      if (weekday !== "Fri") throw new HttpsError("failed-precondition", "NOT_FRIDAY");
+      if (String(wallet.lastFridayFreeDate || "") === dateKey) {
+        throw new HttpsError("failed-precondition", "ALREADY_USED_FREE_TODAY");
+      }
+      usedFree = true;
+      const r = crypto.randomInt(0, 10000);
+      if (r === 0) jlDelta = 10000;
+      else if (r <= 150) jlDelta = 500;
+      else if (r <= 1150) jlDelta = 200;
+      else if (r <= 6150) jlDelta = 100;
+      else jlDelta = 0;
+      label = jlDelta > 0 ? `+${jlDelta} JL` : "0 JL";
+    } else if (pool === "win_loss") {
+      if (availablePoolTkt <= 0) throw new HttpsError("failed-precondition", "INSUFFICIENT_TICKETS");
+      if (balance < 100) throw new HttpsError("failed-precondition", "INSUFFICIENT_JL_BALANCE");
+      const opts = [-100, -50, 25, 50];
+      jlDelta = opts[crypto.randomInt(0, opts.length)];
+      ticketDelta = -1;
+      label = jlDelta >= 0 ? `+${jlDelta} JL` : `${jlDelta} JL`;
+    } else {
+      if (availablePoolTkt <= 0) throw new HttpsError("failed-precondition", "INSUFFICIENT_TICKETS");
+      rareDelta = Math.min(5, Math.max(0, crypto.randomInt(0, 6))); // integer 0..5 max
+      ticketDelta = -1;
+      label = `+${rareDelta} Rare TKN`;
+    }
+
+    const nextBalance = Math.max(0, balance + jlDelta);
+    const nextRare = Math.max(0, rareTokens + rareDelta);
+    const nextPoolTkt = Math.max(0, availablePoolTkt + ticketDelta);
+    const nextSectionTkt = Math.max(0, currentSectionTkt + ticketDelta);
+
+    const updates: Record<string, unknown> = {
+      team: "JLSN",
+      userId: auth.uid,
+      balance: nextBalance,
+      rareTokens: nextRare,
+      [`poolTickets.${poolKey}`]: nextPoolTkt,
+      [`scopedTickets.${section}`]: nextSectionTkt,
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    };
+    if (pool === "jour" && usedFree) updates.lastJourFreeDate = dateKey;
+    if (pool === "friday") updates.lastFridayFreeDate = dateKey;
+    tx.set(walletRef, updates, { merge: true });
+
+    tx.set(idemRef, { actorUid: auth.uid, action: `DRAW_${pool.toUpperCase()}`, section, createdAt: admin.firestore.FieldValue.serverTimestamp() });
+    tx.set(txRef, {
+      team: "JLSN", userId: auth.uid, actorUid: auth.uid,
+      type: `DRAW_${pool.toUpperCase()}`, delta: jlDelta,
+      reason: `[${section}/${pool}] ${label} (rare=+${rareDelta}, tkt=${ticketDelta})`,
+      idempotencyKey, referenceId: txRef.id.slice(0, 8).toUpperCase(),
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+    tx.set(auditRef, {
+      team: "JLSN", actorUid: auth.uid, actorName: String(auth.token.name || auth.uid.slice(0, 8)),
+      actorRole: userRole, actionType: `DRAW_ROLL_${pool.toUpperCase()}`, targetLabel: section,
+      details: `jl=${jlDelta} rare=+${rareDelta} tkt=${ticketDelta} free=${usedFree} idem=${idempotencyKey}`,
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+
+    return { ok: true, pool, section, jlDelta, rareDelta, ticketDelta, usedFree, label, balance: nextBalance, rareTokens: nextRare };
+  });
+});
+
+/**
+ * 15. adminGrantScopedTickets — Exclusive verified jlns-admin manual ticket grant.
+ */
+export const adminGrantScopedTickets = onCall({ region: FUNCTIONS_REGION }, async (request) => {
+  const adminAuth = requireVerifiedJlnsAdmin(request);
+  const targetUid = String(request.data?.targetUid || "").trim();
+  const section = String(request.data?.section || "member_draw").trim().toLowerCase();
+  const pool = String(request.data?.pool || "jour").trim().toLowerCase();
+  const amount = Math.floor(Number(request.data?.amount || 0));
+  const { adminReason, idempotencyKey } = requireReasonAndIdempotency(request.data || {});
+  if (!targetUid || targetUid === JLNS_ADMIN_UID || !APPROVED_DRAW_SECTIONS.has(section) || !APPROVED_DRAW_POOLS.has(pool) || amount < 1 || amount > 50) {
+    throw new HttpsError("invalid-argument", "INVALID_TICKET_GRANT");
+  }
+  const idemRef = db.collection("idempotency_keys").doc(idempotencyKey);
+  const walletRef = db.collection("jl_wallets").doc(targetUid);
+  const poolKey = `${section}_${pool}`;
+  return db.runTransaction(async (tx) => {
+    if ((await tx.get(idemRef)).exists) return { ok: true, idempotent: true };
+    const snap = await tx.get(walletRef);
+    const w = snap.data() || {};
+    const nextPool = Math.min(999, Math.max(0, Number(w.poolTickets?.[poolKey] || 0)) + amount);
+    const nextSection = Math.min(999, Math.max(0, Number(w.scopedTickets?.[section] || 0)) + amount);
+    tx.set(walletRef, {
+      team: "JLSN", userId: targetUid,
+      [`poolTickets.${poolKey}`]: nextPool,
+      [`scopedTickets.${section}`]: nextSection,
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    }, { merge: true });
+    tx.set(idemRef, { actorUid: adminAuth.uid, action: "ADMIN_GRANT_TICKET", targetUid, createdAt: admin.firestore.FieldValue.serverTimestamp() });
+    tx.set(db.collection("audit_logs").doc(), {
+      team: "JLSN", actorUid: adminAuth.uid, actorName: "jlns-admin", actorRole: "ADMIN",
+      actionType: "ADMIN_TICKET_GRANT", targetLabel: `${targetUid}:${section}`,
+      details: `pool=${pool} +${amount} | reason=${adminReason} | idem=${idempotencyKey}`,
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+    return { ok: true, nextPool, nextSection };
+  });
+});
+
+/**
+ * 16. adminToggleDraw — Exclusive independent enable/disable switches per draw with audit_logs.
+ */
+export const adminToggleDraw = onCall({ region: FUNCTIONS_REGION }, async (request) => {
+  const adminAuth = requireVerifiedJlnsAdmin(request);
+  const pool = String(request.data?.pool || "").trim().toLowerCase();
+  const enabled = Boolean(request.data?.enabled);
+  const reason = String(request.data?.adminReason || "Admin draw toggle").trim().slice(0, 180);
+  const map: Record<string, string> = {
+    jour: "jourDrawEnabled",
+    friday: "fridayDrawEnabled",
+    win_loss: "winLossDrawEnabled",
+    rare_token: "rareTokenEnabled",
+  };
+  const field = map[pool];
+  if (!field) throw new HttpsError("invalid-argument", "INVALID_POOL");
+  await db.collection("system_config").doc("jlsn").set({ [field]: enabled, updatedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+  await db.collection("audit_logs").add({
+    team: "JLSN", actorUid: adminAuth.uid, actorName: "jlns-admin", actorRole: "ADMIN",
+    actionType: `DRAW_TOGGLE_${pool.toUpperCase()}`, targetLabel: field,
+    details: `enabled=${enabled} | ${reason}`, createdAt: admin.firestore.FieldValue.serverTimestamp(),
+  });
+  return { ok: true, field, enabled };
+});
+
+/**
+ * 17. claimWeeklyGameTicketReward — Idempotent weekly leaderboard ticket reward in player's own section.
+ */
+export const claimWeeklyGameTicketReward = onCall({ region: FUNCTIONS_REGION }, async (request) => {
+  const auth = requireAuth(request);
+  if (auth.uid === JLNS_ADMIN_UID) throw new HttpsError("permission-denied", "ADMIN_EXCLUDED");
+  const rank = Math.floor(Number(request.data?.rank || 0));
+  const weekKey = String(request.data?.weekKey || "").trim();
+  if ((rank !== 1 && rank !== 2) || !/^\d{4}-W\d{2}$/.test(weekKey)) {
+    throw new HttpsError("invalid-argument", "INVALID_WEEKLY_CLAIM");
+  }
+  const roleSnap = await db.collection("roles").doc(auth.uid).get();
+  const role = String(roleSnap.data()?.role || "member").toLowerCase();
+  const section =
+    role === "team_manager" ? "team_draw" : role === "moderator" ? "moderator_draw" : (role === "athlete" || role === "coach") ? "athlete_coach_draw" : "member_draw";
+  const pool = rank === 1 ? "jour" : "win_loss";
+  const amount = rank === 1 ? 2 : 1;
+  const idemKey = `wgame_${auth.uid}_${weekKey}_r${rank}`;
+  const idemRef = db.collection("idempotency_keys").doc(idemKey);
+  const walletRef = db.collection("jl_wallets").doc(auth.uid);
+  const poolKey = `${section}_${pool}`;
+  return db.runTransaction(async (tx) => {
+    if ((await tx.get(idemRef)).exists) throw new HttpsError("already-exists", "ALREADY_CLAIMED_WEEK");
+    const w = (await tx.get(walletRef)).data() || {};
+    const nextPool = Math.min(999, Math.max(0, Number(w.poolTickets?.[poolKey] || 0)) + amount);
+    const nextSection = Math.min(999, Math.max(0, Number(w.scopedTickets?.[section] || 0)) + amount);
+    tx.set(walletRef, {
+      team: "JLSN", userId: auth.uid,
+      [`poolTickets.${poolKey}`]: nextPool,
+      [`scopedTickets.${section}`]: nextSection,
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    }, { merge: true });
+    tx.set(idemRef, { actorUid: auth.uid, action: "WEEKLY_GAME_PRIZE", rank, section, weekKey, createdAt: admin.firestore.FieldValue.serverTimestamp() });
+    tx.set(db.collection("audit_logs").doc(), {
+      team: "JLSN", actorUid: auth.uid, actorName: String(auth.token.name || auth.uid.slice(0, 8)),
+      actorRole: role, actionType: "WEEKLY_GAME_TICKET_REWARD", targetLabel: `${weekKey}:#${rank}:${section}`,
+      details: `pool=${pool} +${amount} (non-transferable) | idem=${idemKey}`, createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+    return { ok: true, section, pool, amount };
+  });
+});
+
+
 
 

@@ -56,6 +56,7 @@ import com.example.ui.theme.HeartRed
 import com.example.ui.theme.LaneTeal
 import com.example.ui.theme.StadiumGold
 import com.example.ui.theme.StadiumGoldBright
+import kotlinx.coroutines.launch
 
 @Composable
 fun AdminJlGrantsTab(
@@ -138,6 +139,46 @@ fun AdminJlGrantsTab(
                     }
                 }
             }
+        }
+
+        // 4 Independent Draws Toggles & Exclusive Scoped Ticket Granting (jlns-admin)
+        item(key = "admin_four_draws_control") {
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            val scope = androidx.compose.runtime.rememberCoroutineScope()
+            val drawsRepo = remember(ctx) { com.example.data.ScopedDrawsRepository(ctx) }
+            val currentLang = com.example.localization.LocalAppStrings.current.language
+            val sds = remember(currentLang) {
+                com.example.localization.scopedDrawsStringsFor(currentLang)
+            }
+            AdminDrawsControlCard(
+                members = members,
+                systemConfig = systemConfig,
+                onToggleDraw = { pool, enabled ->
+                    val updated = when (pool) {
+                        com.example.data.DrawPoolKind.JOUR -> systemConfig.copy(jourDrawEnabled = enabled)
+                        com.example.data.DrawPoolKind.FRIDAY -> systemConfig.copy(fridayDrawEnabled = enabled)
+                        com.example.data.DrawPoolKind.WIN_LOSS -> systemConfig.copy(winLossDrawEnabled = enabled)
+                        com.example.data.DrawPoolKind.RARE_TOKEN -> systemConfig.copy(rareTokenEnabled = enabled)
+                    }
+                    onSaveSystemConfig(updated)
+                    scope.launch { drawsRepo.adminToggleDraw(pool, enabled) }
+                },
+                onGrantTickets = { targetUid, section, pool, qty, grantReason ->
+                    scope.launch {
+                        drawsRepo.adminGrantScopedTickets(
+                            targetUid = targetUid,
+                            section = section,
+                            pool = pool,
+                            amount = qty,
+                            adminReason = grantReason
+                        ).onSuccess {
+                            android.widget.Toast.makeText(ctx, sds.adminTicketGrantedToast, android.widget.Toast.LENGTH_SHORT).show()
+                        }.onFailure { err ->
+                            android.widget.Toast.makeText(ctx, err.localizedMessage ?: "Error", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            )
         }
 
         // Grant / Deduct JL & Free Plan Grant

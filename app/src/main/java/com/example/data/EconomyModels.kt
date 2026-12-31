@@ -76,6 +76,11 @@ data class JlWallet(
     val lastTaskDate: String = "",
     val streakDays: Long = 0L,
     val isCanary: Boolean = false,
+    // SECURITY: Read-only on client. Managed exclusively via Firestore Transaction / Cloud Functions.
+    val scopedTickets: Map<String, Long> = emptyMap(),
+    val poolTickets: Map<String, Long> = emptyMap(),
+    val lastJourFreeDate: String = "",
+    val lastFridayFreeDate: String = "",
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
@@ -127,6 +132,10 @@ data class SystemConfig(
     val economyFrozen: Boolean = false,
     val lootEnabled: Boolean = true,
     val rareTokenEnabled: Boolean = true,
+    // Four independent draw toggles (exclusive to jlns-admin)
+    val jourDrawEnabled: Boolean = true,
+    val fridayDrawEnabled: Boolean = true,
+    val winLossDrawEnabled: Boolean = true,
     val moderatorDiscountPct: Long = 25L,
     val lootJlBonusWeight: Long = 60L,
     val lootFrameWeight: Long = 30L,

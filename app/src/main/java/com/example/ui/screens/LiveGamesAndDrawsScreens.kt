@@ -70,6 +70,7 @@ import com.example.ui.theme.LaneTeal
 import com.example.ui.theme.StadiumGold
 import com.example.ui.theme.StadiumGoldBright
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 // ---------------- 1. Four Live Games Hub (Lazy Loaded, Live Voice OFF by Default) ----------------
 
@@ -82,6 +83,9 @@ fun LiveGamesHubScreen(
     onAdminToggleGames: (Boolean) -> Unit,
     closedTeamIds: Set<String> = emptySet(),
     playerTeamId: String = "",
+    currentUid: String = "",
+    userRole: com.example.data.JlsnRole = com.example.data.JlsnRole.MEMBER,
+    isTeamManagerFlag: Boolean = false,
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
@@ -91,12 +95,14 @@ fun LiveGamesHubScreen(
     var liveVoiceOn by remember { mutableStateOf(false) }
     var myScore by remember { mutableIntStateOf(0) }
 
-    val leaderboard = remember(myScore, playerDisplayName, closedTeamIds, playerTeamId) {
-        listOf(
-            GameLeaderboardEntry(1, playerDisplayName, maxOf(myScore, 320), 200L, teamId = playerTeamId),
-            GameLeaderboardEntry(2, "JLSN Runner", 260, 120L),
-            GameLeaderboardEntry(3, "Track Pulse", 190, 60L)
-        )
+    val leaderboard = remember(myScore, playerDisplayName, closedTeamIds, playerTeamId, isVerifiedAdmin) {
+        buildList {
+            if (!isVerifiedAdmin) {
+                add(GameLeaderboardEntry(1, playerDisplayName, maxOf(myScore, 320), 200L, teamId = playerTeamId))
+            }
+            add(GameLeaderboardEntry(2, "JLSN Runner", 260, 120L))
+            add(GameLeaderboardEntry(3, "Track Pulse", 190, 60L))
+        }
             .filter { entry -> entry.teamId.isBlank() || !closedTeamIds.contains(entry.teamId) }
             .sortedByDescending { it.score }
             .mapIndexed { idx, e -> e.copy(rank = idx + 1) }
@@ -243,23 +249,67 @@ fun LiveGamesHubScreen(
                     }
                 }
 
-                // Weekly Top-3 Leaderboard with editable prizes
+                // Weekly Top-3 Leaderboard with scoped ticket prizes (no transfer, no score multiplication)
                 item(key = "leaderboard") {
+                    val sds = remember(selectedLanguage) { com.example.localization.scopedDrawsStringsFor(selectedLanguage) }
+                    val ctx = androidx.compose.ui.platform.LocalContext.current
+                    val coroutineScope = androidx.compose.runtime.rememberCoroutineScope()
+                    val drawsRepo = remember(ctx) { com.example.data.ScopedDrawsRepository(ctx) }
+                    var claimFeedback by remember { mutableStateOf<String?>(null) }
+                    val myRank = leaderboard.firstOrNull { it.displayName == playerDisplayName }?.rank ?: 0
+                    val primarySection = remember(userRole, isTeamManagerFlag) {
+                        com.example.data.ScopedDrawPolicy.primarySectionForRole(userRole, isTeamManagerFlag)
+                    }
                     Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Icon(Icons.Filled.EmojiEvents, contentDescription = null, tint = StadiumGoldBright)
                                 Text(hx.gamesLeaderboardTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                             }
+                            Text(
+                                text = "${sds.sectionName(primarySection)} • ${sds.nonTransferableBadge}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = LaneTeal
+                            )
                             leaderboard.forEach { entry ->
+                                val prizeLabel = when (entry.rank) {
+                                    1 -> sds.weeklyPrizeRank1
+                                    2 -> sds.weeklyPrizeRank2
+                                    else -> sds.weeklyPrizeRank3
+                                }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text("#${entry.rank}  ${entry.displayName}", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                                    Text("${entry.score} pts • ${entry.prizeJl} JL", style = MaterialTheme.typography.labelMedium, color = StadiumGoldBright, fontWeight = FontWeight.Bold)
+                                    Text("${entry.score} pts • $prizeLabel", style = MaterialTheme.typography.labelMedium, color = StadiumGoldBright, fontWeight = FontWeight.Bold)
                                 }
+                            }
+                            if (!isVerifiedAdmin && currentUid.isNotBlank() && myRank in 1..2 && !closedTeamIds.contains(playerTeamId)) {
+                                OutlinedButton(
+                                    onClick = {
+                                        coroutineScope.launch {
+                                            drawsRepo.claimWeeklyGameTicketReward(
+                                                uid = currentUid,
+                                                actorName = playerDisplayName,
+                                                actorRole = userRole,
+                                                isTeamManagerFlag = isTeamManagerFlag,
+                                                rank = myRank
+                                            ).onSuccess { count ->
+                                                claimFeedback = "+$count (${sds.sectionName(primarySection)})"
+                                            }.onFailure {
+                                                claimFeedback = sds.errorMessage(com.example.data.ScopedDrawError.DUPLICATE_REQUEST)
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("claim_weekly_game_ticket_btn")
+                                ) {
+                                    Text(sds.claimPrizeBtn)
+                                }
+                            }
+                            claimFeedback?.let {
+                                Text(it, style = MaterialTheme.typography.labelMedium, color = LaneTeal, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -547,145 +597,32 @@ fun FourDrawsDetailScreen(
     drawTickets: Long,
     rareTokens: Long,
     isTeamClosed: Boolean = false,
+    currentUid: String = "",
+    actorDisplayName: String = "",
+    userRole: com.example.data.JlsnRole = com.example.data.JlsnRole.MEMBER,
+    isTeamManagerFlag: Boolean = false,
+    isVerifiedAdmin: Boolean = false,
+    teamGuid: String = "",
+    drawFlags: com.example.data.DrawToggleFlags = com.example.data.DrawToggleFlags(),
     onApplyLocalDrawResult: (DrawRollResult) -> Unit,
     onBack: () -> Unit
 ) {
-    BackHandler(onBack = onBack)
-    val hx = remember(selectedLanguage) { expandedHubStringsFor(selectedLanguage) }
-    val jourOpen = remember { DrawsEngine.isJourOpenAlgiers() }
-    val fridayOpen = remember { DrawsEngine.isFridayOpenAlgiers() }
-    val closedTeamNote = when (selectedLanguage) {
-        AppLanguage.AR -> "تم إغلاق هذا الفريق: السحوبات والجوائز متوقفة."
-        AppLanguage.FR -> "Équipe fermée : tirages et prix suspendus."
-        AppLanguage.EN -> "Team is closed: draws and prizes are paused."
-    }
-    var lastOutcome by remember { mutableStateOf<String?>(null) }
-
-    Surface(
-        color = MaterialTheme.colorScheme.background,
-        modifier = Modifier
-            .fillMaxSize()
-            .windowInsetsPadding(WindowInsets.safeDrawing)
-            .testTag("four_draws_screen")
-    ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.surface)
-                    .padding(horizontal = 6.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = onBack, modifier = Modifier.testTag("draws_back_btn")) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                }
-                Icon(Icons.Filled.Casino, contentDescription = null, tint = StadiumGoldBright, modifier = Modifier.size(22.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(hx.drawsTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-            }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-            LazyColumn(
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                item(key = "header_balances") {
-                    Surface(
-                        color = StadiumGold.copy(alpha = 0.14f),
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.fillMaxWidth().border(1.dp, StadiumGold.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(hx.drawsAlgiersTzNote, style = MaterialTheme.typography.labelMedium, color = StadiumGoldBright, fontWeight = FontWeight.Bold)
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("$balanceJl JL", fontWeight = FontWeight.ExtraBold)
-                                Text("Tickets: $drawTickets", fontWeight = FontWeight.Bold, color = LaneTeal)
-                                Text("Apex TKN: $rareTokens", fontWeight = FontWeight.Bold, color = StadiumGoldBright)
-                            }
-                            if (isTeamClosed) {
-                                Text(
-                                    closedTeamNote,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = Color(0xFFFF6B2C),
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                            Text(hx.drawsAdminGiftOnly, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            lastOutcome?.let {
-                                Text(it, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.ExtraBold, color = LaneTeal)
-                            }
-                        }
-                    }
-                }
-
-                item(key = "draw_jour") {
-                    DrawCard(
-                        title = hx.drawsJourTitle,
-                        subtitle = if (jourOpen) hx.drawsJourOpen else hx.drawsJourRest,
-                        enabled = !isTeamClosed && jourOpen,
-                        accent = if (jourOpen) LaneTeal else StadiumGold,
-                        buttonLabel = hx.drawsRollBtn,
-                        testTag = "draw_jour_btn",
-                        onRoll = {
-                            val r = DrawsEngine.rollJour()
-                            lastOutcome = r.label
-                            onApplyLocalDrawResult(r)
-                        }
-                    )
-                }
-
-                item(key = "draw_friday") {
-                    DrawCard(
-                        title = hx.drawsFridayTitle,
-                        subtitle = "${if (fridayOpen) hx.drawsFridayOpen else hx.drawsFridayClosed}\n${hx.drawsFridayOdds}",
-                        enabled = !isTeamClosed && fridayOpen,
-                        accent = StadiumGoldBright,
-                        buttonLabel = hx.drawsRollBtn,
-                        testTag = "draw_friday_btn",
-                        onRoll = {
-                            val r = DrawsEngine.rollFriday()
-                            lastOutcome = r.label
-                            onApplyLocalDrawResult(r)
-                        }
-                    )
-                }
-
-                item(key = "draw_win_loss") {
-                    DrawCard(
-                        title = hx.drawsWinLossTitle,
-                        subtitle = hx.drawsWinLossDesc,
-                        enabled = !isTeamClosed && drawTickets > 0L,
-                        accent = Color(0xFFFF8A2B),
-                        buttonLabel = hx.drawsRollBtn,
-                        testTag = "draw_winloss_btn",
-                        onRoll = {
-                            // Server mirror: atomic Firestore transaction checks !isTeamClosed, tickets > 0 and balance never < 0.
-                            val r = DrawsEngine.rollWinLoss(balanceJl, drawTickets)
-                            lastOutcome = r.label
-                            onApplyLocalDrawResult(r)
-                        }
-                    )
-                }
-
-                item(key = "draw_rare_token") {
-                    DrawCard(
-                        title = hx.drawsRareTokenTitle,
-                        subtitle = hx.drawsRareTokenDesc,
-                        enabled = !isTeamClosed && drawTickets > 0L,
-                        accent = LaneTeal,
-                        buttonLabel = hx.drawsRollBtn,
-                        testTag = "draw_rare_btn",
-                        onRoll = {
-                            val r = DrawsEngine.rollRareToken(drawTickets)
-                            lastOutcome = r.label
-                            onApplyLocalDrawResult(r)
-                        }
-                    )
-                }
-            }
-        }
-    }
+    ScopedFourDrawsScreen(
+        selectedLanguage = selectedLanguage,
+        currentUid = currentUid,
+        actorDisplayName = actorDisplayName,
+        userRole = userRole,
+        isTeamManagerFlag = isTeamManagerFlag,
+        isVerifiedAdmin = isVerifiedAdmin,
+        teamGuid = teamGuid,
+        fallbackBalanceJl = balanceJl,
+        fallbackDrawTickets = drawTickets,
+        fallbackRareTokens = rareTokens,
+        isTeamClosed = isTeamClosed,
+        drawFlags = drawFlags,
+        onApplyLocalDrawResult = onApplyLocalDrawResult,
+        onBack = onBack
+    )
 }
 
 @Composable

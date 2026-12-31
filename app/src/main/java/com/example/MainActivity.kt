@@ -3064,7 +3064,8 @@ private fun JlsnAuthenticatedShell(
         onUnlockSession = { unlockedTeamSession = it },
         onDismissTeamsCenter = { showTeamsCommandCenter = false },
         followingIds = followingIds,
-        blockedUids = blockedUids
+        blockedUids = blockedUids,
+        drawFlags = com.example.data.DrawToggleFlags.fromSystemConfig(ecoConfig)
     )
 }
 
@@ -3109,7 +3110,8 @@ private fun ExpandedFeatureOverlays(
     onUnlockSession: (com.example.data.GateUnlockSession?) -> Unit,
     onDismissTeamsCenter: () -> Unit,
     followingIds: Set<String> = emptySet(),
-    blockedUids: Set<String> = emptySet()
+    blockedUids: Set<String> = emptySet(),
+    drawFlags: com.example.data.DrawToggleFlags = com.example.data.DrawToggleFlags()
 ) {
     val scope = rememberCoroutineScope()
     val overlayContext = androidx.compose.ui.platform.LocalContext.current
@@ -3175,19 +3177,38 @@ private fun ExpandedFeatureOverlays(
             },
             closedTeamIds = closedTeamIds,
             playerTeamId = currentAthlete.team,
+            currentUid = currentUserId,
+            userRole = currentUserRole,
+            isTeamManagerFlag = com.example.data.isTeamManagerKey(currentAthlete.role) ||
+                currentUserRole == com.example.data.JlsnRole.TEAM_MANAGER,
             onBack = onDismissGames
         )
     }
 
     if (showFourDraws) {
+        val isTmFlag = com.example.data.isTeamManagerKey(currentAthlete.role) ||
+            currentUserRole == com.example.data.JlsnRole.TEAM_MANAGER
+        val ownTeamGuid = remember(teamsCommandState.teams, currentAthlete.team, currentUserRole, isTmFlag, isAdminEmail) {
+            if (!com.example.data.ScopedDrawPolicy.canShowTeamGuid(currentUserRole, isTmFlag, "00", isAdminEmail)) {
+                ""
+            } else {
+                teamsCommandState.teams.firstOrNull { it.teamId == currentAthlete.team }?.guid.orEmpty()
+            }
+        }
         com.example.ui.screens.FourDrawsDetailScreen(
             selectedLanguage = selectedLanguage,
             balanceJl = displayBalanceJl,
             drawTickets = displayDrawTickets,
             rareTokens = displayRareTokens,
             isTeamClosed = closedTeamIds.contains(currentAthlete.team),
+            currentUid = currentUserId,
+            actorDisplayName = currentAthlete.safePublicDisplayName(),
+            userRole = currentUserRole,
+            isTeamManagerFlag = isTmFlag,
+            isVerifiedAdmin = isAdminEmail,
+            teamGuid = ownTeamGuid,
+            drawFlags = drawFlags,
             onApplyLocalDrawResult = { result ->
-                // Server mirror: production roll executes inside atomic Cloud Function transaction.
                 onAdjustDrawDeltas(result.jlDelta, result.ticketDelta, result.rareTokenDelta)
             },
             onBack = onDismissDraws
