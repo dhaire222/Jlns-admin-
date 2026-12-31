@@ -114,6 +114,9 @@ data class AthleteProfile(
     @get:PropertyName("isPrivateAccount") @field:PropertyName("isPrivateAccount") val isPrivateAccount: Boolean = false,
     val visitorLogEnabled: Boolean = true,
     val cosmeticTitle: String = "NONE",
+    // Independent PRO-JL verification badge (strictly separate from the 5 account roles & ZERO admin/jlns-admin privileges)
+    @get:PropertyName("isProJlVerified") @field:PropertyName("isProJlVerified") val isProJlVerified: Boolean = false,
+    val proJlBadgeEnabled: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )

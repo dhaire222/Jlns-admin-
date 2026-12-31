@@ -800,6 +800,50 @@ fun ProfileSettingsScreen(
                                     Text(strings.notifActivity, style = MaterialTheme.typography.bodyMedium, color = Color.White)
                                     Switch(checked = notifActivity, onCheckedChange = onToggleNotifActivity, modifier = Modifier.testTag("notif_activity_switch"))
                                 }
+                                val notifSoundBtnLabel = when (selectedLanguage) {
+                                    AppLanguage.AR -> "صوت إشعارات الرسائل من إعدادات الجهاز"
+                                    AppLanguage.FR -> "Son des notifications (paramètres système)"
+                                    AppLanguage.EN -> "Message sound (device settings)"
+                                }
+                                val notifSoundHint = when (selectedLanguage) {
+                                    AppLanguage.AR -> "يستخدم التطبيق صوت الإشعار الافتراضي لجهازك."
+                                    AppLanguage.FR -> "Utilise le son de notification par défaut de votre appareil."
+                                    AppLanguage.EN -> "Uses your device's default notification sound."
+                                }
+                                val settingsCtx = androidx.compose.ui.platform.LocalContext.current
+                                OutlinedButton(
+                                    onClick = {
+                                        com.example.NotificationHelper.openChannelNotificationSettings(
+                                            settingsCtx,
+                                            com.example.NotificationHelper.CHANNEL_TEAM_CHAT
+                                        )
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("open_notif_sound_settings_btn")
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Notifications,
+                                        contentDescription = null,
+                                        tint = SettingsAccent,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = notifSoundBtnLabel,
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        maxLines = 1,
+                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                    )
+                                }
+                                Text(
+                                    text = notifSoundHint,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFF9EA5B4)
+                                )
                                 if (userEmailForPrivacySection.isNotBlank()) {
                                     HorizontalDivider(color = SettingsBorder)
                                     Column(verticalArrangement = Arrangement.spacedBy(2.dp), modifier = Modifier.testTag("profile_email_privacy_row")) {

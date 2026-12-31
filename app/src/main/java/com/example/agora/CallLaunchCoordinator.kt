@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -16,11 +18,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.NotificationHelper
 import com.example.data.AthleteProfile
 import com.example.data.CallAccessPolicy
 import com.example.data.CallMode
 import com.example.data.CallScope
 import com.example.data.CallSessionDoc
+import com.example.data.CallSignalStatus
 import com.example.data.CallsRepository
 import com.example.data.JlsnRole
 import com.example.data.isJlnsAdminTarget
@@ -32,6 +39,7 @@ import com.example.localization.expandedHubStringsFor
 import com.example.ui.components.GroupCallPickerDialog
 import com.example.ui.components.IncomingCallOverlayCard
 import com.example.ui.screens.LiveAgoraCallScreen
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -119,6 +127,61 @@ fun JlsnCallOverlaysHost(
             adminUids = jlnsAdminUids
         )
     }.collectAsState(initial = emptyList())
+
+    // Custom JLNS Track ringtone player (loops res/raw/jlns_ringtone.wav, respects silent/vibrate)
+    val ringtonePlayer = remember { JlnsCallRingtonePlayer() }
+    var timedOutCallId by remember { mutableStateOf<String?>(null) }
+    val nextIncomingCall = if (busActiveCall == null) {
+        incomingCalls.firstOrNull {
+            it.status == CallSignalStatus.RINGING && it.callId != timedOutCallId
+        }
+    } else null
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, ringtonePlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_DESTROY) {
+                ringtonePlayer.stop()
+                NotificationHelper.cancelIncomingCallNotification(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            ringtonePlayer.stop()
+            NotificationHelper.cancelIncomingCallNotification(context)
+        }
+    }
+
+    LaunchedEffect(nextIncomingCall?.callId, nextIncomingCall?.status, busActiveCall != null, selectedLanguage) {
+        val call = nextIncomingCall
+        if (busActiveCall == null && call != null && call.status == CallSignalStatus.RINGING) {
+            val subtitle = when (call.scope) {
+                CallScope.TEAM -> cs.incomingTeamCall
+                CallScope.GROUP -> cs.incomingGroupCall
+                CallScope.DIRECT -> if (call.type == CallMode.VIDEO) cs.incomingDirectVideo else cs.incomingDirectAudio
+            }
+            ringtonePlayer.startForCall(context, call.callId)
+            NotificationHelper.showIncomingCallNotification(
+                context = context,
+                callId = call.callId,
+                callerName = call.callerName.ifBlank { call.teamLabel.ifBlank { "JLSN Track" } },
+                subtitle = subtitle,
+                silent = true,
+                language = selectedLanguage
+            )
+            // Watchdog: stop ringtone cleanly if unanswered beyond 60s (missed call timeout)
+            val ageMs = if (call.createdAtMs > 0L) (System.currentTimeMillis() - call.createdAtMs).coerceAtLeast(0L) else 0L
+            val remainingMs = (60_000L - ageMs).coerceAtLeast(0L)
+            delay(remainingMs)
+            timedOutCallId = call.callId
+            ringtonePlayer.stop()
+            NotificationHelper.cancelIncomingCallNotification(context)
+        } else {
+            ringtonePlayer.stop()
+            NotificationHelper.cancelIncomingCallNotification(context)
+        }
+    }
 
     // Promote legacy profile `onStartCall` triple into a real Firestore-backed Agora call document
     androidx.compose.runtime.LaunchedEffect(legacyActiveCall) {
@@ -230,8 +293,7 @@ fun JlsnCallOverlaysHost(
     }
 
     // Incoming Call Banner (only when no active call is already open)
-    if (busActiveCall == null && incomingCalls.isNotEmpty()) {
-        val nextIncoming = incomingCalls.first()
+    if (nextIncomingCall != null) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -239,8 +301,10 @@ fun JlsnCallOverlaysHost(
         ) {
             IncomingCallOverlayCard(
                 selectedLanguage = selectedLanguage,
-                incomingCall = nextIncoming,
+                incomingCall = nextIncomingCall,
                 onAccept = { call ->
+                    ringtonePlayer.stop()
+                    NotificationHelper.cancelIncomingCallNotification(context)
                     scope.launch {
                         callsRepo.acceptCall(call.callId, currentUserId, currentAthlete.safePublicDisplayName())
                         val peerProfile = athletes.firstOrNull {
@@ -262,6 +326,9 @@ fun JlsnCallOverlaysHost(
                     }
                 },
                 onDecline = { call ->
+                    ringtonePlayer.stop()
+                    NotificationHelper.cancelIncomingCallNotification(context)
+                    timedOutCallId = call.callId
                     scope.launch {
                         callsRepo.rejectCall(call.callId, currentUserId, isDirect = call.scope == CallScope.DIRECT)
                     }

@@ -99,6 +99,18 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+        <meta-data
+            android:name="com.google.firebase.messaging.default_notification_channel_id"
+            android:value="jlsn_team_chat" />
+
+        <service
+            android:name=".JlsnFirebaseMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+
         <!-- Initialize Firebase manually inside MainActivity try/catch so missing/mismatched google-services.json cannot crash before launch -->
         <provider
             android:name="com.google.firebase.provider.FirebaseInitProvider"

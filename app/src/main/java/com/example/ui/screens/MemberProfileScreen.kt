@@ -12,6 +12,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -72,6 +74,7 @@ import com.example.data.VipAdminAction
 import com.example.data.canSeeTeamGuid
 import com.example.data.formatTeamGuid
 import com.example.data.hasBlueBadge
+import com.example.data.hasProJlVerification
 import com.example.data.isAthleteRestDay
 import com.example.data.isJlnsAdminTarget
 import com.example.data.isVipCurrentlyActive
@@ -94,6 +97,9 @@ import com.example.ui.components.AdminProfileControlsCard
 import com.example.ui.components.Avatar3dStage
 import com.example.ui.components.CoachVerifiedBadge
 import com.example.ui.components.ExternalSongChip
+import com.example.ui.components.ProJlBadge
+import com.example.ui.components.ProJlNameBrush
+import com.example.ui.components.ProJlUsernameColor
 import com.example.ui.components.QuickReportDialog
 import com.example.ui.components.TrackMediaImage
 import com.example.ui.components.VerifiedJlsnBadge
@@ -109,6 +115,7 @@ import com.example.ui.theme.StadiumGoldBright
  * dual streak, Team GUID (hidden from `member`), exclusive `jlns-admin` controls,
  * and strict protection blocking social requests/DMs/challenges to `jlns-admin`.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MemberProfileScreen(
     targetProfile: AthleteProfile,
@@ -140,6 +147,7 @@ fun MemberProfileScreen(
     onAdminSaveFeatureOverrides: (Map<String, Boolean>, String) -> Unit,
     onAdminManageVip: (VipAdminAction, Int, String) -> Unit,
     officialBadges: List<JlnsBadgeItem> = emptyList(),
+    isTargetProJlActive: Boolean = false,
     onStartCall: (AthleteProfile, CallMode, Boolean) -> Unit = { _, _, _ -> },
     onBack: () -> Unit
 ) {
@@ -172,6 +180,13 @@ fun MemberProfileScreen(
     val isVip = remember(targetProfile) { targetProfile.isVipCurrentlyActive() }
     val vipDays = remember(targetProfile) { targetProfile.vipRemainingDays() }
     val hasBlue = targetProfile.hasBlueBadge()
+    // Independent PRO-JL verification (strictly separate from the 5 account roles & grants ZERO admin privileges)
+    val isProJlVerified = remember(targetProfile.isProJlVerified, targetProfile.proJlBadgeEnabled, isTargetProJlActive) {
+        targetProfile.hasProJlVerification(
+            activePlanTier = if (isTargetProJlActive) com.example.data.PlanTier.PRO_JL else com.example.data.PlanTier.FREE,
+            isPlanActive = isTargetProJlActive
+        )
+    }
     val titleEnum = remember(targetProfile.cosmeticTitle) { CosmeticTitle.fromKey(targetProfile.cosmeticTitle) }
     val isLockedPrivate = targetProfile.isPrivateAccount && !isMe && !optimisticFollowing && !isViewerVerifiedAdmin
     val memberPosts = remember(posts, targetUid) {
@@ -207,7 +222,12 @@ fun MemberProfileScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = targetProfile.safePublicDisplayName(px.fullProfileTitle),
-                        style = MaterialTheme.typography.titleMedium,
+                        style = if (isProJlVerified) {
+                            MaterialTheme.typography.titleMedium.copy(brush = ProJlNameBrush)
+                        } else {
+                            MaterialTheme.typography.titleMedium
+                        },
+                        color = if (isProJlVerified) Color.Unspecified else MaterialTheme.colorScheme.onSurface,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -215,7 +235,8 @@ fun MemberProfileScreen(
                     Text(
                         text = "@${targetProfile.safePublicHandle("jlsn")}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary
+                        fontWeight = if (isProJlVerified) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (isProJlVerified) ProJlUsernameColor else MaterialTheme.colorScheme.primary
                     )
                 }
                 if (!isMe && !targetIsAdmin) {
@@ -302,20 +323,48 @@ fun MemberProfileScreen(
                                 onToggle3dMode = onToggleAvatar3dMode
                             )
 
-                            // Name + verified badge + role + VIP touch shimmer badge
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            // Name + independent PRO-JL & blue verification badges
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                itemVerticalAlignment = Alignment.CenterVertically
+                            ) {
                                 Text(
                                     text = targetProfile.safePublicDisplayName("JLSN Member"),
-                                    style = MaterialTheme.typography.headlineSmall,
+                                    style = if (isProJlVerified) {
+                                        MaterialTheme.typography.headlineSmall.copy(brush = ProJlNameBrush)
+                                    } else {
+                                        MaterialTheme.typography.headlineSmall
+                                    },
                                     fontWeight = FontWeight.ExtraBold,
-                                    color = if (isVip) StadiumGoldBright else MaterialTheme.colorScheme.onSurface
+                                    color = when {
+                                        isProJlVerified -> Color.Unspecified
+                                        isVip -> StadiumGoldBright
+                                        else -> MaterialTheme.colorScheme.onSurface
+                                    },
+                                    modifier = Modifier.testTag("member_profile_display_name")
                                 )
                                 if (hasBlue) {
                                     VerifiedJlsnBadge()
                                 }
+                                if (isProJlVerified) {
+                                    ProJlBadge(language = selectedLanguage)
+                                }
                             }
 
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "@${targetProfile.safePublicHandle("jlsn")}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (isProJlVerified) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (isProJlVerified) ProJlUsernameColor else MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.testTag("member_profile_username_text")
+                            )
+
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                itemVerticalAlignment = Alignment.CenterVertically
+                            ) {
                                 if (targetRole == JlsnRole.COACH) {
                                     CoachVerifiedBadge(label = strings.coachBadge)
                                 } else {
@@ -328,6 +377,21 @@ fun MemberProfileScreen(
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.primary,
                                             fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                                if (isAthleteOrCoach && targetProfile.specialty.isNotBlank()) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surfaceVariant,
+                                        shape = RoundedCornerShape(999.dp),
+                                        modifier = Modifier.testTag("member_profile_sport_badge")
+                                    ) {
+                                        Text(
+                                            text = strings.disciplineLabel(com.example.data.TrackDiscipline.fromKey(targetProfile.specialty)),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            fontWeight = FontWeight.SemiBold,
                                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                         )
                                     }

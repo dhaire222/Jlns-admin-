@@ -108,6 +108,17 @@ fun AthleteProfile.vipRemainingDays(nowMs: Long = System.currentTimeMillis()): L
 fun AthleteProfile.hasBlueBadge(): Boolean = blueBadge || isVerified || verifiedBadge
 
 /**
+ * Independent PRO-JL verification badge check.
+ * Strictly separate from the 5 account role categories (`moderator`, `team_manager`,
+ * `coach`, `athlete`, `member`) and NEVER grants admin or `jlns-admin` privileges.
+ * All privileged actions remain enforced server-side via Firestore rules / Cloud Functions.
+ */
+fun AthleteProfile.hasProJlVerification(
+    activePlanTier: PlanTier = PlanTier.FREE,
+    isPlanActive: Boolean = false
+): Boolean = isProJlVerified || proJlBadgeEnabled || (isPlanActive && activePlanTier == PlanTier.PRO_JL)
+
+/**
  * Effective feature visibility for a user based on primary RBAC role and optional per-user overrides.
  */
 fun isFeatureVisible(

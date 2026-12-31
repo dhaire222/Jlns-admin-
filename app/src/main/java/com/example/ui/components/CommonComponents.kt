@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,13 +22,17 @@ import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Female
 import androidx.compose.material.icons.filled.Male
 import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -234,6 +239,97 @@ fun VerifiedJlsnBadge(modifier: Modifier = Modifier) {
         tint = VerifiedBlue,
         modifier = modifier.size(15.dp)
     )
+}
+
+/**
+ * Refined gold/amber visual palette for accounts holding the independent PRO-JL badge.
+ * Used strictly for visual styling in profile surfaces; grants ZERO admin or role privileges.
+ */
+val ProJlNameBrush: Brush = Brush.linearGradient(
+    colors = listOf(
+        Color(0xFFFFE6A3),
+        Color(0xFFF5C451),
+        Color(0xFFE09F3E)
+    )
+)
+
+val ProJlUsernameColor: Color = Color(0xFFE8BC74)
+
+fun proJlVerifiedHint(language: AppLanguage): String = when (language) {
+    AppLanguage.AR -> "حساب موثّق PRO-JL"
+    AppLanguage.FR -> "Compte vérifié PRO-JL"
+    AppLanguage.EN -> "Verified PRO-JL account"
+}
+
+fun proJlNoAdminNote(language: AppLanguage): String = when (language) {
+    AppLanguage.AR -> "شارة مستقلة عن الفئات الخمس ولا تمنح أي صلاحيات إدارية."
+    AppLanguage.FR -> "Badge indépendant des 5 rôles, sans droits d'administration."
+    AppLanguage.EN -> "Independent of the 5 account roles; grants no admin privileges."
+}
+
+@Composable
+fun ProJlBadge(
+    language: AppLanguage,
+    modifier: Modifier = Modifier
+) {
+    val hintText = remember(language) { proJlVerifiedHint(language) }
+    val subNote = remember(language) { proJlNoAdminNote(language) }
+    var showHint by remember { mutableStateOf(false) }
+
+    Box(modifier = modifier) {
+        Surface(
+            color = Color(0xFF2B2212),
+            shape = RoundedCornerShape(999.dp),
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .clip(RoundedCornerShape(999.dp))
+                .border(1.dp, Color(0xFFF5C451).copy(alpha = 0.78f), RoundedCornerShape(999.dp))
+                .clickable { showHint = true }
+                .testTag("pro_jl_badge")
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Verified,
+                    contentDescription = hintText,
+                    tint = Color(0xFFF5C451),
+                    modifier = Modifier.size(12.dp)
+                )
+                Text(
+                    text = "PRO-JL",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color(0xFFFFE6A3),
+                    maxLines = 1
+                )
+            }
+        }
+        DropdownMenu(
+            expanded = showHint,
+            onDismissRequest = { showHint = false },
+            modifier = Modifier.background(Color(0xFF181B22))
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = hintText,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFFFFE6A3)
+                )
+                Text(
+                    text = subNote,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFF9EA5B4)
+                )
+            }
+        }
+    }
 }
 
 @Composable

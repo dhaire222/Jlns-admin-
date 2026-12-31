@@ -178,10 +178,12 @@ private fun resolveFirestoreSafe(context: Context): Result<FirebaseFirestore> {
 class MainActivity : ComponentActivity() {
     private val prefs by lazy { PreferencesRepository(applicationContext) }
     private var pendingProfileShareId by mutableStateOf<String?>(null)
+    private var pendingChatPeerUid by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         pendingProfileShareId = com.example.data.ProfileLinkConfig.extractShareIdFromIntent(intent)
+        pendingChatPeerUid = NotificationHelper.extractChatPeerUidFromIntent(intent)
 
         runCatching { CrashReporter.install(this) }
         val initialFirebaseReady = runCatching { ensureFirebaseInitialized(this) }.getOrDefault(false)
@@ -303,7 +305,9 @@ class MainActivity : ComponentActivity() {
                         onUpdateApexExpiry = { ms -> scope.launch { prefs.setCustomColorsExpiry(ms) } },
                         onUpdateApexFrozen = { fr -> scope.launch { prefs.setCustomColorsFrozen(fr) } },
                         pendingShareId = pendingProfileShareId,
-                        onConsumePendingShareId = { pendingProfileShareId = null }
+                        onConsumePendingShareId = { pendingProfileShareId = null },
+                        pendingChatPeerUid = pendingChatPeerUid,
+                        onConsumePendingChatPeerUid = { pendingChatPeerUid = null }
                     )
                 }
             }
@@ -315,6 +319,9 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         com.example.data.ProfileLinkConfig.extractShareIdFromIntent(intent)?.let { shareId ->
             pendingProfileShareId = shareId
+        }
+        NotificationHelper.extractChatPeerUidFromIntent(intent)?.let { peerUid ->
+            pendingChatPeerUid = peerUid
         }
     }
 }
@@ -354,7 +361,9 @@ private fun AppNavigation(
     onUpdateApexExpiry: (Long) -> Unit = {},
     onUpdateApexFrozen: (Boolean) -> Unit = {},
     pendingShareId: String? = null,
-    onConsumePendingShareId: () -> Unit = {}
+    onConsumePendingShareId: () -> Unit = {},
+    pendingChatPeerUid: String? = null,
+    onConsumePendingChatPeerUid: () -> Unit = {}
 ) {
     val navContext = LocalContext.current
     var retryKey by remember { mutableIntStateOf(0) }
@@ -508,7 +517,9 @@ private fun AppNavigation(
                     authSessionNonce++
                 },
                 pendingShareId = pendingShareId,
-                onConsumePendingShareId = onConsumePendingShareId
+                onConsumePendingShareId = onConsumePendingShareId,
+                pendingChatPeerUid = pendingChatPeerUid,
+                onConsumePendingChatPeerUid = onConsumePendingChatPeerUid
             )
         }
     }
@@ -560,7 +571,9 @@ private fun JlsnAuthenticatedShell(
     onSavedAccountsChanged: (List<com.example.data.SavedAccountEntry>) -> Unit = {},
     onPrepareAccountSwitch: (prefillEmail: String, skipAutoSignIn: Boolean) -> Unit = { _, _ -> },
     pendingShareId: String? = null,
-    onConsumePendingShareId: () -> Unit = {}
+    onConsumePendingShareId: () -> Unit = {},
+    pendingChatPeerUid: String? = null,
+    onConsumePendingChatPeerUid: () -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
     val adminStrings = remember(selectedLanguage) { adminStringsFor(selectedLanguage) }
@@ -1206,6 +1219,23 @@ private fun JlsnAuthenticatedShell(
             }
         }
     }
+
+    LaunchedEffect(pendingChatPeerUid) {
+        val peerUid = pendingChatPeerUid?.takeIf { it.isNotBlank() } ?: return@LaunchedEffect
+        openDirectChat(peerUid)
+        onConsumePendingChatPeerUid()
+    }
+
+    JlsnMessageNotificationWatcher(
+        context = context,
+        selectedLanguage = selectedLanguage,
+        currentUserId = currentUserId,
+        notifEnabled = notifTeamChat,
+        showMessages = showMessages,
+        activeChatPeerUid = activeChatPeerUid,
+        blockedUids = blockedUids,
+        conversationsState = conversationsState
+    )
 
     BackHandler(
         enabled = currentTab != JlsnTab.FEED &&
@@ -2897,6 +2927,9 @@ private fun JlsnAuthenticatedShell(
             targetRole = targetRole,
             currentUser = currentAthlete,
             currentUserRole = currentUserRole,
+            isTargetProJlActive = (targetUid == currentUserId) &&
+                effectivePlanTier == com.example.data.PlanTier.PRO_JL &&
+                (effectiveExpiresMs == null || effectiveExpiresMs > ecoNowMs),
             isViewerVerifiedAdmin = isAdminEmail,
             adminUids = jlnsAdminUids,
             posts = targetPosts,

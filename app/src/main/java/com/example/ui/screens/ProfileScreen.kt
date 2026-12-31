@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -114,6 +116,7 @@ import com.example.data.Story
 import com.example.data.TrackDiscipline
 import com.example.data.UiState
 import com.example.data.hasBlueBadge
+import com.example.data.hasProJlVerification
 import com.example.data.isFeatureVisible
 import com.example.data.isVipCurrentlyActive
 import com.example.data.safePublicDisplayName
@@ -133,6 +136,9 @@ import com.example.ui.components.CoachVerifiedBadge
 import com.example.ui.components.FollowersAndRequestsDialog
 import com.example.ui.components.GenderSelectorRow
 import com.example.ui.components.OledGeometricHeaderSurface
+import com.example.ui.components.ProJlBadge
+import com.example.ui.components.ProJlNameBrush
+import com.example.ui.components.ProJlUsernameColor
 import com.example.ui.components.ProfileVisitorsDialog
 import com.example.ui.components.SovereignAvatarFrame
 import com.example.ui.components.SuperAdminVectorBadge
@@ -159,6 +165,7 @@ private val ProfileOrange = Color(0xFFFF6B2C)
  * - Highlights strip (plus compact PB chips strictly when sports stats are allowed).
  * - Content Tabs: Posts / Saved / Vault.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ProfileScreen(
     profile: AthleteProfile,
@@ -307,6 +314,17 @@ fun ProfileScreen(
     val vipDaysLeft = remember(profile.vipStatus, profile.vipGrantType, profile.vipExpiresAt, nowMs) {
         profile.vipRemainingDays(nowMs)
     }
+    // Independent PRO-JL verification (strictly separate from the 5 account roles & grants ZERO admin privileges)
+    val isProJlVerified = remember(
+        profile.isProJlVerified,
+        profile.proJlBadgeEnabled,
+        currentPlanTier,
+        planExpiresAtMs,
+        nowMs
+    ) {
+        val isProPlanActive = currentPlanTier == PlanTier.PRO_JL && (planExpiresAtMs == null || planExpiresAtMs > nowMs)
+        profile.hasProJlVerification(activePlanTier = currentPlanTier, isPlanActive = isProPlanActive)
+    }
     val showSportsStats = remember(currentUserRole, profile.featureOverrides) {
         isFeatureVisible(currentUserRole, profile.featureOverrides, FeatureKey.SPORTS_STATS)
     }
@@ -435,7 +453,7 @@ fun ProfileScreen(
                             },
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.ExtraBold,
-                            color = Color.White,
+                            color = if (isProJlVerified) ProJlUsernameColor else Color.White,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -632,9 +650,10 @@ fun ProfileScreen(
 
                         val resolvedDisplayName = profile.safePublicDisplayName("")
                         val resolvedHandle = profile.safePublicHandle("")
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically
                         ) {
                             if (isProfileLoading) {
                                 CircularProgressIndicator(
@@ -654,12 +673,20 @@ fun ProfileScreen(
                             } else {
                                 Text(
                                     text = resolvedDisplayName.ifBlank { "—" },
-                                    style = MaterialTheme.typography.titleMedium,
+                                    style = if (isProJlVerified) {
+                                        MaterialTheme.typography.titleMedium.copy(brush = ProJlNameBrush)
+                                    } else {
+                                        MaterialTheme.typography.titleMedium
+                                    },
                                     fontWeight = FontWeight.ExtraBold,
-                                    color = Color.White,
+                                    color = if (isProJlVerified) Color.Unspecified else Color.White,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.testTag("profile_display_name")
                                 )
+                            }
+                            if (isProJlVerified && !isProfileLoading) {
+                                ProJlBadge(language = selectedLanguage)
                             }
                             if (vipActive) {
                                 Surface(
@@ -685,24 +712,35 @@ fun ProfileScreen(
                             }
                         }
 
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = buildString {
-                                    if (resolvedHandle.isNotBlank()) {
-                                        append("@$resolvedHandle")
-                                    } else {
-                                        append("—")
-                                    }
-                                    if (showSportsStats && profile.specialty.isNotBlank()) {
-                                        append(" • ${strings.disciplineLabel(discipline)}")
-                                    }
-                                },
+                                text = if (resolvedHandle.isNotBlank()) "@$resolvedHandle" else "—",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = ProfileOrange
+                                fontWeight = if (isProJlVerified) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (isProJlVerified) ProJlUsernameColor else ProfileOrange,
+                                modifier = Modifier.testTag("profile_username_text")
                             )
+                            if (showSportsStats && profile.specialty.isNotBlank()) {
+                                Surface(
+                                    color = ProfileCard,
+                                    shape = RoundedCornerShape(999.dp),
+                                    border = BorderStroke(1.dp, ProfileBorder),
+                                    modifier = Modifier.testTag("profile_sport_badge")
+                                ) {
+                                    Text(
+                                        text = strings.disciplineLabel(discipline),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFFD6DCE8),
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
                             if (activityIndicatorEnabled) {
                                 Text("●", style = MaterialTheme.typography.labelSmall, color = LaneTeal)
                             }
@@ -823,7 +861,11 @@ fun ProfileScreen(
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                                     verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    ProfileInfoRow(lblUsername, displayHandleInfo)
+                                    ProfileInfoRow(
+                                        label = lblUsername,
+                                        value = displayHandleInfo,
+                                        valueColor = if (isProJlVerified) ProJlUsernameColor else Color.White
+                                    )
                                     ProfileInfoRow(
                                         lblBirth,
                                         if (!profile.ageGroup.isNullOrBlank() && displayBirth != "—") {
@@ -1513,7 +1555,11 @@ private fun StatColumn(value: String, label: String) {
 }
 
 @Composable
-private fun ProfileInfoRow(label: String, value: String) {
+private fun ProfileInfoRow(
+    label: String,
+    value: String,
+    valueColor: Color = Color.White
+) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1528,7 +1574,7 @@ private fun ProfileInfoRow(label: String, value: String) {
         Text(
             text = value,
             style = MaterialTheme.typography.labelSmall,
-            color = Color.White,
+            color = valueColor,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
