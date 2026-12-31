@@ -1,6 +1,7 @@
 package com.example.data
 
 import android.content.Context
+import android.util.Log
 import com.example.R
 import com.example.agora.AgoraCallConfig
 import com.google.firebase.Firebase
@@ -10,6 +11,7 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
 import com.google.firebase.firestore.ListenerRegistration
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -30,11 +32,7 @@ class CallsRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth
 ) {
-    constructor(context: Context) : this(
-        FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
-        )
-    )
+    constructor(context: Context) : this(resolveFirestoreInstance(context))
 
     private val callsCollection get() = db.collection("calls")
 
@@ -74,24 +72,28 @@ class CallsRepository(
             "createdAt" to now,
             "updatedAt" to now
         )
-        return runCatching {
+        return try {
             callsCollection.document(callId).set(data).await()
-            CallSessionDoc(
-                callId = callId,
-                scope = CallScope.DIRECT,
-                type = mode,
-                status = CallSignalStatus.RINGING,
-                channelName = channelName,
-                callerId = callerId,
-                callerName = callerName,
-                receiverId = receiverId,
-                receiverName = receiverName,
-                participants = participants,
-                participantNames = mapOf(callerId to callerName, receiverId to receiverName),
-                participantStatus = mapOf(callerId to "joined", receiverId to "ringing"),
-                createdAtMs = now.toDate().time,
-                updatedAtMs = now.toDate().time
+            Result.success(
+                CallSessionDoc(
+                    callId = callId,
+                    scope = CallScope.DIRECT,
+                    type = mode,
+                    status = CallSignalStatus.RINGING,
+                    channelName = channelName,
+                    callerId = callerId,
+                    callerName = callerName,
+                    receiverId = receiverId,
+                    receiverName = receiverName,
+                    participants = participants,
+                    participantNames = mapOf(callerId to callerName, receiverId to receiverName),
+                    participantStatus = mapOf(callerId to "joined", receiverId to "ringing"),
+                    createdAtMs = now.toDate().time,
+                    updatedAtMs = now.toDate().time
+                )
             )
+        } catch (e: Exception) {
+            Result.failure(wrapCallError("createDirectCall", e))
         }
     }
 
@@ -143,22 +145,26 @@ class CallsRepository(
             "createdAt" to now,
             "updatedAt" to now
         )
-        return runCatching {
+        return try {
             callsCollection.document(callId).set(data).await()
-            CallSessionDoc(
-                callId = callId,
-                scope = CallScope.GROUP,
-                type = mode,
-                status = CallSignalStatus.RINGING,
-                channelName = channelName,
-                callerId = callerId,
-                callerName = callerName,
-                participants = participants,
-                participantNames = names,
-                participantStatus = statusMap,
-                createdAtMs = now.toDate().time,
-                updatedAtMs = now.toDate().time
+            Result.success(
+                CallSessionDoc(
+                    callId = callId,
+                    scope = CallScope.GROUP,
+                    type = mode,
+                    status = CallSignalStatus.RINGING,
+                    channelName = channelName,
+                    callerId = callerId,
+                    callerName = callerName,
+                    participants = participants,
+                    participantNames = names,
+                    participantStatus = statusMap,
+                    createdAtMs = now.toDate().time,
+                    updatedAtMs = now.toDate().time
+                )
             )
+        } catch (e: Exception) {
+            Result.failure(wrapCallError("createGroupCall", e))
         }
     }
 
@@ -206,24 +212,28 @@ class CallsRepository(
             "createdAt" to now,
             "updatedAt" to now
         )
-        return runCatching {
+        return try {
             callsCollection.document(callId).set(data).await()
-            CallSessionDoc(
-                callId = callId,
-                scope = CallScope.TEAM,
-                type = mode,
-                status = CallSignalStatus.RINGING,
-                channelName = channelName,
-                callerId = callerId,
-                callerName = callerName,
-                participants = filteredMembers,
-                participantNames = names,
-                participantStatus = statusMap,
-                teamId = cleanTeamId,
-                teamLabel = teamLabel,
-                createdAtMs = now.toDate().time,
-                updatedAtMs = now.toDate().time
+            Result.success(
+                CallSessionDoc(
+                    callId = callId,
+                    scope = CallScope.TEAM,
+                    type = mode,
+                    status = CallSignalStatus.RINGING,
+                    channelName = channelName,
+                    callerId = callerId,
+                    callerName = callerName,
+                    participants = filteredMembers,
+                    participantNames = names,
+                    participantStatus = statusMap,
+                    teamId = cleanTeamId,
+                    teamLabel = teamLabel,
+                    createdAtMs = now.toDate().time,
+                    updatedAtMs = now.toDate().time
+                )
             )
+        } catch (e: Exception) {
+            Result.failure(wrapCallError("createTeamCall", e))
         }
     }
 
@@ -236,7 +246,7 @@ class CallsRepository(
                 "updatedAt" to FieldValue.serverTimestamp()
             )
         ).await()
-    }
+    }.recoverCatching { e -> throw wrapCallError("acceptCall", e) }
 
     suspend fun rejectCall(callId: String, uid: String, isDirect: Boolean): Result<Unit> = runCatching {
         val updates = mutableMapOf<String, Any>(
@@ -248,7 +258,7 @@ class CallsRepository(
             updates["endedAt"] = FieldValue.serverTimestamp()
         }
         callsCollection.document(callId).update(updates).await()
-    }
+    }.recoverCatching { e -> throw wrapCallError("rejectCall", e) }
 
     suspend fun addParticipant(
         callId: String,
@@ -259,7 +269,7 @@ class CallsRepository(
         if (newUid.isBlank() || newUid == SuperAdminPolicy.SUPER_ADMIN_UID || adminUids.contains(newUid)) {
             return Result.failure(SecurityException("ADMIN_PROTECTED_NO_CALL"))
         }
-        return runCatching {
+        return try {
             callsCollection.document(callId).update(
                 mapOf(
                     "participants" to FieldValue.arrayUnion(newUid),
@@ -268,11 +278,14 @@ class CallsRepository(
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(wrapCallError("addParticipant", e))
         }
     }
 
     suspend fun leaveOrEndCall(callId: String, uid: String, forceEndForAll: Boolean = false): Result<Unit> =
-        runCatching {
+        try {
             val docRef = callsCollection.document(callId)
             db.runTransaction { tx ->
                 val snap = tx.get(docRef)
@@ -296,6 +309,9 @@ class CallsRepository(
                 }
                 tx.update(docRef, updates)
             }.await()
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(wrapCallError("leaveOrEndCall", e))
         }
 
     fun observeCall(callId: String): Flow<CallSessionDoc?> = callbackFlow {
@@ -307,6 +323,7 @@ class CallsRepository(
         val reg: ListenerRegistration = callsCollection.document(callId)
             .addSnapshotListener { snap, error ->
                 if (error != null) {
+                    logCallError("observeCall($callId)", error)
                     trySend(null)
                     return@addSnapshotListener
                 }
@@ -364,7 +381,10 @@ class CallsRepository(
             .whereArrayContains("participants", currentUid)
             .whereEqualTo("status", CallSignalStatus.RINGING.wireValue)
             .addSnapshotListener { snap, error ->
-                if (error != null) return@addSnapshotListener
+                if (error != null) {
+                    logCallError("observeIncomingCalls.participants", error)
+                    return@addSnapshotListener
+                }
                 byParticipants.clear()
                 snap?.documents?.forEach { doc ->
                     mapCallDoc(doc)?.let { byParticipants[it.callId] = it }
@@ -378,7 +398,10 @@ class CallsRepository(
                 .whereEqualTo("scope", CallScope.TEAM.wireValue)
                 .whereEqualTo("status", CallSignalStatus.RINGING.wireValue)
                 .addSnapshotListener { snap, error ->
-                    if (error != null) return@addSnapshotListener
+                    if (error != null) {
+                        logCallError("observeIncomingCalls.team", error)
+                        return@addSnapshotListener
+                    }
                     byTeam.clear()
                     snap?.documents?.forEach { doc ->
                         mapCallDoc(doc)?.let { byTeam[it.callId] = it }
@@ -427,5 +450,42 @@ class CallsRepository(
             updatedAtMs = doc.getTimestamp("updatedAt")?.toDate()?.time ?: 0L,
             endedAtMs = doc.getTimestamp("endedAt")?.toDate()?.time ?: 0L
         )
+    }
+
+    private fun wrapCallError(op: String, error: Throwable): Throwable {
+        logCallError(op, error)
+        val detail = if (error is FirebaseFirestoreException) {
+            "FIRESTORE_${error.code.name}: ${error.message.orEmpty()}"
+        } else {
+            error.message?.takeIf(String::isNotBlank) ?: error::class.java.simpleName
+        }
+        return IllegalStateException("$op -> $detail", error)
+    }
+
+    private fun logCallError(tag: String, error: Throwable) {
+        if (error is FirebaseFirestoreException) {
+            Log.e(TAG, "$tag failed code=${error.code.name} msg=${error.message}", error)
+        } else {
+            Log.e(TAG, "$tag failed: ${error.message}", error)
+        }
+    }
+
+    companion object {
+        private const val TAG = "CallsRepository"
+
+        private fun resolveFirestoreInstance(context: Context): FirebaseFirestore {
+            val rawId = runCatching {
+                context.applicationContext.getString(R.string.firestore_database_id)
+            }.getOrDefault("").trim()
+            return if (rawId.isNotEmpty() && rawId != "(default)") {
+                runCatching { FirebaseFirestore.getInstance(rawId) }
+                    .getOrElse {
+                        Log.w(TAG, "Fallback to default Firestore after invalid db id='$rawId'", it)
+                        FirebaseFirestore.getInstance()
+                    }
+            } else {
+                FirebaseFirestore.getInstance()
+            }
+        }
     }
 }
