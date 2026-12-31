@@ -16,8 +16,10 @@ import com.google.firebase.firestore.ListenerRegistration
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.tasks.await
 import java.util.UUID
+import kotlin.coroutines.resume
 
 /**
  * Firestore signaling repository for `calls/{callId}`.
@@ -296,37 +298,40 @@ class CallsRepository(
     }
 
     suspend fun leaveOrEndCall(callId: String, uid: String, forceEndForAll: Boolean = false): Result<Unit> {
+        val docRef = callsCollection.document(callId)
         return try {
-            val docRef = callsCollection.document(callId)
-            val txTask = db.runTransaction { tx ->
-                val snap = tx.get(docRef)
-                if (!snap.exists()) return@runTransaction null
-                val rawMap = snap.get("participantStatus") as? Map<*, *> ?: emptyMap<Any?, Any?>()
-                val nextStatus = rawMap.entries.associate { (k, v) ->
-                    k.toString() to if (k.toString() == uid) "left" else v.toString()
+            suspendCancellableCoroutine<Unit> { cont ->
+                db.runTransaction { tx ->
+                    val snap = tx.get(docRef)
+                    if (!snap.exists()) return@runTransaction null
+                    val rawMap = snap.get("participantStatus") as? Map<*, *> ?: emptyMap<Any?, Any?>()
+                    val nextStatus = rawMap.entries.associate { (k, v) ->
+                        k.toString() to if (k.toString() == uid) "left" else v.toString()
+                    }
+                    val stillActiveCount = nextStatus.values.count {
+                        it.equals("joined", ignoreCase = true) || it.equals("accepted", ignoreCase = true)
+                    }
+                    val scope = CallScope.fromWire(snap.getString("scope"))
+                    val shouldEnd = forceEndForAll || scope == CallScope.DIRECT || stillActiveCount == 0
+                    val updates = mutableMapOf<String, Any>(
+                        "participantStatus.$uid" to "left",
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                    if (shouldEnd) {
+                        updates["status"] = CallSignalStatus.ENDED.wireValue
+                        updates["endedAt"] = FieldValue.serverTimestamp()
+                    }
+                    tx.update(docRef, updates)
+                    null
+                }.addOnSuccessListener {
+                    if (cont.isActive) cont.resume(Unit)
+                }.addOnFailureListener { e ->
+                    if (cont.isActive) cont.resumeWith(kotlin.Result.failure(e))
                 }
-                val stillActiveCount = nextStatus.values.count {
-                    it.equals("joined", ignoreCase = true) || it.equals("accepted", ignoreCase = true)
-                }
-                val scope = CallScope.fromWire(snap.getString("scope"))
-                val shouldEnd = forceEndForAll || scope == CallScope.DIRECT || stillActiveCount == 0
-                val updates = mutableMapOf<String, Any>(
-                    "participantStatus.$uid" to "left",
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                if (shouldEnd) {
-                    updates["status"] = CallSignalStatus.ENDED.wireValue
-                    updates["endedAt"] = FieldValue.serverTimestamp()
-                }
-                tx.update(docRef, updates)
-                null
             }
-            txTask.await()
-            val ok: Result<Unit> = Result.success(Unit)
-            ok
+            Result.success(Unit)
         } catch (e: Exception) {
-            val err: Result<Unit> = Result.failure(wrapCallError("leaveOrEndCall", e))
-            err
+            Result.failure(wrapCallError("leaveOrEndCall", e))
         }
     }
 
