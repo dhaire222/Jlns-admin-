@@ -10,12 +10,12 @@ plugins {
 
 android {
   namespace = "com.example"
-  compileSdk { version = release(37) { minorApiLevel = 0 } }
+  compileSdk = 35
 
   defaultConfig {
     applicationId = "com.aistudio.jlsntrack.kqrvmz"
     minSdk = 24
-    targetSdk = 37
+    targetSdk = 35
     versionCode = 1
     versionName = "1.0"
 
@@ -32,9 +32,9 @@ android {
 
     create("release") {
       storeFile = file(keystorePath)
-      storePassword = storePasswordEnv
+      if (!storePasswordEnv.isNullOrBlank()) storePassword = storePasswordEnv
       keyAlias = keyAliasEnv
-      keyPassword = keyPasswordEnv
+      if (!keyPasswordEnv.isNullOrBlank()) keyPassword = keyPasswordEnv
     }
     create("debugConfig") {
       storeFile = file("${rootDir}/debug.keystore")
@@ -55,7 +55,9 @@ android {
       isCrunchPngs = false
       isMinifyEnabled = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-      signingConfig = signingConfigs.getByName("release")
+      if (hasCompleteReleaseSigning) {
+        signingConfig = signingConfigs.getByName("release")
+      }
     }
     debug {
       signingConfig = if (hasCompleteReleaseSigning) {
