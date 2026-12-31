@@ -21,7 +21,7 @@ android {
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     buildConfigField("String", "AGORA_APP_ID", "\"f2415bc1ce7f4ab78a8001931fa9fec3\"")
-    buildConfigField("String", "TOKEN_SERVER_URL", "\"https://jlsn-agora-token.YOUR-SUBDOMAIN.workers.dev/token\"")
+    buildConfigField("String", "TOKEN_SERVER_URL", "\"https://jlns-admin.daiaareziouk86.workers.dev/token\"")
   }
 
   signingConfigs {
