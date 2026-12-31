@@ -50,12 +50,12 @@ class CallsRepository(
         receiverName: String,
         mode: CallMode,
         adminUids: Set<String>
-    ): Result<CallSessionDoc> {
+    ): kotlin.Result<CallSessionDoc> {
         if (callerId.isBlank() || receiverId.isBlank() || callerId == receiverId) {
-            return Result.failure(IllegalArgumentException("INVALID_PARTICIPANTS"))
+            return kotlin.Result.failure(IllegalArgumentException("INVALID_PARTICIPANTS"))
         }
         if (isProtectedAdmin(callerId, adminUids) || isProtectedAdmin(receiverId, adminUids)) {
-            return Result.failure(SecurityException("ADMIN_PROTECTED_NO_CALL"))
+            return kotlin.Result.failure(SecurityException("ADMIN_PROTECTED_NO_CALL"))
         }
         val callId = "call_${UUID.randomUUID().toString().replace("-", "").take(16)}"
         val channelName = AgoraCallConfig.buildChannelName("direct", callId)
@@ -81,7 +81,7 @@ class CallsRepository(
         )
         return try {
             callsCollection.document(callId).set(data).await()
-            Result.success(
+            kotlin.Result.success(
                 CallSessionDoc(
                     callId = callId,
                     scope = CallScope.DIRECT,
@@ -100,19 +100,19 @@ class CallsRepository(
                 )
             )
         } catch (e: Exception) {
-            Result.failure(wrapCallError("createDirectCall", e))
+            kotlin.Result.failure(wrapCallError("createDirectCall", e))
         }
     }
 
     suspend fun createGroupCall(
         callerId: String,
         callerName: String,
-        invitedMembers: List<Pair<String, String>>, // uid -> safeName
+        invitedMembers: List<Pair<String, String>>,
         mode: CallMode,
         adminUids: Set<String>
-    ): Result<CallSessionDoc> {
+    ): kotlin.Result<CallSessionDoc> {
         if (isProtectedAdmin(callerId, adminUids)) {
-            return Result.failure(SecurityException("ADMIN_PROTECTED_NO_CALL"))
+            return kotlin.Result.failure(SecurityException("ADMIN_PROTECTED_NO_CALL"))
         }
         val cleanInvited = invitedMembers
             .filter { (uid, _) ->
@@ -122,7 +122,7 @@ class CallsRepository(
             }
             .distinctBy { it.first }
         if (cleanInvited.size < 2) {
-            return Result.failure(IllegalArgumentException("GROUP_MIN_TWO_OTHERS"))
+            return kotlin.Result.failure(IllegalArgumentException("GROUP_MIN_TWO_OTHERS"))
         }
         val callId = "grp_${UUID.randomUUID().toString().replace("-", "").take(16)}"
         val channelName = AgoraCallConfig.buildChannelName("group", callId)
@@ -156,7 +156,7 @@ class CallsRepository(
         )
         return try {
             callsCollection.document(callId).set(data).await()
-            Result.success(
+            kotlin.Result.success(
                 CallSessionDoc(
                     callId = callId,
                     scope = CallScope.GROUP,
@@ -173,7 +173,7 @@ class CallsRepository(
                 )
             )
         } catch (e: Exception) {
-            Result.failure(wrapCallError("createGroupCall", e))
+            kotlin.Result.failure(wrapCallError("createGroupCall", e))
         }
     }
 
@@ -185,11 +185,13 @@ class CallsRepository(
         mode: CallMode,
         teamMemberUids: List<String>,
         adminUids: Set<String>
-    ): Result<CallSessionDoc> {
+    ): kotlin.Result<CallSessionDoc> {
         if (isProtectedAdmin(callerId, adminUids)) {
-            return Result.failure(SecurityException("ADMIN_PROTECTED_NO_CALL"))
+            return kotlin.Result.failure(SecurityException("ADMIN_PROTECTED_NO_CALL"))
         }
-        val cleanTeamId = teamId.trim().ifBlank { return Result.failure(IllegalArgumentException("EMPTY_TEAM_ID")) }
+        val cleanTeamId = teamId.trim().ifBlank {
+            return kotlin.Result.failure(IllegalArgumentException("EMPTY_TEAM_ID"))
+        }
         val filteredMembers = (listOf(callerId) + teamMemberUids)
             .filter { !isProtectedAdmin(it, adminUids) }
             .distinct()
@@ -222,7 +224,7 @@ class CallsRepository(
         )
         return try {
             callsCollection.document(callId).set(data).await()
-            Result.success(
+            kotlin.Result.success(
                 CallSessionDoc(
                     callId = callId,
                     scope = CallScope.TEAM,
@@ -241,44 +243,48 @@ class CallsRepository(
                 )
             )
         } catch (e: Exception) {
-            Result.failure(wrapCallError("createTeamCall", e))
+            kotlin.Result.failure(wrapCallError("createTeamCall", e))
         }
     }
 
-    suspend fun acceptCall(callId: String, uid: String, displayName: String): Result<Unit> = runCatching {
-        if (isProtectedAdmin(uid, emptySet())) {
-            throw SecurityException("ADMIN_PROTECTED_NO_CALL")
-        }
-        callsCollection.document(callId).update(
-            mapOf(
-                "status" to CallSignalStatus.ACCEPTED.wireValue,
-                "participantStatus.$uid" to "joined",
-                "participantNames.$uid" to displayName.take(80),
+    suspend fun acceptCall(callId: String, uid: String, displayName: String): kotlin.Result<Unit> =
+        kotlin.runCatching {
+            if (isProtectedAdmin(uid, emptySet())) {
+                throw SecurityException("ADMIN_PROTECTED_NO_CALL")
+            }
+            callsCollection.document(callId).update(
+                mapOf(
+                    "status" to CallSignalStatus.ACCEPTED.wireValue,
+                    "participantStatus.$uid" to "joined",
+                    "participantNames.$uid" to displayName.take(80),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Unit
+        }.recoverCatching { e -> throw wrapCallError("acceptCall", e) }
+
+    suspend fun rejectCall(callId: String, uid: String, isDirect: Boolean): kotlin.Result<Unit> =
+        kotlin.runCatching {
+            val updates = mutableMapOf<String, Any>(
+                "participantStatus.$uid" to "rejected",
                 "updatedAt" to FieldValue.serverTimestamp()
             )
-        ).await()
-    }.recoverCatching { e -> throw wrapCallError("acceptCall", e) }
-
-    suspend fun rejectCall(callId: String, uid: String, isDirect: Boolean): Result<Unit> = runCatching {
-        val updates = mutableMapOf<String, Any>(
-            "participantStatus.$uid" to "rejected",
-            "updatedAt" to FieldValue.serverTimestamp()
-        )
-        if (isDirect) {
-            updates["status"] = CallSignalStatus.REJECTED.wireValue
-            updates["endedAt"] = FieldValue.serverTimestamp()
-        }
-        callsCollection.document(callId).update(updates).await()
-    }.recoverCatching { e -> throw wrapCallError("rejectCall", e) }
+            if (isDirect) {
+                updates["status"] = CallSignalStatus.REJECTED.wireValue
+                updates["endedAt"] = FieldValue.serverTimestamp()
+            }
+            callsCollection.document(callId).update(updates).await()
+            Unit
+        }.recoverCatching { e -> throw wrapCallError("rejectCall", e) }
 
     suspend fun addParticipant(
         callId: String,
         newUid: String,
         newName: String,
         adminUids: Set<String>
-    ): Result<Unit> {
+    ): kotlin.Result<Unit> {
         if (isProtectedAdmin(newUid, adminUids)) {
-            return Result.failure(SecurityException("ADMIN_PROTECTED_NO_CALL"))
+            return kotlin.Result.failure(SecurityException("ADMIN_PROTECTED_NO_CALL"))
         }
         return try {
             callsCollection.document(callId).update(
@@ -289,9 +295,9 @@ class CallsRepository(
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
-            Result.success(Unit)
+            kotlin.Result.success(Unit)
         } catch (e: Exception) {
-            Result.failure(wrapCallError("addParticipant", e))
+            kotlin.Result.failure(wrapCallError("addParticipant", e))
         }
     }
 
@@ -299,8 +305,8 @@ class CallsRepository(
         callId: String,
         uid: String,
         forceEndForAll: Boolean = false
-    ) {
-        try {
+    ): kotlin.Result<Unit> {
+        return try {
             val docRef = callsCollection.document(callId)
             val snap = docRef.get().await()
             if (snap.exists()) {
@@ -323,8 +329,9 @@ class CallsRepository(
                 }
                 docRef.update(updates).await()
             }
+            kotlin.Result.success(Unit)
         } catch (e: Exception) {
-            wrapCallError("leaveOrEndCall", e)
+            kotlin.Result.failure(wrapCallError("leaveOrEndCall", e))
         }
     }
 
