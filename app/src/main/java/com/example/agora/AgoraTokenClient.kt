@@ -40,15 +40,6 @@ data class WorkerHealthStatus(
     val detail: String
 )
 
-/**
- * Fetches dynamic, short-lived (1-hour) Agora AccessToken2 ("007") RTC tokens from the
- * authoritative Cloudflare Worker (`POST BuildConfig.TOKEN_SERVER_URL`) authenticated via
- * Firebase ID Token (`Authorization: Bearer <idToken>`).
- *
- * - Tokens are NEVER stored persistently on disk or cached across calls.
- * - Retries once automatically with a force-refreshed Firebase ID Token on HTTP 401.
- * - Sanitizes server error responses so internal details or secrets are never surfaced in UI.
- */
 object AgoraTokenClient {
     private const val TAG = "AgoraTokenClient"
     private const val CONNECT_TIMEOUT_MS = 10_000
@@ -62,10 +53,6 @@ object AgoraTokenClient {
         runCatching { Log.w(TAG, message) }
     }
 
-    /**
-     * Checks the Cloudflare Worker `GET /health` endpoint (no auth, no secrets)
-     * so the call screen can distinguish Worker downtime/misconfig from token/auth failures.
-     */
     suspend fun checkWorkerHealth(): WorkerHealthStatus = withContext(Dispatchers.IO) {
         val healthUrl = AgoraCallConfig.workerHealthUrl()
         if (healthUrl.isNullOrBlank()) {
@@ -87,10 +74,18 @@ object AgoraTokenClient {
             val body = stream?.use { input ->
                 BufferedReader(InputStreamReader(input, Charsets.UTF_8)).readText()
             }.orEmpty()
-            val ok = code in 200..299 && runCatching { JSONObject(body).optBoolean("ok", true) }.getOrDefault(true)
+
+            if (code == 404 || code == 405) {
+                val detail = "health_endpoint_missing (HTTP $code)"
+                safeLogWarn("Worker health info: $detail")
+                return@withContext WorkerHealthStatus(reachable = true, ok = false, detail = detail)
+            }
+
+            val parsedJson = runCatching { JSONObject(body) }.getOrNull()
+            val ok = code in 200..299 && (parsedJson?.optBoolean("ok", true) ?: true)
             val status = if (ok) "worker=UP (HTTP $code)" else "worker=DOWN (HTTP $code)"
             if (!ok) safeLogWarn("Worker health check failed: $status")
-            WorkerHealthStatus(reachable = true, ok = ok, detail = status)
+            WorkerHealthStatus(reachable = code in 200..499, ok = ok, detail = status)
         } catch (e: IOException) {
             val detail = "worker=UNREACHABLE (${e::class.java.simpleName})"
             safeLogWarn("Worker health check failed: $detail")
@@ -135,6 +130,7 @@ object AgoraTokenClient {
                 "FirebaseAuth.currentUser == null"
             )
 
+        var activeToken: String
         val (firstToken, idTokenErr) = fetchIdToken(currentUser, forceRefresh = false)
         if (firstToken.isNullOrBlank()) {
             return@withContext TokenFetchResult.Failure(
@@ -142,23 +138,24 @@ object AgoraTokenClient {
                 "ID_TOKEN_ERROR: ${idTokenErr ?: "empty"}"
             )
         }
+        activeToken = firstToken
 
         val safeUid = agoraUid.coerceAtLeast(1)
         var lastResult = executeTokenRequest(
             endpointUrl = AgoraCallConfig.tokenServerUrl,
-            idToken = firstToken,
+            idToken = activeToken,
             channelName = cleanChannel,
             agoraUid = safeUid,
             role = safeRole
         )
 
-        // Retry once with a force-refreshed Firebase ID Token if the cached token expired (HTTP 401).
         if (lastResult is TokenFetchResult.Failure && lastResult.reason == TokenFetchError.NOT_AUTHENTICATED) {
             val (refreshedToken, refreshErr) = fetchIdToken(currentUser, forceRefresh = true)
             if (!refreshedToken.isNullOrBlank()) {
+                activeToken = refreshedToken
                 lastResult = executeTokenRequest(
                     endpointUrl = AgoraCallConfig.tokenServerUrl,
-                    idToken = refreshedToken,
+                    idToken = activeToken,
                     channelName = cleanChannel,
                     agoraUid = safeUid,
                     role = safeRole
@@ -171,12 +168,11 @@ object AgoraTokenClient {
             }
         }
 
-        // Bounded single retry for transient network / 5xx gateway errors (no infinite loop).
         if (lastResult is TokenFetchResult.Failure && isTransientFailure(lastResult)) {
             kotlinx.coroutines.delay(TRANSIENT_RETRY_DELAY_MS)
             lastResult = executeTokenRequest(
                 endpointUrl = AgoraCallConfig.tokenServerUrl,
-                idToken = firstToken,
+                idToken = activeToken,
                 channelName = cleanChannel,
                 agoraUid = safeUid,
                 role = safeRole
@@ -185,14 +181,9 @@ object AgoraTokenClient {
 
         if (lastResult is TokenFetchResult.Failure) {
             safeLogWarn("Token fetch failed: reason=${lastResult.reason} detail=${lastResult.detail}")
-            if (lastResult.reason in setOf(
-                    TokenFetchError.NETWORK_ERROR,
-                    TokenFetchError.SERVER_ERROR,
-                    TokenFetchError.INVALID_RESPONSE
-                )
-            ) {
+            if (lastResult.reason in setOf(TokenFetchError.NETWORK_ERROR, TokenFetchError.SERVER_ERROR)) {
                 val health = checkWorkerHealth()
-                val enriched = listOf(lastResult.detail, health.detail)
+                val enriched = listOf(lastResult.detail, "diag=${health.detail}")
                     .filter { it.isNotBlank() }
                     .joinToString(" | ")
                 lastResult = lastResult.copy(detail = enriched)
@@ -324,9 +315,6 @@ object AgoraTokenClient {
         )
     }
 
-    /**
-     * Extracts a sanitized diagnostic message (never exposing tokens/secrets/raw headers).
-     */
     private fun extractSafeErrorDetail(rawBody: String, statusCode: Int): String {
         val parsed = try {
             val obj = JSONObject(rawBody)
