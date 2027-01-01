@@ -35,13 +35,17 @@ data class AgoraCallState(
     val remoteAudioMuted: Set<Int> = emptySet(),
     val activeSpeakerUids: Set<Int> = emptySet(),
     val isWeakNetwork: Boolean = false,
-    val isMicMuted: Boolean = false,
+    val isMutedByUser: Boolean = false,
     val isVideoEnabled: Boolean = false,
     val isSpeakerEnabled: Boolean = true,
     val audioFocusPaused: Boolean = false,
     val lastErrorCode: Int = 0,
     val tokenExpiringSoon: Boolean = false
-)
+) {
+    /** Effective mic mute state combining manual user mute and system audio-focus pause. */
+    val isMicMuted: Boolean
+        get() = isMutedByUser || audioFocusPaused
+}
 
 /**
  * Production Agora RTC Engine manager for JLNS Track (1-on-1, Group, and Team calls).
@@ -55,23 +59,36 @@ data class AgoraCallState(
 class AgoraCallManager(private val appContext: Context) {
     private val context = appContext.applicationContext
     private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val engineLock = Any()
     private var focusRequest: AudioFocusRequest? = null
+
+    @Volatile
     private var engine: RtcEngine? = null
 
     private val _state = MutableStateFlow(AgoraCallState())
     val state: StateFlow<AgoraCallState> = _state.asStateFlow()
 
+    @Volatile
     private var audioModeChanged = false
 
     private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
         when (focusChange) {
             AudioManager.AUDIOFOCUS_LOSS,
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                engine?.muteLocalAudioStream(true)
-                _state.update { it.copy(isMicMuted = true, audioFocusPaused = true) }
+                _state.update { it.copy(audioFocusPaused = true) }
+                synchronized(engineLock) {
+                    engine?.muteLocalAudioStream(true)
+                }
             }
             AudioManager.AUDIOFOCUS_GAIN -> {
-                _state.update { it.copy(audioFocusPaused = false) }
+                var shouldMute = false
+                _state.update {
+                    shouldMute = it.isMutedByUser
+                    it.copy(audioFocusPaused = false)
+                }
+                synchronized(engineLock) {
+                    engine?.muteLocalAudioStream(shouldMute)
+                }
             }
         }
     }
@@ -164,10 +181,10 @@ class AgoraCallManager(private val appContext: Context) {
         }
     }
 
-    private fun ensureEngine(): RtcEngine? {
-        engine?.let { return it }
-        if (!AgoraCallConfig.isAppIdConfigured()) return null
-        return try {
+    private fun ensureEngine(): RtcEngine? = synchronized(engineLock) {
+        engine?.let { return@synchronized it }
+        if (!AgoraCallConfig.isAppIdConfigured()) return@synchronized null
+        return@synchronized try {
             val config = RtcEngineConfig().apply {
                 mContext = context
                 mAppId = AgoraCallConfig.appId
@@ -251,7 +268,7 @@ class AgoraCallManager(private val appContext: Context) {
         enableVideo: Boolean,
         speakerOn: Boolean = enableVideo
     ): Boolean {
-        val rtc = ensureEngine() ?: return false
+        ensureEngine() ?: return false
         requestProtectedAudioFocus()
 
         _state.update {
@@ -260,35 +277,48 @@ class AgoraCallManager(private val appContext: Context) {
                 localUid = agoraUid,
                 joinedChannel = channelName,
                 isVideoEnabled = enableVideo,
-                isMicMuted = false,
+                isMutedByUser = false,
+                audioFocusPaused = false,
                 isSpeakerEnabled = speakerOn,
                 lastErrorCode = 0,
                 tokenExpiringSoon = false
             )
         }
 
-        if (enableVideo) {
-            rtc.enableVideo()
-            rtc.startPreview()
-        } else {
-            rtc.disableVideo()
-        }
-        rtc.setEnableSpeakerphone(speakerOn)
-        rtc.muteLocalAudioStream(false)
-        rtc.muteLocalVideoStream(!enableVideo)
+        val code: Int? = synchronized(engineLock) {
+            val active = engine ?: return@synchronized null
+            if (enableVideo) {
+                active.enableVideo()
+                active.startPreview()
+            } else {
+                active.disableVideo()
+            }
+            active.setEnableSpeakerphone(speakerOn)
+            active.muteLocalAudioStream(false)
+            active.muteLocalVideoStream(!enableVideo)
 
-        val options = ChannelMediaOptions().apply {
-            channelProfile = Constants.CHANNEL_PROFILE_COMMUNICATION
-            clientRoleType = Constants.CLIENT_ROLE_BROADCASTER
-            autoSubscribeAudio = true
-            autoSubscribeVideo = true
-            publishMicrophoneTrack = true
-            publishCameraTrack = enableVideo
+            val options = ChannelMediaOptions().apply {
+                channelProfile = Constants.CHANNEL_PROFILE_COMMUNICATION
+                clientRoleType = Constants.CLIENT_ROLE_BROADCASTER
+                autoSubscribeAudio = true
+                autoSubscribeVideo = true
+                publishMicrophoneTrack = true
+                publishCameraTrack = enableVideo
+            }
+            active.joinChannel(token, channelName, agoraUid, options)
         }
-        val code = rtc.joinChannel(token, channelName, agoraUid, options)
-        if (code != 0) {
+        if (code == null || code != 0) {
+            synchronized(engineLock) {
+                runCatching { engine?.stopPreview() }
+            }
+            abandonProtectedAudioFocus()
             _state.update {
-                it.copy(connectionState = AgoraConnectionState.FAILED, lastErrorCode = code)
+                it.copy(
+                    connectionState = AgoraConnectionState.FAILED,
+                    isVideoEnabled = false,
+                    audioFocusPaused = false,
+                    lastErrorCode = code ?: -7
+                )
             }
             return false
         }
@@ -301,12 +331,14 @@ class AgoraCallManager(private val appContext: Context) {
     }
 
     fun setMicMuted(muted: Boolean) {
-        engine?.muteLocalAudioStream(muted)
+        var effectiveMuted = muted
         _state.update {
-            it.copy(
-                isMicMuted = muted,
-                audioFocusPaused = if (!muted) false else it.audioFocusPaused
-            )
+            val next = it.copy(isMutedByUser = muted)
+            effectiveMuted = next.isMicMuted
+            next
+        }
+        synchronized(engineLock) {
+            engine?.muteLocalAudioStream(effectiveMuted)
         }
     }
 
@@ -344,18 +376,26 @@ class AgoraCallManager(private val appContext: Context) {
     fun createRendererSurface(): SurfaceView = SurfaceView(context)
 
     fun leaveChannel() {
-        engine?.stopPreview()
-        engine?.leaveChannel()
+        synchronized(engineLock) {
+            runCatching { engine?.stopPreview() }
+            runCatching { engine?.leaveChannel() }
+        }
         abandonProtectedAudioFocus()
         _state.value = AgoraCallState()
     }
 
     fun release() {
-        leaveChannel()
-        engine?.let {
-            RtcEngine.destroy()
-            engine = null
+        synchronized(engineLock) {
+            val rtc = engine
+            runCatching { rtc?.stopPreview() }
+            runCatching { rtc?.leaveChannel() }
+            if (rtc != null) {
+                runCatching { RtcEngine.destroy() }
+                engine = null
+            }
         }
+        abandonProtectedAudioFocus()
+        _state.value = AgoraCallState()
     }
 
     companion object {
