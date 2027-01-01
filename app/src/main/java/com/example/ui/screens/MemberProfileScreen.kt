@@ -381,14 +381,16 @@ fun MemberProfileScreen(
                                         )
                                     }
                                 }
-                                if (isAthleteOrCoach && targetProfile.specialty.isNotBlank()) {
+                                if (com.example.data.RoleExperienceConfig.canViewTrainingSport(currentUserRole) &&
+                                    targetProfile.specialty.isNotBlank()
+                                ) {
                                     Surface(
                                         color = MaterialTheme.colorScheme.surfaceVariant,
                                         shape = RoundedCornerShape(999.dp),
                                         modifier = Modifier.testTag("member_profile_sport_badge")
                                     ) {
                                         Text(
-                                            text = strings.disciplineLabel(com.example.data.TrackDiscipline.fromKey(targetProfile.specialty)),
+                                            text = com.example.data.RoleExperienceConfig.trainingSportLabel(targetProfile.specialty, selectedLanguage),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             fontWeight = FontWeight.SemiBold,

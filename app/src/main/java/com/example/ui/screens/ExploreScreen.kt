@@ -87,6 +87,7 @@ fun ExploreScreen(
     onRecordProfileVisit: ((AthleteProfile) -> Unit)? = null,
     onOpenMemberProfile: ((AthleteProfile) -> Unit)? = null,
     closedTeamIds: Set<String> = emptySet(),
+    currentUserRole: com.example.data.JlsnRole = com.example.data.JlsnRole.MEMBER,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -127,7 +128,12 @@ fun ExploreScreen(
                     post.authorName.contains(q, ignoreCase = true) ||
                     post.location.contains(q, ignoreCase = true) ||
                     (post.statLabel?.contains(q, ignoreCase = true) == true)
-                notClosedTeam && matchesDiscipline && matchesRole && matchesActivity && matchesQuery
+                notClosedTeam &&
+                    !com.example.data.ImageUtils.isLegacyTrackPresetMedia(post.mediaPreset, post.photoBase64) &&
+                    matchesDiscipline &&
+                    matchesRole &&
+                    matchesActivity &&
+                    matchesQuery
             }
         }
     }
@@ -273,6 +279,7 @@ fun ExploreScreen(
                             val isFollowing = followingIds.contains(targetUid)
                             AthleteDirectoryCard(
                                 athlete = athlete,
+                                viewerRole = currentUserRole,
                                 isMe = isMe,
                                 isCoach = coachUids.contains(targetUid),
                                 isFollowing = isFollowing,
@@ -337,12 +344,31 @@ fun ExploreScreen(
                                     .clickable { focusedPost = post }
                                     .testTag("explore_grid_${post.id}")
                             ) {
-                                TrackMediaImage(
-                                    mediaPreset = post.mediaPreset,
-                                    photoBase64 = post.photoBase64,
-                                    contentDescription = post.caption,
-                                    modifier = Modifier.fillMaxSize()
-                                )
+                                if (!post.photoBase64.isNullOrBlank()) {
+                                    TrackMediaImage(
+                                        mediaPreset = post.mediaPreset,
+                                        photoBase64 = post.photoBase64,
+                                        contentDescription = post.caption,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(Color(0xFF161B24))
+                                            .padding(8.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = post.caption,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White.copy(alpha = 0.88f),
+                                            maxLines = 4,
+                                            overflow = TextOverflow.Ellipsis,
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
+                                }
                                 Surface(
                                     color = Color.Black.copy(alpha = 0.50f),
                                     shape = RoundedCornerShape(999.dp),
@@ -526,6 +552,7 @@ fun ExploreScreen(
 @Composable
 private fun AthleteDirectoryCard(
     athlete: AthleteProfile,
+    viewerRole: com.example.data.JlsnRole = com.example.data.JlsnRole.MEMBER,
     isMe: Boolean,
     isCoach: Boolean,
     isFollowing: Boolean,
@@ -535,7 +562,9 @@ private fun AthleteDirectoryCard(
     onOpenProfile: () -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
-    val discipline = remember(athlete.specialty) { TrackDiscipline.fromKey(athlete.specialty) }
+    val rbacStrings = remember(strings.language) { com.example.localization.rbacStringsFor(strings.language) }
+    val showSport = com.example.data.RoleExperienceConfig.canViewTrainingSport(viewerRole) && athlete.specialty.isNotBlank()
+    val targetRole = remember(athlete.role) { com.example.data.JlsnRole.fromKey(athlete.role) }
     val targetUid = athlete.userId.ifBlank { athlete.id }
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -572,9 +601,17 @@ private fun AthleteDirectoryCard(
             if (isCoach) {
                 Spacer(Modifier.height(3.dp))
                 CoachVerifiedBadge(label = strings.coachBadge)
+            } else if (showSport) {
+                Text(
+                    text = com.example.data.RoleExperienceConfig.trainingSportLabel(athlete.specialty, strings.language),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             } else {
                 Text(
-                    text = strings.disciplineLabel(discipline),
+                    text = rbacStrings.roleLabel(targetRole),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,

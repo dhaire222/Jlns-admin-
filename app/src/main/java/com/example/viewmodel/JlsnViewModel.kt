@@ -640,10 +640,78 @@ class JlsnViewModel(
         }
     }
 
-    fun deleteDirectMessage(conversationId: String, messageId: String) {
+    fun deleteDirectMessage(
+        conversationId: String,
+        messageId: String,
+        audioUrl: String? = null,
+        imageUrl: String? = null,
+        storagePath: String? = null
+    ) {
+        com.example.ui.components.ChatAudioPlayerManager.stopIfPlaying(messageId)
         viewModelScope.launch {
-            repository.deleteDirectMessage(conversationId, messageId)
+            repository.deleteDirectMessage(
+                conversationId = conversationId,
+                messageId = messageId,
+                audioUrl = audioUrl,
+                imageUrl = imageUrl,
+                storagePath = storagePath
+            ).onFailure { _toastMessage.value = it.localizedMessage ?: "Error" }
+        }
+    }
+
+    fun sendMediaDirectMessage(
+        otherUid: String,
+        otherName: String,
+        messageType: String,
+        previewLabel: String,
+        audioUrl: String? = null,
+        durationSec: Int = 0,
+        imageUrl: String? = null,
+        storagePath: String? = null,
+        viewLimit: String = "forever",
+        replyTo: com.example.data.MessageReplyRef? = null,
+        onDone: () -> Unit = {}
+    ) {
+        val convId = JlsnRepository.conversationIdFor(currentUserId, otherUid)
+        val knownToExist = (conversationsState.value as? UiState.Success)
+            ?.data
+            ?.any { it.id == convId } == true
+        viewModelScope.launch {
+            repository.sendMediaDirectMessage(
+                otherUid = otherUid,
+                otherName = otherName,
+                myProfile = currentAthleteProfile(),
+                messageType = messageType,
+                previewLabel = previewLabel,
+                conversationKnownToExist = knownToExist,
+                audioUrl = audioUrl,
+                durationSec = durationSec,
+                imageUrl = imageUrl,
+                storagePath = storagePath,
+                viewLimit = viewLimit,
+                replyTo = replyTo
+            )
+                .onSuccess { onDone() }
                 .onFailure { _toastMessage.value = it.localizedMessage ?: "Error" }
+        }
+    }
+
+    fun recordCameraImageView(
+        conversationId: String,
+        messageId: String,
+        onResult: (Boolean) -> Unit
+    ) {
+        if (currentUserId.isBlank()) {
+            onResult(false)
+            return
+        }
+        viewModelScope.launch {
+            repository.recordCameraImageView(conversationId, messageId, currentUserId)
+                .onSuccess { onResult(it) }
+                .onFailure {
+                    _toastMessage.value = it.localizedMessage ?: "Error"
+                    onResult(false)
+                }
         }
     }
 

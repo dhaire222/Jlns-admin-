@@ -106,11 +106,16 @@ fun CreatePostScreen(
         fontStyle: String,
         watchAlertUid: String?
     ) -> Unit)? = null,
+    currentUserRole: com.example.data.JlsnRole = com.example.data.JlsnRole.MEMBER,
     onValidationError: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
     val jpStrings = remember(strings.language) { com.example.localization.jlnsPlusStringsFor(strings.language) }
+    val rbacStrings = remember(strings.language) { com.example.localization.rbacStringsFor(strings.language) }
+    val publishConfig = remember(currentUserRole, strings.language) {
+        com.example.data.RoleExperienceConfig.publishConfigFor(currentUserRole, strings.language)
+    }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -118,8 +123,7 @@ fun CreatePostScreen(
     var caption by remember { mutableStateOf("") }
     var location by remember { mutableStateOf("") }
     var statLabel by remember { mutableStateOf("") }
-    var selectedDiscipline by remember { mutableStateOf(TrackDiscipline.SPRINT) }
-    var selectedPreset by remember { mutableStateOf(ImageUtils.PRESET_SPRINT) }
+    var selectedDiscipline by remember { mutableStateOf(TrackDiscipline.TRAINING) }
     var pickedBase64 by remember { mutableStateOf<String?>(null) }
     var isCompressing by remember { mutableStateOf(false) }
 
@@ -144,7 +148,6 @@ fun CreatePostScreen(
                 isCompressing = false
                 if (compressed != null) {
                     pickedBase64 = compressed
-                    selectedPreset = ImageUtils.PRESET_CUSTOM
                 } else {
                     onValidationError(strings.photoTooLargeError)
                 }
@@ -161,11 +164,36 @@ fun CreatePostScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Text(
-                text = strings.createTitle,
-                style = MaterialTheme.typography.headlineMedium,
-                color = MaterialTheme.colorScheme.onSurface
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = strings.createTitle,
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = publishConfig.heading,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                Surface(
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(999.dp)
+                ) {
+                    Text(
+                        text = rbacStrings.roleLabel(currentUserRole),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
 
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                 SegmentedButton(
@@ -186,144 +214,153 @@ fun CreatePostScreen(
                 }
             }
 
-            // Preview image
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(if (isStoryMode) 9f / 11f else 4f / 3f)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant),
-                contentAlignment = Alignment.Center
-            ) {
-                TrackMediaImage(
-                    mediaPreset = if (selectedPreset == ImageUtils.PRESET_CUSTOM) ImageUtils.PRESET_SPRINT else selectedPreset,
-                    photoBase64 = pickedBase64,
-                    contentDescription = strings.createTitle,
-                    modifier = Modifier.fillMaxSize()
-                )
-                if (isCompressing) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color.Black.copy(alpha = 0.45f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator(color = Color.White)
-                    }
-                }
-                if (!isStoryMode && statLabel.isNotBlank()) {
-                    Surface(
-                        color = Color(0xFF0E131D).copy(alpha = 0.85f),
-                        shape = RoundedCornerShape(999.dp),
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(12.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Filled.Timer, contentDescription = null, tint = Color(0xFFF5C451), modifier = Modifier.size(14.dp))
-                            Spacer(Modifier.width(5.dp))
-                            Text(statLabel.trim(), color = Color.White, style = MaterialTheme.typography.labelLarge)
-                        }
-                    }
-                }
-            }
-
-            OutlinedButton(
-                onClick = {
-                    photoPickerLauncher.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+            // User-selected photo preview only (no built-in track preset photos)
+            if (pickedBase64 != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(if (isStoryMode) 9f / 11f else 4f / 3f)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                    contentAlignment = Alignment.Center
+                ) {
+                    TrackMediaImage(
+                        mediaPreset = ImageUtils.PRESET_CUSTOM,
+                        photoBase64 = pickedBase64,
+                        contentDescription = strings.createTitle,
+                        modifier = Modifier.fillMaxSize()
                     )
-                },
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(50.dp)
-                    .testTag("pick_photo_button")
-            ) {
-                Icon(Icons.Filled.AddPhotoAlternate, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text(strings.pickFromGallery)
-            }
-
-            Text(
-                text = strings.orChooseTrackShot,
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(end = 4.dp)
-            ) {
-                items(ImageUtils.trackPresets) { preset ->
-                    val label = when (preset) {
-                        ImageUtils.PRESET_HURDLES -> strings.presetHurdles
-                        ImageUtils.PRESET_RELAY -> strings.presetRelay
-                        ImageUtils.PRESET_STADIUM -> strings.presetStadium
-                        else -> strings.presetSprint
-                    }
-                    val selected = selectedPreset == preset && pickedBase64 == null
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier
-                            .width(84.dp)
-                            .clickable {
-                                pickedBase64 = null
-                                selectedPreset = preset
-                            }
-                            .testTag("preset_$preset")
-                    ) {
+                    if (isCompressing) {
                         Box(
                             modifier = Modifier
-                                .size(78.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .border(
-                                    width = if (selected) 3.dp else 1.dp,
-                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                                    shape = RoundedCornerShape(12.dp)
-                                )
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.45f)),
+                            contentAlignment = Alignment.Center
                         ) {
-                            TrackMediaImage(
-                                mediaPreset = preset,
-                                photoBase64 = null,
-                                contentDescription = label,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                            if (selected) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(4.dp)
-                                        .size(20.dp)
-                                        .clip(RoundedCornerShape(99.dp))
-                                        .background(MaterialTheme.colorScheme.primary),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(Icons.Filled.Check, contentDescription = null, tint = Color.White, modifier = Modifier.size(13.dp))
-                                }
+                            CircularProgressIndicator(color = Color.White)
+                        }
+                    }
+                    if (!isStoryMode && publishConfig.showStatField && statLabel.isNotBlank()) {
+                        Surface(
+                            color = Color(0xFF0E131D).copy(alpha = 0.85f),
+                            shape = RoundedCornerShape(999.dp),
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Filled.Timer, contentDescription = null, tint = Color(0xFFF5C451), modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text(statLabel.trim(), color = Color.White, style = MaterialTheme.typography.labelLarge)
                             }
                         }
-                        Spacer(Modifier.height(4.dp))
-                        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface)
+                    }
+                }
+            } else {
+                Surface(
+                    onClick = {
+                        photoPickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(104.dp)
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp))
+                        .testTag("pick_photo_card")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        if (isCompressing) {
+                            CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(
+                                Icons.Filled.AddPhotoAlternate,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(26.dp)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                text = com.example.data.RoleExperienceConfig.ownPhotoPromptLabel(strings.language),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }
 
-            Text(
-                text = strings.disciplineLabel,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        photoPickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("pick_photo_button")
+                ) {
+                    Icon(Icons.Filled.AddPhotoAlternate, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(strings.pickFromGallery, maxLines = 1)
+                }
+                if (pickedBase64 != null) {
+                    OutlinedButton(
+                        onClick = { pickedBase64 = null },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.height(48.dp).testTag("remove_photo_button")
+                    ) {
+                        Text(com.example.data.RoleExperienceConfig.removePhotoLabel(strings.language), maxLines = 1)
+                    }
+                }
+            }
+
+            // Role-tailored quick chips
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(TrackDiscipline.entries) { discipline ->
+                items(publishConfig.quickTags) { tag ->
+                    val alreadyHas = caption.contains(tag)
                     FilterChip(
-                        selected = selectedDiscipline == discipline,
-                        onClick = { selectedDiscipline = discipline },
-                        label = { Text(strings.disciplineLabel(discipline)) }
+                        selected = alreadyHas,
+                        onClick = {
+                            if (!alreadyHas) {
+                                val next = if (caption.isBlank()) "#$tag " else "${caption.trimEnd()} #$tag"
+                                if (next.length <= if (isStoryMode) 180 else 600) caption = next
+                            }
+                        },
+                        label = { Text(tag) }
                     )
+                }
+            }
+
+            if (publishConfig.showDisciplineChips) {
+                Text(
+                    text = strings.disciplineLabel,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(TrackDiscipline.entries) { discipline ->
+                        FilterChip(
+                            selected = selectedDiscipline == discipline,
+                            onClick = { selectedDiscipline = discipline },
+                            label = { Text(strings.disciplineLabel(discipline)) }
+                        )
+                    }
                 }
             }
 
@@ -331,7 +368,7 @@ fun CreatePostScreen(
                 value = caption,
                 onValueChange = { if (it.length <= if (isStoryMode) 180 else 600) caption = it },
                 label = { Text(strings.captionLabel) },
-                placeholder = { Text(strings.captionPlaceholder) },
+                placeholder = { Text(publishConfig.captionHint) },
                 minLines = 2,
                 maxLines = 4,
                 shape = RoundedCornerShape(14.dp),
@@ -341,31 +378,35 @@ fun CreatePostScreen(
             )
 
             if (!isStoryMode) {
-                OutlinedTextField(
-                    value = location,
-                    onValueChange = { if (it.length <= 80) location = it },
-                    label = { Text(strings.locationLabel) },
-                    placeholder = { Text(strings.locationPlaceholder) },
-                    leadingIcon = { Icon(Icons.Filled.LocationOn, contentDescription = null) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("create_location_input")
-                )
+                if (publishConfig.showLocationField) {
+                    OutlinedTextField(
+                        value = location,
+                        onValueChange = { if (it.length <= 80) location = it },
+                        label = { Text(strings.locationLabel) },
+                        placeholder = { Text(strings.locationPlaceholder) },
+                        leadingIcon = { Icon(Icons.Filled.LocationOn, contentDescription = null) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("create_location_input")
+                    )
+                }
 
-                OutlinedTextField(
-                    value = statLabel,
-                    onValueChange = { if (it.length <= 40) statLabel = it },
-                    label = { Text(strings.statBadgeLabel) },
-                    placeholder = { Text(strings.statBadgePlaceholder) },
-                    leadingIcon = { Icon(Icons.Filled.Timer, contentDescription = null) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("create_stat_input")
-                )
+                if (publishConfig.showStatField) {
+                    OutlinedTextField(
+                        value = statLabel,
+                        onValueChange = { if (it.length <= 40) statLabel = it },
+                        label = { Text(publishConfig.statFieldLabel) },
+                        placeholder = { Text(publishConfig.statFieldHint) },
+                        leadingIcon = { Icon(Icons.Filled.Timer, contentDescription = null) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("create_stat_input")
+                    )
+                }
 
                 // JLNS ++ Profile-only post toggle
                 Surface(
@@ -465,7 +506,7 @@ fun CreatePostScreen(
 
             Button(
                 onClick = {
-                    val presetToSave = if (pickedBase64 != null) ImageUtils.PRESET_CUSTOM else selectedPreset
+                    val presetToSave = if (pickedBase64 != null) ImageUtils.PRESET_CUSTOM else ImageUtils.PRESET_TEXT_ONLY
                     if (caption.trim().isBlank() && pickedBase64 == null) {
                         onValidationError(strings.captionRequired)
                         return@Button
@@ -518,7 +559,6 @@ fun CreatePostScreen(
                     location = ""
                     statLabel = ""
                     pickedBase64 = null
-                    selectedPreset = ImageUtils.PRESET_SPRINT
                     profileOnly = false
                     priorityBoost = false
                     highlightsOnly = false

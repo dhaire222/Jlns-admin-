@@ -98,6 +98,7 @@ fun TeamQuickChatCard(
     var expanded by remember { mutableStateOf(false) }
     var replyTarget by remember { mutableStateOf<com.example.data.MessageReplyRef?>(null) }
     var actionTargetMsg by remember { mutableStateOf<TeamChatMessage?>(null) }
+    var deleteTargetMsg by remember { mutableStateOf<TeamChatMessage?>(null) }
     var showSearchBar by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var activeSearchIdx by remember { mutableIntStateOf(0) }
@@ -259,7 +260,8 @@ fun TeamQuickChatCard(
                         val senderProfile = athletesMap[msg.senderUid]
                         val isAuthorCoach = coachUids.contains(msg.senderUid)
                         val isAuthorAdmin = adminUids.contains(msg.senderUid)
-                        val canDelete = msg.senderUid == currentUserId || isVerifiedCoach
+                        val isMsgDeleted = msg.deletedForEveryone || deletedMsgIds.contains(msg.id)
+                        val canDelete = !isMsgDeleted && (msg.senderUid == currentUserId || isVerifiedCoach)
                         val decoded = remember(msg.text) { com.example.data.ReplyMessageCodec.decode(msg.text) }
                         val isHighlighted = highlightedMsgId == msg.id
                         var dragOffsetX by remember(msg.id) { mutableFloatStateOf(0f) }
@@ -268,7 +270,8 @@ fun TeamQuickChatCard(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .offset { IntOffset(dragOffsetX.roundToInt(), 0) }
-                                .pointerInput(msg.id) {
+                                .pointerInput(msg.id, isMsgDeleted) {
+                                    if (isMsgDeleted) return@pointerInput
                                     detectHorizontalDragGestures(
                                         onDragEnd = {
                                             if (kotlin.math.abs(dragOffsetX) >= 56f) {
@@ -296,7 +299,9 @@ fun TeamQuickChatCard(
                             )
                             Spacer(Modifier.width(8.dp))
                             Surface(
-                                color = if (msg.senderUid == currentUserId) {
+                                color = if (isMsgDeleted) {
+                                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)
+                                } else if (msg.senderUid == currentUserId) {
                                     MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
                                 } else {
                                     MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
@@ -313,7 +318,7 @@ fun TeamQuickChatCard(
                                     )
                                     .combinedClickable(
                                         onClick = {},
-                                        onLongClick = { actionTargetMsg = msg }
+                                        onLongClick = { if (!isMsgDeleted) actionTargetMsg = msg }
                                     )
                             ) {
                                 Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
@@ -329,7 +334,7 @@ fun TeamQuickChatCard(
                                         if (isAuthorCoach) {
                                             CoachVerifiedBadge(label = strings.coachBadge)
                                         }
-                                        if (pinnedMessage?.messageId == msg.id) {
+                                        if (!isMsgDeleted && pinnedMessage?.messageId == msg.id) {
                                             Icon(Icons.Filled.PushPin, contentDescription = cs.pinnedMessageTitle, tint = StadiumGold, modifier = Modifier.size(12.dp))
                                         }
                                         Text(
@@ -338,35 +343,48 @@ fun TeamQuickChatCard(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
-                                    decoded.replyTo?.let { replyRef ->
-                                        Spacer(Modifier.height(4.dp))
-                                        val isOrigDeleted = deletedMsgIds.contains(replyRef.messageId) || !existingIds.contains(replyRef.messageId)
-                                        com.example.ui.components.ReplyQuoteInsideBubble(
-                                            replyTo = replyRef,
-                                            isMine = msg.senderUid == currentUserId,
-                                            originalDeleted = isOrigDeleted,
-                                            strings = cs,
-                                            onTapQuote = {
-                                                expanded = true
-                                                highlightedMsgId = replyRef.messageId
-                                            }
+                                    if (isMsgDeleted) {
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(
+                                            text = cs.deletedForEveryoneText,
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontStyle = androidx.compose.ui.text.font.FontStyle.Italic
+                                            ),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    } else {
+                                        decoded.replyTo?.let { replyRef ->
+                                            Spacer(Modifier.height(4.dp))
+                                            val isOrigDeleted = deletedMsgIds.contains(replyRef.messageId) ||
+                                                messages.firstOrNull { it.id == replyRef.messageId }?.deletedForEveryone == true ||
+                                                !existingIds.contains(replyRef.messageId)
+                                            com.example.ui.components.ReplyQuoteInsideBubble(
+                                                replyTo = replyRef,
+                                                isMine = msg.senderUid == currentUserId,
+                                                originalDeleted = isOrigDeleted,
+                                                strings = cs,
+                                                onTapQuote = {
+                                                    expanded = true
+                                                    highlightedMsgId = replyRef.messageId
+                                                }
+                                            )
+                                        }
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(
+                                            text = decoded.bodyText,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurface
                                         )
                                     }
-                                    Spacer(Modifier.height(2.dp))
-                                    Text(
-                                        text = decoded.bodyText,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
                                 }
                             }
                             if (canDelete) {
                                 IconButton(
-                                    onClick = { onDeleteMessage(msg.id) }
+                                    onClick = { deleteTargetMsg = msg }
                                 ) {
                                     Icon(
                                         imageVector = Icons.Filled.Delete,
-                                        contentDescription = strings.deleteMessage,
+                                        contentDescription = cs.deleteForEveryoneTitle,
                                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(16.dp)
                                     )
@@ -442,7 +460,7 @@ fun TeamQuickChatCard(
             canDelete = canDelete,
             canReport = false,
             cancelLabel = strings.cancel,
-            deleteLabel = strings.deleteMessage,
+            deleteLabel = cs.deleteForEveryoneTitle,
             reportLabel = "",
             onReply = { replyTarget = buildReplyRef(target) },
             onTogglePin = {
@@ -461,9 +479,37 @@ fun TeamQuickChatCard(
                     )
                 }
             },
-            onDelete = { onDeleteMessage(target.id) },
+            onDelete = { deleteTargetMsg = target },
             onReport = {},
             onDismiss = { actionTargetMsg = null }
+        )
+    }
+
+    deleteTargetMsg?.let { target ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { deleteTargetMsg = null },
+            title = { Text(cs.deleteForEveryoneTitle, fontWeight = FontWeight.Bold) },
+            text = { Text(cs.deleteForEveryoneConfirmBody) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onDeleteMessage(target.id)
+                        deleteTargetMsg = null
+                    },
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                        containerColor = HeartRed,
+                        contentColor = androidx.compose.ui.graphics.Color.White
+                    ),
+                    modifier = Modifier.testTag("confirm_delete_team_msg_btn")
+                ) {
+                    Text(cs.deleteForEveryoneTitle, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteTargetMsg = null }) {
+                    Text(strings.cancel)
+                }
+            }
         )
     }
 }

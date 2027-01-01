@@ -8,7 +8,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
-import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -94,8 +93,8 @@ object NotificationHelper {
             )
         }
 
-        // Message channel strictly uses the device's default notification sound (no fixed app audio).
-        val defaultNotifSound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        // Message channel strictly uses the device's live default notification sound (no fixed app audio).
+        val defaultNotifSound = Settings.System.DEFAULT_NOTIFICATION_URI
         val notifAudioAttrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_NOTIFICATION)
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
@@ -157,14 +156,20 @@ object NotificationHelper {
         language: AppLanguage
     ): String {
         val type = messageType.trim().lowercase()
-        val text = rawText.trim()
+        val decoded = com.example.data.ReplyMessageCodec.decode(rawText).bodyText.trim()
+        val text = decoded.ifBlank { rawText.trim() }
         return when {
-            type == "audio" || type == "voice" || text.startsWith("[voice]", ignoreCase = true) -> when (language) {
+            type == "audio" || type == "voice" || text.startsWith("[voice]", ignoreCase = true) || text.startsWith("[JLNS_VOICE:") -> when (language) {
                 AppLanguage.AR -> "رسالة صوتية"
                 AppLanguage.FR -> "Message vocal"
                 AppLanguage.EN -> "Voice message"
             }
-            type == "image" || type == "photo" || text.startsWith("[image]", ignoreCase = true) -> when (language) {
+            type == "camera_image" -> when (language) {
+                AppLanguage.AR -> "صورة مباشرة"
+                AppLanguage.FR -> "Photo caméra"
+                AppLanguage.EN -> "Camera photo"
+            }
+            type == "image" || type == "photo" || text.startsWith("[image]", ignoreCase = true) || text.startsWith("[JLNS_MEDIA:") -> when (language) {
                 AppLanguage.AR -> "صورة"
                 AppLanguage.FR -> "Photo"
                 AppLanguage.EN -> "Photo"
@@ -196,6 +201,15 @@ object NotificationHelper {
         }
         notifiedMessageKeys.add(dedupKey)
         return true
+    }
+
+    fun cancelMessageNotification(context: Context, conversationId: String, senderUid: String) {
+        val key = conversationId.ifBlank { senderUid }
+        if (key.isBlank()) return
+        val appCtx = context.applicationContext ?: context
+        runCatching {
+            NotificationManagerCompat.from(appCtx).cancel(key.hashCode())
+        }
     }
 
     fun showDirectMessageNotification(
@@ -230,8 +244,7 @@ object NotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        // Do NOT force any custom raw sound here: strictly use the user's device notification sound.
-        val defaultSound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        // Do NOT force any custom raw sound here: strictly follow the user's device notification sound.
         val notification = NotificationCompat.Builder(appCtx, CHANNEL_TEAM_CHAT)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)
@@ -241,7 +254,7 @@ object NotificationHelper {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
-            .setSound(defaultSound)
+            .setSound(Settings.System.DEFAULT_NOTIFICATION_URI)
             .setDefaults(NotificationCompat.DEFAULT_VIBRATE or NotificationCompat.DEFAULT_LIGHTS)
             .build()
 
@@ -379,9 +392,14 @@ fun JlsnMessageNotificationWatcher(
         }
     }
 
-    LaunchedEffect(showMessages, activeChatPeerUid) {
+    LaunchedEffect(showMessages, activeChatPeerUid, currentUserId) {
         ActiveChatTracker.isMessagesScreenOpen = showMessages
         ActiveChatTracker.activePeerUid = activeChatPeerUid
+        val peer = activeChatPeerUid?.trim().orEmpty()
+        if (showMessages && peer.isNotBlank() && currentUserId.isNotBlank()) {
+            val convId = com.example.data.JlsnRepository.conversationIdFor(currentUserId, peer)
+            NotificationHelper.cancelMessageNotification(context, convId, peer)
+        }
     }
 
     val seenSnapshots = remember(currentUserId) { mutableMapOf<String, String>() }
@@ -412,10 +430,11 @@ fun JlsnMessageNotificationWatcher(
             if (ActiveChatTracker.isViewingPeerInForeground(senderUid)) return@forEach
 
             val senderName = conv.participantNames[senderUid].orEmpty().ifBlank { "JLSN Member" }
+            val decodedBody = com.example.data.ReplyMessageCodec.decode(conv.lastMessage).bodyText.trim()
             val inferredType = when {
-                conv.lastMessage.startsWith("[voice]", ignoreCase = true) -> "audio"
-                conv.lastMessage.startsWith("[image]", ignoreCase = true) -> "image"
-                conv.lastMessage.contains("Reel", ignoreCase = true) && conv.lastMessage.length <= 24 -> "reel"
+                decodedBody.startsWith("[voice]", ignoreCase = true) || decodedBody.startsWith("[JLNS_VOICE:") -> "audio"
+                decodedBody.startsWith("[image]", ignoreCase = true) || decodedBody.startsWith("[JLNS_MEDIA:") -> "image"
+                decodedBody.contains("Reel", ignoreCase = true) && decodedBody.length <= 24 -> "reel"
                 else -> "text"
             }
             NotificationHelper.showDirectMessageNotification(
@@ -423,7 +442,7 @@ fun JlsnMessageNotificationWatcher(
                 conversationId = conv.id,
                 senderUid = senderUid,
                 senderName = senderName,
-                messageText = conv.lastMessage,
+                messageText = decodedBody.ifBlank { conv.lastMessage },
                 messageType = inferredType,
                 dedupKey = "${conv.id}|$sig",
                 language = selectedLanguage

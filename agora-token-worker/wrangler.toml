@@ -1,10 +1,15 @@
-name = "jlsn-agora-token"
+name = "jlns-admin"
 main = "worker.ts"
 compatibility_date = "2025-01-01"
 
+# Public Firebase Project ID (not a secret)
+[vars]
+FIREBASE_PROJECT_ID = "gen-lang-client-0530581886"
+
 # IMPORTANT:
-# Do NOT put AGORA_APP_ID, AGORA_APP_CERTIFICATE, or secrets in this file.
-# Set them securely via Wrangler secrets:
+# Do NOT put AGORA_APP_CERTIFICATE in this file.
+# Set secrets securely via Wrangler:
 #   npx wrangler secret put AGORA_APP_ID
+#   # Enter: f2415bc1ce7f4ab78a8001931fa9fec3
 #   npx wrangler secret put AGORA_APP_CERTIFICATE
-#   npx wrangler secret put FIREBASE_PROJECT_ID
+#   # Enter your Agora Primary Certificate from Agora Console

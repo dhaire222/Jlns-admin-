@@ -1,13 +1,16 @@
 /**
- * JLNS Track — Free Cloudflare Worker for Agora RTC AccessToken2 ("007")
+ * JLNS Track — Authoritative Cloudflare Worker for Agora RTC AccessToken2 ("007")
+ *
+ * Deployed URL: https://jlns-admin.daiaareziouk86.workers.dev/token
+ * Firebase Project ID: gen-lang-client-0530581886
  *
  * Security Rules:
- * - AGORA_APP_ID and AGORA_APP_CERTIFICATE are read strictly from Worker Secrets (env).
+ * - AGORA_APP_ID, AGORA_APP_CERTIFICATE, and FIREBASE_PROJECT_ID are read from Worker Secrets (env).
  * - NEVER hardcode or commit AGORA_APP_CERTIFICATE in source code or Android client.
  * - Requires a valid Firebase Auth ID Token in Authorization: Bearer <idToken>.
- * - Verifies RS256 signature against Google's official Firebase Secure Token JWKS.
- * - Validates channelName, numeric uid, and role before minting a 1-hour (3600s) token.
- * - Zero recording privileges are ever enabled.
+ * - Verifies RS256 signature against Google's official Firebase Secure Token JWKS (with rotation retry).
+ * - Validates channelName, numeric uid, and role before minting a fresh 1-hour (3600s) token.
+ * - Never persists tokens (Cache-Control: no-store) and never enables recording privileges.
  */
 
 export interface Env {
@@ -177,9 +180,9 @@ async function buildAgoraRtcToken007(params: {
   };
 }
 
-async function fetchFirebaseJwks(): Promise<JwkKey[]> {
+async function fetchFirebaseJwks(forceRefresh = false): Promise<JwkKey[]> {
   const now = Date.now();
-  if (cachedJwks && cachedJwks.expiresAt > now) {
+  if (!forceRefresh && cachedJwks && cachedJwks.expiresAt > now) {
     return cachedJwks.keys;
   }
   const resp = await fetch(JWKS_URL);
@@ -222,8 +225,13 @@ async function verifyFirebaseIdToken(
     if (!payload.exp || payload.exp <= nowSec) return null;
     if (!payload.iat || payload.iat > nowSec + 300) return null;
 
-    const keys = await fetchFirebaseJwks();
-    const jwk = keys.find((k) => k.kid === header.kid);
+    let keys = await fetchFirebaseJwks(false);
+    let jwk = keys.find((k) => k.kid === header.kid);
+    // Retry once with fresh JWKS in case Google rotated signing keys during cache window.
+    if (!jwk) {
+      keys = await fetchFirebaseJwks(true);
+      jwk = keys.find((k) => k.kid === header.kid);
+    }
     if (!jwk) return null;
 
     const publicKey = await crypto.subtle.importKey(
@@ -261,7 +269,7 @@ function buildCorsHeaders(request: Request, env: Env): Record<string, string> {
   if (!allowed.includes(origin)) return {};
   return {
     "Access-Control-Allow-Origin": origin,
-    "Access-Control-Allow-Methods": "POST, OPTIONS",
+    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type, Authorization",
     "Vary": "Origin",
   };
@@ -282,37 +290,50 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const cors = buildCorsHeaders(request, env);
     const url = new URL(request.url);
+    const pathname = url.pathname.replace(/\/+$/, "") || "/";
 
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: cors });
     }
 
-    if (url.pathname === "/health") {
-      return jsonResponse({ ok: true, service: "jlns-agora-token" }, 200, cors);
-    }
-
-    if (url.pathname !== "/token" || request.method !== "POST") {
-      return jsonResponse({ error: "Not found" }, 404, cors);
-    }
-
-    // Fail closed if required secrets are missing.
-    if (!env.AGORA_APP_ID || !env.AGORA_APP_CERTIFICATE || !env.FIREBASE_PROJECT_ID) {
+    if ((pathname === "/" || pathname === "/health") && request.method === "GET") {
       return jsonResponse(
-        { error: "SERVER_MISCONFIGURED: Missing required Worker secrets." },
-        503,
+        {
+          ok: true,
+          service: "jlns-admin-agora-token",
+          endpoint: "POST /token",
+        },
+        200,
         cors
       );
     }
 
-    // Require Firebase Auth ID Token
+    if (pathname !== "/token") {
+      return jsonResponse({ error: "NOT_FOUND" }, 404, cors);
+    }
+
+    if (request.method !== "POST") {
+      return jsonResponse(
+        { error: "METHOD_NOT_ALLOWED", expected: "POST" },
+        405,
+        { ...cors, Allow: "POST, OPTIONS" }
+      );
+    }
+
+    // Fail closed if required secrets are missing.
+    if (!env.AGORA_APP_ID || !env.AGORA_APP_CERTIFICATE || !env.FIREBASE_PROJECT_ID) {
+      return jsonResponse({ error: "SERVER_MISCONFIGURED" }, 503, cors);
+    }
+
+    // Require Firebase Auth ID Token.
     const authHeader = request.headers.get("Authorization") || "";
     const match = authHeader.match(/^Bearer\s+(.+)$/i);
     if (!match) {
-      return jsonResponse({ error: "UNAUTHENTICATED: Missing Bearer token." }, 401, cors);
+      return jsonResponse({ error: "UNAUTHENTICATED" }, 401, cors);
     }
     const verifiedUser = await verifyFirebaseIdToken(match[1].trim(), env.FIREBASE_PROJECT_ID);
     if (!verifiedUser) {
-      return jsonResponse({ error: "UNAUTHENTICATED: Invalid or expired Firebase token." }, 401, cors);
+      return jsonResponse({ error: "UNAUTHENTICATED" }, 401, cors);
     }
 
     // Exclusive admin protection: jlns-admin is prohibited from calls.

@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,7 +29,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.AlternateEmail
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.DirectionsRun
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Female
@@ -74,6 +74,9 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -89,8 +92,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.credentials.CredentialManager
-import coil.compose.AsyncImage
-import coil.request.ImageRequest
 import com.example.R
 import com.example.data.AUTH_ERROR_EMAIL_IN_USE
 import com.example.data.AUTH_ERROR_INVALID_CREDENTIALS
@@ -125,8 +126,6 @@ import com.example.ui.theme.HeartRed
 import com.example.ui.theme.LaneTeal
 import com.example.ui.theme.StadiumGold
 import com.example.ui.theme.StadiumGoldBright
-import com.example.ui.theme.StoryGradientEnd
-import com.example.ui.theme.StoryGradientStart
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.delay
 
@@ -326,19 +325,6 @@ fun AuthScreen(
         }
     }
 
-    val previewPainter = if (LocalInspectionMode.current) {
-        painterResource(R.drawable.img_stadium_hero_1798292691634)
-    } else null
-
-    val heroRequest = remember(context) {
-        ImageRequest.Builder(context)
-            .data(R.drawable.img_stadium_hero_1798292691634)
-            .size(1080, 1920)
-            .crossfade(false)
-            .allowRgb565(true)
-            .build()
-    }
-
     val fieldColors = OutlinedTextFieldDefaults.colors(
         focusedBorderColor = AuthAccentOrange,
         unfocusedBorderColor = AuthBorder,
@@ -358,29 +344,54 @@ fun AuthScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(AuthDarkBg)
-    ) {
-        AsyncImage(
-            model = heroRequest,
-            contentDescription = strings.teamBadge,
-            placeholder = previewPainter,
-            error = previewPainter,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
-        )
-
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        0.0f to AuthDarkBg.copy(alpha = 0.74f),
-                        0.38f to AuthDarkBg.copy(alpha = 0.66f),
-                        0.70f to AuthDarkBg.copy(alpha = 0.94f),
-                        1.0f to AuthDarkBg.copy(alpha = 0.99f)
+            .background(
+                Brush.verticalGradient(
+                    0.0f to Color(0xFF0F1115),
+                    0.45f to Color(0xFF12161E),
+                    1.0f to Color(0xFF181B22)
+                )
+            )
+            .drawBehind {
+                // Subtle ambient orange glow behind upper brand header
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color(0xFFFF6B2C).copy(alpha = 0.11f),
+                            Color(0xFFFF6B2C).copy(alpha = 0.03f),
+                            Color.Transparent
+                        ),
+                        center = Offset(size.width * 0.50f, size.height * 0.16f),
+                        radius = size.maxDimension * 0.42f
+                    ),
+                    center = Offset(size.width * 0.50f, size.height * 0.16f),
+                    radius = size.maxDimension * 0.42f
+                )
+                // Subtle deep slate-blue ambient counter-glow for depth
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color(0xFF1F385C).copy(alpha = 0.18f),
+                            Color.Transparent
+                        ),
+                        center = Offset(size.width * 0.85f, size.height * 0.82f),
+                        radius = size.maxDimension * 0.48f
+                    ),
+                    center = Offset(size.width * 0.85f, size.height * 0.82f),
+                    radius = size.maxDimension * 0.48f
+                )
+                // Quiet dark edge vignette
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            Color(0xFF090B0E).copy(alpha = 0.42f)
+                        ),
+                        center = Offset(size.width * 0.5f, size.height * 0.42f),
+                        radius = size.maxDimension * 0.72f
                     )
                 )
-        )
+            }
+    ) {
 
         Column(
             modifier = Modifier
@@ -399,11 +410,11 @@ fun AuthScreen(
                 Box {
                     Surface(
                         onClick = { showLanguageMenu = true },
-                        color = AuthCardBg.copy(alpha = 0.92f),
+                        color = AuthCardBg.copy(alpha = 0.94f),
                         shape = RoundedCornerShape(999.dp),
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
-                            .border(1.dp, AuthBorder, RoundedCornerShape(999.dp))
+                            .border(1.dp, Color(0xFF2D3340), RoundedCornerShape(999.dp))
                             .testTag("auth_language_switcher_btn")
                     ) {
                         Row(
@@ -484,16 +495,23 @@ fun AuthScreen(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(52.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(Brush.linearGradient(listOf(StoryGradientStart, StoryGradientEnd))),
+                            .size(54.dp)
+                            .shadow(
+                                elevation = 10.dp,
+                                shape = RoundedCornerShape(15.dp),
+                                ambientColor = AuthAccentOrange.copy(alpha = 0.25f),
+                                spotColor = Color.Black.copy(alpha = 0.6f)
+                            )
+                            .clip(RoundedCornerShape(15.dp))
+                            .background(Color(0xFF121A26))
+                            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(15.dp)),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.DirectionsRun,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(30.dp)
+                        Image(
+                            painter = painterResource(R.drawable.ic_jlsn_icon_fg_1798292690196),
+                            contentDescription = strings.appTitle,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
                         )
                     }
                     Column {

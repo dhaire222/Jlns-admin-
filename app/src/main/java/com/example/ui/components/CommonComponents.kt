@@ -121,25 +121,34 @@ fun TrackMediaImage(
     contentScale: ContentScale = ContentScale.Crop
 ) {
     val context = LocalContext.current
-    val fallbackRes = remember(mediaPreset) { ImageUtils.drawableForPreset(mediaPreset) }
     val decodedBytes = remember(photoBase64) { ImageUtils.decodeBase64Bytes(photoBase64) }
-    val previewPainter = if (LocalInspectionMode.current) painterResource(fallbackRes) else null
-    val request = remember(context, decodedBytes, fallbackRes) {
-        ImageRequest.Builder(context)
-            .data(decodedBytes ?: fallbackRes)
-            .crossfade(true)
-            .allowRgb565(true)
-            .build()
+    if (decodedBytes != null) {
+        val request = remember(context, decodedBytes) {
+            ImageRequest.Builder(context)
+                .data(decodedBytes)
+                .crossfade(true)
+                .allowRgb565(true)
+                .build()
+        }
+        AsyncImage(
+            model = request,
+            contentDescription = contentDescription,
+            contentScale = contentScale,
+            modifier = modifier
+        )
+    } else {
+        // Never substitute built-in track preset shots when no user media is attached.
+        Box(
+            modifier = modifier.background(
+                Brush.linearGradient(
+                    listOf(
+                        Color(0xFF141820),
+                        Color(0xFF1B212C)
+                    )
+                )
+            )
+        )
     }
-
-    AsyncImage(
-        model = request,
-        contentDescription = contentDescription,
-        placeholder = previewPainter,
-        error = previewPainter,
-        contentScale = contentScale,
-        modifier = modifier
-    )
 }
 
 @Composable

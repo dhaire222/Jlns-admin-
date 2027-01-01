@@ -299,7 +299,7 @@ fun stringsFor(language: AppLanguage): AppStrings = when (language) {
     AppLanguage.AR -> AppStrings(
         language = AppLanguage.AR,
         appTitle = "JLSN TRACK",
-        teamBadge = "فريق JLSN لألعاب القوى",
+        teamBadge = "منصة رياضية واجتماعية للجميع",
         signInTagline = "المساحة الاجتماعية لفريق JLSN",
         signInSubtagline = "شارك لقطات السباقات، أرقامك القياسية، قصص التدريب وتجمع الفريق في مكان واحد.",
         signInWithGoogle = "تسجيل الدخول عبر Google",
@@ -522,7 +522,7 @@ fun stringsFor(language: AppLanguage): AppStrings = when (language) {
     AppLanguage.EN -> AppStrings(
         language = AppLanguage.EN,
         appTitle = "JLSN TRACK",
-        teamBadge = "Team JLSN Athletics",
+        teamBadge = "Sports & Social Platform for Everyone",
         signInTagline = "The Social Home of Team JLSN",
         signInSubtagline = "Share race day moments, personal bests, training stories, and club updates in one place.",
         signInWithGoogle = "Sign in with Google",
@@ -745,7 +745,7 @@ fun stringsFor(language: AppLanguage): AppStrings = when (language) {
     AppLanguage.FR -> AppStrings(
         language = AppLanguage.FR,
         appTitle = "JLSN TRACK",
-        teamBadge = "Club d'Athlétisme JLSN",
+        teamBadge = "Plateforme sportive et sociale pour tous",
         signInTagline = "L'espace social de l'équipe JLSN",
         signInSubtagline = "Partagez vos courses, records personnels, stories d'entraînement et actualités du club.",
         signInWithGoogle = "Se connecter avec Google",

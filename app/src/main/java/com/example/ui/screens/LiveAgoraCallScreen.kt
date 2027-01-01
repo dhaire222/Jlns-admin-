@@ -207,6 +207,8 @@ fun LiveAgoraCallScreen(
     var joinAttempt by remember { mutableIntStateOf(0) }
     var isFrontCamera by remember { mutableStateOf(true) }
     var elapsedSec by remember { mutableLongStateOf(0L) }
+    var activeTokenExpiresInSec by remember { mutableIntStateOf(0) }
+    var tokenGenerationNonce by remember { mutableIntStateOf(0) }
     var showAddParticipantDialog by remember { mutableStateOf(false) }
 
     val handleHangUp: () -> Unit = {
@@ -246,6 +248,8 @@ fun LiveAgoraCallScreen(
         when (val tokenRes = AgoraTokenClient.fetchRtcToken(activeChannelName, localAgoraUid, "publisher")) {
             is TokenFetchResult.Success -> {
                 isFetchingToken = false
+                activeTokenExpiresInSec = tokenRes.data.expiresInSeconds
+                tokenGenerationNonce += 1
                 val joined = manager.joinChannel(
                     token = tokenRes.data.token,
                     channelName = activeChannelName,
@@ -269,11 +273,32 @@ fun LiveAgoraCallScreen(
         }
     }
 
-    // Automatic token renewal if Agora warns token is about to expire
+    // Automatic token renewal if Agora warns token is about to expire (onTokenPrivilegeWillExpire)
     LaunchedEffect(agoraState.tokenExpiringSoon) {
         if (!agoraState.tokenExpiringSoon) return@LaunchedEffect
         when (val refreshed = AgoraTokenClient.fetchRtcToken(activeChannelName, localAgoraUid, "publisher")) {
-            is TokenFetchResult.Success -> manager.renewToken(refreshed.data.token)
+            is TokenFetchResult.Success -> {
+                manager.renewToken(refreshed.data.token)
+                activeTokenExpiresInSec = refreshed.data.expiresInSeconds
+                tokenGenerationNonce += 1
+            }
+            else -> Unit
+        }
+    }
+
+    // Proactive renewal timer based on server-returned expiresIn (120s before expiry)
+    LaunchedEffect(agoraState.connectionState, activeTokenExpiresInSec, tokenGenerationNonce) {
+        if (agoraState.connectionState != AgoraConnectionState.CONNECTED || activeTokenExpiresInSec <= 0) {
+            return@LaunchedEffect
+        }
+        val renewDelayMs = ((activeTokenExpiresInSec - 120).coerceAtLeast(30)) * 1000L
+        delay(renewDelayMs)
+        when (val refreshed = AgoraTokenClient.fetchRtcToken(activeChannelName, localAgoraUid, "publisher")) {
+            is TokenFetchResult.Success -> {
+                manager.renewToken(refreshed.data.token)
+                activeTokenExpiresInSec = refreshed.data.expiresInSeconds
+                tokenGenerationNonce += 1
+            }
             else -> Unit
         }
     }

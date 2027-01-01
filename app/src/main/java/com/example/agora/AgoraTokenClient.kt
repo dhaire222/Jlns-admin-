@@ -6,6 +6,7 @@ import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.BufferedReader
+import java.io.IOException
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
@@ -33,10 +34,20 @@ enum class TokenFetchError {
 }
 
 /**
- * Fetches short-lived (1-hour) Agora AccessToken2 ("007") tokens from the external HTTPS
- * token server (Cloudflare Worker or equivalent), authenticated with the caller's Firebase ID Token.
+ * Fetches dynamic, short-lived (1-hour) Agora AccessToken2 ("007") RTC tokens from the
+ * authoritative Cloudflare Worker (`POST BuildConfig.TOKEN_SERVER_URL`) authenticated via
+ * Firebase ID Token (`Authorization: Bearer <idToken>`).
+ *
+ * - Tokens are NEVER stored persistently on disk or cached across calls.
+ * - Retries once automatically with a force-refreshed Firebase ID Token on HTTP 401.
+ * - Sanitizes server error responses so internal details or secrets are never surfaced in UI.
  */
 object AgoraTokenClient {
+    private const val CONNECT_TIMEOUT_MS = 10_000
+    private const val READ_TIMEOUT_MS = 12_000
+    private const val DEFAULT_EXPIRES_IN_SECONDS = 3600
+    private const val MIN_EXPIRES_IN_SECONDS = 60
+
     suspend fun fetchRtcToken(
         channelName: String,
         agoraUid: Int,
@@ -45,38 +56,79 @@ object AgoraTokenClient {
         if (!AgoraCallConfig.isTokenServerConfigured()) {
             return@withContext TokenFetchResult.Failure(
                 TokenFetchError.SERVER_NOT_CONFIGURED,
-                "TOKEN_SERVER_URL is not configured yet."
+                "SERVER_NOT_CONFIGURED"
             )
         }
 
+        val cleanChannel = channelName.trim()
+        if (cleanChannel.length !in 3..64) {
+            return@withContext TokenFetchResult.Failure(
+                TokenFetchError.INVALID_RESPONSE,
+                "INVALID_CHANNEL_NAME"
+            )
+        }
+
+        val safeRole = if (role.equals("subscriber", ignoreCase = true)) "subscriber" else "publisher"
         val currentUser = FirebaseAuth.getInstance().currentUser
             ?: return@withContext TokenFetchResult.Failure(
                 TokenFetchError.NOT_AUTHENTICATED,
-                "Missing signed-in Firebase user."
+                "NOT_AUTHENTICATED"
             )
 
-        val idToken = try {
-            currentUser.getIdToken(false).await().token.orEmpty()
-        } catch (e: Exception) {
-            return@withContext TokenFetchResult.Failure(
+        val firstToken = fetchIdToken(currentUser, forceRefresh = false)
+            ?: return@withContext TokenFetchResult.Failure(
                 TokenFetchError.NOT_AUTHENTICATED,
-                e.localizedMessage.orEmpty()
+                "TOKEN_UNAVAILABLE"
             )
-        }
-        if (idToken.isBlank()) {
-            return@withContext TokenFetchResult.Failure(
-                TokenFetchError.NOT_AUTHENTICATED,
-                "Empty Firebase ID token."
-            )
+
+        val firstAttempt = executeTokenRequest(
+            endpointUrl = AgoraCallConfig.tokenServerUrl,
+            idToken = firstToken,
+            channelName = cleanChannel,
+            agoraUid = agoraUid.coerceAtLeast(1),
+            role = safeRole
+        )
+
+        // Retry once with a force-refreshed Firebase ID Token if the cached token expired (HTTP 401).
+        if (firstAttempt is TokenFetchResult.Failure && firstAttempt.reason == TokenFetchError.NOT_AUTHENTICATED) {
+            val refreshedToken = fetchIdToken(currentUser, forceRefresh = true)
+            if (!refreshedToken.isNullOrBlank() && refreshedToken != firstToken) {
+                return@withContext executeTokenRequest(
+                    endpointUrl = AgoraCallConfig.tokenServerUrl,
+                    idToken = refreshedToken,
+                    channelName = cleanChannel,
+                    agoraUid = agoraUid.coerceAtLeast(1),
+                    role = safeRole
+                )
+            }
         }
 
+        firstAttempt
+    }
+
+    private suspend fun fetchIdToken(
+        user: com.google.firebase.auth.FirebaseUser,
+        forceRefresh: Boolean
+    ): String? = try {
+        user.getIdToken(forceRefresh).await().token?.trim()?.takeIf { it.isNotBlank() }
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun executeTokenRequest(
+        endpointUrl: String,
+        idToken: String,
+        channelName: String,
+        agoraUid: Int,
+        role: String
+    ): TokenFetchResult {
         var conn: HttpURLConnection? = null
-        try {
-            val endpoint = URL(AgoraCallConfig.tokenServerUrl)
+        return try {
+            val endpoint = URL(endpointUrl)
             conn = (endpoint.openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
-                connectTimeout = 10_000
-                readTimeout = 12_000
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
                 doOutput = true
                 useCaches = false
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
@@ -101,39 +153,72 @@ object AgoraTokenClient {
                 BufferedReader(InputStreamReader(input, Charsets.UTF_8)).readText()
             }.orEmpty()
 
-            if (code == 401) {
-                return@withContext TokenFetchResult.Failure(TokenFetchError.NOT_AUTHENTICATED, responseText)
-            }
-            if (code == 403) {
-                return@withContext TokenFetchResult.Failure(TokenFetchError.ADMIN_BLOCKED, responseText)
-            }
-            if (code !in 200..299) {
-                return@withContext TokenFetchResult.Failure(TokenFetchError.SERVER_ERROR, "HTTP $code")
-            }
-
-            val json = JSONObject(responseText)
-            val token = json.optString("token", "").trim()
-            val expiresIn = json.optInt("expiresIn", 3600)
-            if (token.isBlank()) {
-                return@withContext TokenFetchResult.Failure(
+            when (code) {
+                401 -> TokenFetchResult.Failure(
+                    TokenFetchError.NOT_AUTHENTICATED,
+                    extractSafeErrorCode(responseText, "HTTP_401")
+                )
+                403 -> TokenFetchResult.Failure(
+                    TokenFetchError.ADMIN_BLOCKED,
+                    extractSafeErrorCode(responseText, "HTTP_403")
+                )
+                400, 404, 405 -> TokenFetchResult.Failure(
                     TokenFetchError.INVALID_RESPONSE,
-                    "Empty token returned."
+                    "HTTP_$code"
+                )
+                in 200..299 -> parseSuccessResponse(responseText, channelName, agoraUid)
+                else -> TokenFetchResult.Failure(
+                    TokenFetchError.SERVER_ERROR,
+                    "HTTP_$code"
                 )
             }
-            TokenFetchResult.Success(
-                AgoraTokenResponse(
-                    token = token,
-                    expiresInSeconds = expiresIn,
-                    channelName = channelName,
-                    uid = agoraUid
-                )
-            )
-        } catch (e: java.io.IOException) {
-            TokenFetchResult.Failure(TokenFetchError.NETWORK_ERROR, e.localizedMessage.orEmpty())
-        } catch (e: Exception) {
-            TokenFetchResult.Failure(TokenFetchError.INVALID_RESPONSE, e.localizedMessage.orEmpty())
+        } catch (_: IOException) {
+            TokenFetchResult.Failure(TokenFetchError.NETWORK_ERROR, "NETWORK_ERROR")
+        } catch (_: Exception) {
+            TokenFetchResult.Failure(TokenFetchError.INVALID_RESPONSE, "INVALID_RESPONSE")
         } finally {
             conn?.disconnect()
         }
+    }
+
+    private fun parseSuccessResponse(
+        responseText: String,
+        expectedChannel: String,
+        expectedUid: Int
+    ): TokenFetchResult {
+        if (responseText.isBlank()) {
+            return TokenFetchResult.Failure(TokenFetchError.INVALID_RESPONSE, "EMPTY_BODY")
+        }
+        val json = try {
+            JSONObject(responseText)
+        } catch (_: Exception) {
+            return TokenFetchResult.Failure(TokenFetchError.INVALID_RESPONSE, "NON_JSON_RESPONSE")
+        }
+        val token = json.optString("token", "").trim()
+        if (token.isBlank()) {
+            return TokenFetchResult.Failure(TokenFetchError.INVALID_RESPONSE, "EMPTY_TOKEN")
+        }
+        val rawExpires = json.optInt("expiresIn", DEFAULT_EXPIRES_IN_SECONDS)
+        val safeExpires = if (rawExpires < MIN_EXPIRES_IN_SECONDS) DEFAULT_EXPIRES_IN_SECONDS else rawExpires
+        val returnedChannel = json.optString("channelName", expectedChannel).trim().ifBlank { expectedChannel }
+        val returnedUid = json.optInt("uid", expectedUid).let { if (it <= 0) expectedUid else it }
+        return TokenFetchResult.Success(
+            AgoraTokenResponse(
+                token = token,
+                expiresInSeconds = safeExpires,
+                channelName = returnedChannel,
+                uid = returnedUid
+            )
+        )
+    }
+
+    private fun extractSafeErrorCode(rawBody: String, fallback: String): String {
+        val parsed = try {
+            JSONObject(rawBody).optString("error", "").trim()
+        } catch (_: Exception) {
+            ""
+        }
+        val clean = parsed.substringBefore(":").trim().filter { it.isLetterOrDigit() || it == '_' }.take(40)
+        return clean.ifBlank { fallback }
     }
 }

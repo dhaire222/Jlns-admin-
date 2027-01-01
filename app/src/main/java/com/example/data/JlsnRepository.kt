@@ -297,7 +297,8 @@ class JlsnRepository(
                 .whereArrayContains("participantUids", userId)
                 .snapshots()
                 .map { snap ->
-                    snap.toObjects(Conversation::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    snap.documents
+                        .map { parseConversation(it) }
                         .sortedByDescending { it.updatedAt ?: it.createdAt ?: Timestamp(0, 0) }
                 }
                 .logAndRethrow(userId, OperationType.LIST, "conversations")
@@ -311,10 +312,126 @@ class JlsnRepository(
                 .whereArrayContains("participantUids", userId)
                 .snapshots()
                 .map { snap ->
-                    snap.toObjects(DirectMessage::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    snap.documents
+                        .map { parseDirectMessage(it) }
                         .sortedBy { it.createdAt ?: Timestamp(0, 0) }
                 }
                 .logAndRethrow(userId, OperationType.LIST, path)
+        )
+    }
+
+    /**
+     * Manual snapshot coercion prevents deserialization crashes when Firestore documents hold
+     * mixed types (e.g. `viewLimit` written as Int `1`/`2` or String `"forever"`, or `seenAt` maps).
+     */
+    private fun parseConversation(doc: DocumentSnapshot): Conversation {
+        val est = DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+        val participantUids = (doc.get("participantUids") as? List<*>)
+            ?.mapNotNull { it as? String }
+            .orEmpty()
+        val participantNames = (doc.get("participantNames") as? Map<*, *>)
+            ?.mapNotNull { (k, v) ->
+                val ks = k as? String ?: return@mapNotNull null
+                val vs = v as? String ?: return@mapNotNull null
+                ks to vs
+            }?.toMap().orEmpty()
+        val lastReadAt = (doc.get("lastReadAt") as? Map<*, *>)
+            ?.mapNotNull { (k, v) ->
+                val ks = k as? String ?: return@mapNotNull null
+                ks to (v as? Timestamp)
+            }?.toMap().orEmpty()
+        val lastSeenAt = (doc.get("lastSeenAt") as? Map<*, *>)
+            ?.mapNotNull { (k, v) ->
+                val ks = k as? String ?: return@mapNotNull null
+                ks to (v as? Timestamp)
+            }?.toMap().orEmpty()
+        return Conversation(
+            id = doc.id,
+            team = doc.getString("team") ?: TEAM_JLSN,
+            participantUids = participantUids,
+            participantNames = participantNames,
+            lastMessage = doc.getString("lastMessage").orEmpty(),
+            lastSenderUid = doc.getString("lastSenderUid").orEmpty(),
+            lastReadAt = lastReadAt,
+            lastSeenAt = lastSeenAt,
+            createdAt = doc.getTimestamp("createdAt", est),
+            updatedAt = doc.getTimestamp("updatedAt", est)
+        )
+    }
+
+    private fun parseDirectMessage(doc: DocumentSnapshot): DirectMessage {
+        val est = DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+        val rawViewLimit = doc.get("viewLimit")
+        val normalizedViewLimit = when (rawViewLimit) {
+            is Number -> when (rawViewLimit.toInt()) {
+                1 -> "1"
+                2 -> "2"
+                else -> "forever"
+            }
+            is String -> when (rawViewLimit.trim().lowercase()) {
+                "1" -> "1"
+                "2" -> "2"
+                else -> "forever"
+            }
+            else -> "forever"
+        }
+        val viewedByMap = when (val raw = doc.get("viewedBy")) {
+            is Map<*, *> -> raw.mapNotNull { (k, v) ->
+                val ks = k as? String ?: return@mapNotNull null
+                val count = when (v) {
+                    is Number -> v.toInt()
+                    is Boolean -> if (v) 1 else 0
+                    else -> 0
+                }
+                ks to count
+            }.toMap()
+            is List<*> -> raw.mapNotNull { it as? String }.associateWith { 1 }
+            else -> emptyMap()
+        }
+        val seenByMap = (doc.get("seenBy") as? Map<*, *>)
+            ?.mapNotNull { (k, v) ->
+                val ks = k as? String ?: return@mapNotNull null
+                val seen = v as? Boolean ?: return@mapNotNull null
+                ks to seen
+            }?.toMap().orEmpty()
+        val seenAtMap = (doc.get("seenAt") as? Map<*, *>)
+            ?.mapNotNull { (k, v) ->
+                val ks = k as? String ?: return@mapNotNull null
+                ks to (v as? Timestamp)
+            }?.toMap().orEmpty()
+        val seenByUids = (doc.get("seenByUids") as? List<*>)
+            ?.mapNotNull { it as? String }
+            .orEmpty()
+        val participantUids = (doc.get("participantUids") as? List<*>)
+            ?.mapNotNull { it as? String }
+            .orEmpty()
+        return DirectMessage(
+            id = doc.id,
+            conversationId = doc.getString("conversationId").orEmpty(),
+            participantUids = participantUids,
+            senderUid = doc.getString("senderUid").orEmpty(),
+            senderName = doc.getString("senderName").orEmpty(),
+            text = doc.getString("text").orEmpty(),
+            fontStyle = doc.getString("fontStyle"),
+            type = doc.getString("type") ?: "text",
+            reelId = doc.getString("reelId"),
+            videoUrl = doc.getString("videoUrl"),
+            thumbnailUrl = doc.getString("thumbnailUrl"),
+            reelCaption = doc.getString("reelCaption"),
+            reelAuthorName = doc.getString("reelAuthorName"),
+            audioUrl = doc.getString("audioUrl"),
+            duration = (doc.get("duration") as? Number)?.toInt() ?: 0,
+            imageUrl = doc.getString("imageUrl"),
+            storagePath = doc.getString("storagePath"),
+            viewLimit = normalizedViewLimit,
+            viewedBy = viewedByMap,
+            seenByUids = seenByUids,
+            seenBy = seenByMap,
+            seenAt = seenAtMap,
+            deletedForEveryone = doc.getBoolean("deletedForEveryone") == true,
+            deletedBy = doc.getString("deletedBy"),
+            deletedAt = doc.getTimestamp("deletedAt", est),
+            createdAt = doc.getTimestamp("createdAt", est)
         )
     }
 
@@ -479,6 +596,8 @@ class JlsnRepository(
             }
             val safeName = displayName.trim().ifBlank { normalizedHandle }.take(60)
             // Send ONLY owner-editable fields whitelisted by firestore.rules (no role, badges, VIP, postsCount, userId, team, createdAt).
+            // Optional "training sport" is persisted into the whitelisted `specialty` field (<= 40 chars);
+            // mirror to a dedicated `trainingSport` field when deployed rules whitelist it.
             val payload = mutableMapOf<String, Any>(
                 "displayName" to safeName,
                 "handle" to normalizedHandle,
@@ -657,7 +776,11 @@ class JlsnRepository(
                 "caption" to caption.trim().take(600),
                 "discipline" to discipline.key,
                 "location" to location.trim().take(80),
-                "mediaPreset" to mediaPreset.ifBlank { ImageUtils.PRESET_SPRINT }.take(30),
+                "mediaPreset" to when {
+                    !photoBase64.isNullOrBlank() -> ImageUtils.PRESET_CUSTOM
+                    mediaPreset.isNotBlank() && !ImageUtils.isLegacyTrackPresetMedia(mediaPreset, photoBase64) -> mediaPreset.take(30)
+                    else -> ImageUtils.PRESET_TEXT_ONLY
+                },
                 "likesCount" to 0L,
                 "commentsCount" to 0L,
                 "profileOnly" to profileOnly,
@@ -901,7 +1024,11 @@ class JlsnRepository(
                 "authorAvatarPreset" to author.avatarPreset.ifBlank { "flame" }.take(30),
                 "caption" to caption.trim().take(180),
                 "discipline" to discipline.key,
-                "mediaPreset" to mediaPreset.ifBlank { ImageUtils.PRESET_SPRINT }.take(30),
+                "mediaPreset" to when {
+                    !photoBase64.isNullOrBlank() -> ImageUtils.PRESET_CUSTOM
+                    mediaPreset.isNotBlank() && !ImageUtils.isLegacyTrackPresetMedia(mediaPreset, photoBase64) -> mediaPreset.take(30)
+                    else -> ImageUtils.PRESET_TEXT_ONLY
+                },
                 "likesCount" to 0L,
                 "durationHours" to safeDuration,
                 "priorityBoost" to priorityBoost,
@@ -1104,6 +1231,12 @@ class JlsnRepository(
     }
 
     suspend fun seedStarterMoments(author: AthleteProfile, language: AppLanguage): Result<Unit> {
+        // Legacy built-in track preset seeding removed permanently — feeds rely strictly on real user media.
+        return Result.success(Unit)
+    }
+
+    @Suppress("unused")
+    private suspend fun legacySeedStarterMomentsDisabled(author: AthleteProfile, language: AppLanguage): Result<Unit> {
         return try {
             val uid = requireUserId()
             ensureAthleteProfile(language)
@@ -1597,19 +1730,240 @@ class JlsnRepository(
         }
     }
 
-    suspend fun deleteDirectMessage(conversationId: String, messageId: String): Result<Unit> {
+    /**
+     * Soft-deletes a DM message for both participants (`deletedForEveryone = true`),
+     * clears sensitive media links, and triggers best-effort Firebase Storage deletion.
+     *
+     * Server / Rules alignment note (firestore.rules left unchanged as instructed):
+     * Deployed `conversations/{conversationId}/messages/{messageId}` update rules must verify
+     * `request.auth != null && resource.data.senderUid == request.auth.uid` and allow setting
+     * `deletedForEveryone`, `deletedBy`, `deletedAt`, and emptying `text`/`audioUrl`/`imageUrl`/`storagePath`.
+     */
+    suspend fun deleteDirectMessage(
+        conversationId: String,
+        messageId: String,
+        audioUrl: String? = null,
+        imageUrl: String? = null,
+        storagePath: String? = null
+    ): Result<Unit> {
         val path = "conversations/$conversationId/messages/$messageId"
         return try {
-            requireUserId()
-            db.collection("conversations").document(conversationId)
+            val uid = requireUserId()
+            val msgRef = db.collection("conversations").document(conversationId)
                 .collection("messages").document(messageId)
-                .delete()
-                .await()
+            msgRef.update(
+                mapOf(
+                    "deletedForEveryone" to true,
+                    "deletedBy" to uid,
+                    "deletedAt" to FieldValue.serverTimestamp(),
+                    "text" to "",
+                    "audioUrl" to "",
+                    "imageUrl" to "",
+                    "storagePath" to "",
+                    "videoUrl" to "",
+                    "thumbnailUrl" to ""
+                )
+            ).await()
+            // Best-effort Storage cleanup: never fails the Firestore soft-delete operation.
+            val targetUrl = audioUrl?.takeIf { it.isNotBlank() } ?: imageUrl?.takeIf { it.isNotBlank() }
+            if (!storagePath.isNullOrBlank() || !targetUrl.isNullOrBlank()) {
+                com.example.ui.components.ChatMediaStorageHelper.deleteStorageObjectBestEffort(
+                    storagePath = storagePath,
+                    downloadUrl = targetUrl
+                )
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, path)
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Sends a verified media message (`type: "audio" | "image" | "camera_image"`) backed by
+     * original-quality Firebase Storage download URLs.
+     *
+     * Server / Rules alignment note (firestore.rules left unchanged as instructed):
+     * Deployed rules on `conversations/{conversationId}/messages/{messageId}` must allow authenticated
+     * participants (`senderUid == request.auth.uid && request.auth.uid in participantUids`) to write
+     * `type`, `audioUrl`, `duration`, `imageUrl`, `storagePath`, `viewLimit`, `viewedBy`, `seenBy`, `seenAt`.
+     * Firebase Storage rules should restrict `chats/{conversationId}/{allPaths}` to conversation participants.
+     */
+    suspend fun sendMediaDirectMessage(
+        otherUid: String,
+        otherName: String,
+        myProfile: AthleteProfile,
+        messageType: String,
+        previewLabel: String,
+        conversationKnownToExist: Boolean,
+        audioUrl: String? = null,
+        durationSec: Int = 0,
+        imageUrl: String? = null,
+        storagePath: String? = null,
+        viewLimit: String = "forever",
+        replyTo: MessageReplyRef? = null
+    ): Result<Unit> {
+        var path = "conversations"
+        return try {
+            val uid = requireUserId()
+            require(otherUid.isNotBlank() && otherUid != uid) { "Invalid recipient" }
+            if (uid != SuperAdminPolicy.SUPER_ADMIN_UID && otherUid == SuperAdminPolicy.SUPER_ADMIN_UID) {
+                error("ADMIN_PROTECTED_NO_DM")
+            }
+            val safeType = messageType.trim().lowercase()
+            require(safeType in setOf("audio", "image", "camera_image")) { "INVALID_MEDIA_TYPE" }
+            if (safeType == "audio") {
+                require(!audioUrl.isNullOrBlank()) { "AUDIO_URL_REQUIRED" }
+                require(VoiceNotePolicy.isDurationAllowed(durationSec)) { "VOICE_DURATION_OUT_OF_RANGE" }
+            } else {
+                require(!imageUrl.isNullOrBlank()) { "IMAGE_URL_REQUIRED" }
+            }
+
+            val conversationId = conversationIdFor(uid, otherUid)
+            val sortedUids = listOf(uid, otherUid).sorted()
+            val convRef = db.collection("conversations").document(conversationId)
+            val msgRef = convRef.collection("messages").document()
+            path = msgRef.path
+
+            val myName = myProfile.displayName.ifBlank { "JLSN Athlete" }.take(60)
+            val safeOtherName = otherName.ifBlank { "JLSN Athlete" }.take(60)
+            val participantNames = mapOf(uid to myName, otherUid to safeOtherName)
+            val cleanPreview = previewLabel.trim().take(120).ifBlank { safeType }
+            val cleanText = ReplyMessageCodec.encode(replyTo, cleanPreview, maxTotalLength = 600)
+
+            val messagePayload = mutableMapOf<String, Any>(
+                "conversationId" to conversationId,
+                "participantUids" to sortedUids,
+                "senderUid" to uid,
+                "senderName" to myName,
+                "text" to cleanText,
+                "type" to safeType,
+                "seenByUids" to listOf(uid),
+                "seenBy" to mapOf(uid to true),
+                "seenAt" to mapOf(uid to FieldValue.serverTimestamp()),
+                "deletedForEveryone" to false,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            if (!storagePath.isNullOrBlank()) {
+                messagePayload["storagePath"] = storagePath
+            }
+            if (safeType == "audio") {
+                messagePayload["audioUrl"] = audioUrl.orEmpty()
+                messagePayload["duration"] = durationSec.coerceIn(1, VoiceNotePolicy.MAX_VOICE_DURATION_SEC)
+            } else {
+                messagePayload["imageUrl"] = imageUrl.orEmpty()
+                if (safeType == "camera_image") {
+                    // Store numeric 1/2 when limited, or "forever" string when permanent.
+                    val storedLimit: Any = when (viewLimit.trim().lowercase()) {
+                        "1" -> 1
+                        "2" -> 2
+                        else -> "forever"
+                    }
+                    messagePayload["viewLimit"] = storedLimit
+                    messagePayload["viewedBy"] = emptyMap<String, Int>()
+                }
+            }
+
+            suspend fun writeCreateBatch() {
+                val batch = db.batch()
+                batch.set(
+                    convRef,
+                    mapOf(
+                        "team" to TEAM_JLSN,
+                        "participantUids" to sortedUids,
+                        "participantNames" to participantNames,
+                        "lastMessage" to cleanPreview,
+                        "lastSenderUid" to uid,
+                        "lastReadAt" to mapOf(uid to FieldValue.serverTimestamp()),
+                        "lastSeenAt" to mapOf(uid to FieldValue.serverTimestamp()),
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                batch.set(msgRef, messagePayload)
+                batch.commit().await()
+            }
+
+            suspend fun writeUpdateBatch() {
+                val batch = db.batch()
+                batch.update(
+                    convRef,
+                    mapOf(
+                        "lastMessage" to cleanPreview,
+                        "lastSenderUid" to uid,
+                        "participantNames" to participantNames,
+                        "lastReadAt.$uid" to FieldValue.serverTimestamp(),
+                        "lastSeenAt.$uid" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                batch.set(msgRef, messagePayload)
+                batch.commit().await()
+            }
+
+            if (conversationKnownToExist) {
+                try {
+                    writeUpdateBatch()
+                } catch (e: FirebaseFirestoreException) {
+                    if (e.code == FirebaseFirestoreException.Code.NOT_FOUND) writeCreateBatch() else throw e
+                }
+            } else {
+                writeCreateBatch()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Atomically records a view for a limited `camera_image` (`viewLimit` 1 or 2).
+     * Strictly counts views for the **receiver only** — sender views never decrement the limit.
+     *
+     * Server / Rules alignment note (firestore.rules left unchanged as instructed):
+     * Deployed rules should ensure `request.auth.uid in resource.data.participantUids` and
+     * `request.auth.uid != resource.data.senderUid` when updating `viewedBy.{uid}`.
+     */
+    suspend fun recordCameraImageView(
+        conversationId: String,
+        messageId: String,
+        myUid: String
+    ): Result<Boolean> {
+        val path = "conversations/$conversationId/messages/$messageId"
+        return try {
+            val uid = requireUserId()
+            if (uid != myUid) return Result.success(false)
+            val msgRef = db.collection("conversations").document(conversationId)
+                .collection("messages").document(messageId)
+            val allowed = db.runTransaction { tx ->
+                val snap = tx.get(msgRef)
+                if (!snap.exists()) return@runTransaction false
+                val senderUid = snap.getString("senderUid").orEmpty()
+                if (senderUid == uid) return@runTransaction true // Never consume sender's own view
+                if (snap.getBoolean("deletedForEveryone") == true) return@runTransaction false
+                val limit = when (val raw = snap.get("viewLimit")) {
+                    is Number -> raw.toInt().takeIf { it == 1 || it == 2 }
+                    is String -> raw.trim().toIntOrNull()?.takeIf { it == 1 || it == 2 }
+                    else -> null
+                } ?: return@runTransaction true // "forever"
+                val existingViewedBy = snap.get("viewedBy") as? Map<*, *>
+                val currentCount = (existingViewedBy?.get(uid) as? Number)?.toInt() ?: 0
+                if (currentCount >= limit) {
+                    return@runTransaction false
+                }
+                tx.update(msgRef, "viewedBy.$uid", currentCount + 1)
+                true
+            }.await()
+            Result.success(allowed)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
     }
@@ -1715,19 +2069,41 @@ class JlsnRepository(
         }
     }
 
-    /** Best-effort read receipt (`Vu`) update for incoming unseen messages when chat is open. */
+    /**
+     * Best-effort Instagram-style read receipt (`Vu / تمت المشاهدة`) update triggered ONLY when
+     * the conversation screen is actively open and resumed in the foreground.
+     *
+     * Server / Rules alignment note (firestore.rules left unchanged as instructed):
+     * Deployed rules should restrict updates of `seenBy.{uid}`, `seenAt.{uid}`, `seenByUids` on
+     * messages and `lastReadAt.{uid}`, `lastSeenAt.{uid}` on conversations to authenticated participants.
+     */
     suspend fun markDirectMessagesSeen(
         conversationId: String,
         messageIds: List<String>,
         myUid: String
     ) {
-        if (conversationId.isBlank() || myUid.isBlank() || messageIds.isEmpty()) return
+        if (conversationId.isBlank() || myUid.isBlank()) return
         runCatching {
-            val convRef = db.collection("conversations").document(conversationId).collection("messages")
+            val convDocRef = db.collection("conversations").document(conversationId)
+            val msgsRef = convDocRef.collection("messages")
             val batch = db.batch()
             messageIds.take(25).forEach { msgId ->
-                batch.update(convRef.document(msgId), "seenByUids", FieldValue.arrayUnion(myUid))
+                batch.update(
+                    msgsRef.document(msgId),
+                    mapOf(
+                        "seenBy.$myUid" to true,
+                        "seenAt.$myUid" to FieldValue.serverTimestamp(),
+                        "seenByUids" to FieldValue.arrayUnion(myUid)
+                    )
+                )
             }
+            batch.update(
+                convDocRef,
+                mapOf(
+                    "lastReadAt.$myUid" to FieldValue.serverTimestamp(),
+                    "lastSeenAt.$myUid" to FieldValue.serverTimestamp()
+                )
+            )
             batch.commit().await()
         }
     }
@@ -1846,16 +2222,31 @@ class JlsnRepository(
         }
     }
 
+    /**
+     * Soft-deletes a team chat message for everyone (`deletedForEveryone = true`).
+     * Server / Rules alignment note (firestore.rules left unchanged as instructed):
+     * Deployed `team_chat/{messageId}` update rules should allow only the sender or verified coach
+     * to set `deletedForEveryone`, `deletedBy`, `deletedAt`, and empty `text`.
+     */
     suspend fun deleteTeamChatMessage(messageId: String): Result<Unit> {
         val path = "team_chat/$messageId"
         return try {
-            requireUserId()
-            db.collection("team_chat").document(messageId).delete().await()
+            val uid = requireUserId()
+            db.collection("team_chat").document(messageId)
+                .update(
+                    mapOf(
+                        "deletedForEveryone" to true,
+                        "deletedBy" to uid,
+                        "deletedAt" to FieldValue.serverTimestamp(),
+                        "text" to ""
+                    )
+                )
+                .await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, path)
+            handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
     }

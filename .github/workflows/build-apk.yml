@@ -50,7 +50,7 @@ jobs:
             printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
           fi
 
-      - name: Verify Firebase config exists
+      - name: Verify Firebase and Agora client config
         shell: bash
         run: |
           set -euo pipefail
@@ -60,6 +60,18 @@ jobs:
           fi
           grep -q "com.aistudio.jlsntrack.kqrvmz" app/google-services.json || {
             echo "::error::app/google-services.json does not match package com.aistudio.jlsntrack.kqrvmz"
+            exit 1
+          }
+          grep -q "gen-lang-client-0530581886" app/google-services.json || {
+            echo "::error::app/google-services.json does not match Firebase project gen-lang-client-0530581886"
+            exit 1
+          }
+          grep -q "https://jlns-admin.daiaareziouk86.workers.dev/token" app/build.gradle.kts || {
+            echo "::error::app/build.gradle.kts is missing authoritative Cloudflare Worker TOKEN_SERVER_URL"
+            exit 1
+          }
+          grep -q 'ignoreList.add("TOKEN_SERVER_URL")' app/build.gradle.kts || {
+            echo "::error::TOKEN_SERVER_URL must be in secrets.ignoreList to prevent .env/.env.example overrides"
             exit 1
           }
 

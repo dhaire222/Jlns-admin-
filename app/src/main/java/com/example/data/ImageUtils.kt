@@ -16,8 +16,31 @@ object ImageUtils {
     const val PRESET_RELAY = "relay"
     const val PRESET_STADIUM = "stadium"
     const val PRESET_CUSTOM = "custom"
+    const val PRESET_TEXT_ONLY = "text_only"
 
-    val trackPresets = listOf(PRESET_SPRINT, PRESET_HURDLES, PRESET_RELAY, PRESET_STADIUM)
+    private val legacyPresetKeys = setOf(PRESET_SPRINT, PRESET_HURDLES, PRESET_RELAY, PRESET_STADIUM)
+
+    /**
+     * Returns true for legacy posts/stories that relied solely on built-in track preset images
+     * with no user-provided photo.
+     */
+    fun isLegacyTrackPresetMedia(mediaPreset: String?, photoBase64: String?): Boolean {
+        if (!photoBase64.isNullOrBlank()) return false
+        val key = mediaPreset?.trim()?.lowercase().orEmpty()
+        return key in legacyPresetKeys
+    }
+
+    /** Returns true if a reel thumbnail/video URL points to a built-in legacy track preset resource. */
+    fun isLegacyTrackPresetReel(videoUrl: String?, thumbnailUrl: String?): Boolean {
+        val v = videoUrl?.trim().orEmpty()
+        if (v.isBlank()) return true
+        val t = thumbnailUrl?.trim()?.lowercase().orEmpty()
+        return v.startsWith("android.resource://") &&
+            (v.contains("img_track_") || v.contains("img_team_relay") || v.contains("img_stadium_hero")) ||
+            (t.contains("img_track_") || t.contains("img_team_relay") || t.contains("img_stadium_hero"))
+    }
+
+    val trackPresets: List<String> = emptyList()
 
     fun drawableForPreset(preset: String): Int = when (preset) {
         PRESET_HURDLES -> R.drawable.img_track_hurdles_1798292692833

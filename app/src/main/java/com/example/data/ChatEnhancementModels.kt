@@ -112,6 +112,15 @@ object ReplyMessageCodec {
             messageType.equals("reel", ignoreCase = true) -> {
                 "reel" to (reelCaption?.takeIf { it.isNotBlank() } ?: body).take(MAX_PREVIEW_LEN)
             }
+            messageType.equals("audio", ignoreCase = true) -> {
+                "voice" to body.ifBlank { "🎤 Voice" }.take(MAX_PREVIEW_LEN)
+            }
+            messageType.equals("image", ignoreCase = true) -> {
+                "photo" to body.ifBlank { "📷 Photo" }.take(MAX_PREVIEW_LEN)
+            }
+            messageType.equals("camera_image", ignoreCase = true) -> {
+                "photo" to body.ifBlank { "📸 Camera photo" }.take(MAX_PREVIEW_LEN)
+            }
             VoiceNotePolicy.parseVoiceDurationSec(body) != null -> {
                 val sec = VoiceNotePolicy.parseVoiceDurationSec(body) ?: 0
                 "voice" to "🎤 ${sec}s"

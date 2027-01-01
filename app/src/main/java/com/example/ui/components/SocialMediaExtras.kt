@@ -667,21 +667,70 @@ fun ExternalSongAttachmentDialog(
 fun VoiceNoteRecorderBar(
     s: ProfileExperienceStrings,
     onSendVoice: (durationSec: Int) -> Unit,
+    onSendVoiceClip: ((RecordedVoiceClip) -> Unit)? = null,
+    micMutedMsg: String = "",
+    minDurationMsg: String = "",
+    recordErrorMsg: String = "",
     onPermissionDenied: (String) -> Unit,
     onCancel: () -> Unit
 ) {
     val context = LocalContext.current
+    val recorder = remember { RealVoiceNoteRecorder() }
     var isRecording by remember { mutableStateOf(false) }
     var elapsedSec by remember { mutableIntStateOf(0) }
     var hitMaxLimit by remember { mutableStateOf(false) }
+    var pendingClip by remember { mutableStateOf<RecordedVoiceClip?>(null) }
+
+    fun discardPendingClip() {
+        pendingClip?.let { runCatching { it.file.delete() } }
+        pendingClip = null
+    }
+
+    fun finishRecording() {
+        if (!isRecording) return
+        isRecording = false
+        recorder.stopAndFinalize()
+            .onSuccess { clip ->
+                discardPendingClip()
+                pendingClip = clip
+                elapsedSec = clip.durationSec
+            }
+            .onFailure {
+                elapsedSec = 0
+                hitMaxLimit = false
+                if (minDurationMsg.isNotBlank()) onPermissionDenied(minDurationMsg)
+            }
+    }
+
+    fun beginRecording() {
+        discardPendingClip()
+        elapsedSec = 0
+        hitMaxLimit = false
+        if (recorder.isMicMuted(context)) {
+            if (micMutedMsg.isNotBlank()) onPermissionDenied(micMutedMsg)
+        }
+        recorder.start(context)
+            .onSuccess {
+                isRecording = true
+            }
+            .onFailure {
+                isRecording = false
+                if (recordErrorMsg.isNotBlank()) onPermissionDenied(recordErrorMsg)
+            }
+    }
+
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose {
+            recorder.stopAndDiscard()
+            discardPendingClip()
+        }
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
-            elapsedSec = 0
-            hitMaxLimit = false
-            isRecording = true
+            beginRecording()
         } else {
             onPermissionDenied(s.voicePermissionNeededMsg)
         }
@@ -692,8 +741,8 @@ fun VoiceNoteRecorderBar(
             delay(1000L)
             elapsedSec++
             if (elapsedSec >= VoiceNotePolicy.MAX_VOICE_DURATION_SEC) {
-                isRecording = false
                 hitMaxLimit = true
+                finishRecording()
             }
         }
     }
@@ -720,7 +769,6 @@ fun VoiceNoteRecorderBar(
                     fontWeight = FontWeight.Bold,
                     color = if (hitMaxLimit) StadiumGoldBright else MaterialTheme.colorScheme.onSurface
                 )
-                // Lightweight static bar visualization pulsing subtly with elapsedSec
                 Row(modifier = Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
                     repeat(12) { idx ->
                         val active = idx <= (elapsedSec % 12)
@@ -734,7 +782,14 @@ fun VoiceNoteRecorderBar(
                         )
                     }
                 }
-                IconButton(onClick = onCancel, modifier = Modifier.size(48.dp)) {
+                IconButton(
+                    onClick = {
+                        recorder.stopAndDiscard()
+                        discardPendingClip()
+                        onCancel()
+                    },
+                    modifier = Modifier.size(48.dp)
+                ) {
                     Icon(Icons.Filled.Close, contentDescription = null, modifier = Modifier.size(18.dp))
                 }
             }
@@ -749,14 +804,12 @@ fun VoiceNoteRecorderBar(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (!isRecording && elapsedSec == 0) {
+                if (!isRecording && pendingClip == null) {
                     Button(
                         onClick = {
                             val hasPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
                             if (hasPerm) {
-                                elapsedSec = 0
-                                hitMaxLimit = false
-                                isRecording = true
+                                beginRecording()
                             } else {
                                 permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                             }
@@ -769,7 +822,7 @@ fun VoiceNoteRecorderBar(
                     }
                 } else if (isRecording) {
                     Button(
-                        onClick = { isRecording = false },
+                        onClick = { finishRecording() },
                         modifier = Modifier.height(48.dp).testTag("voice_stop_btn")
                     ) {
                         Icon(Icons.Filled.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -779,9 +832,12 @@ fun VoiceNoteRecorderBar(
                 } else {
                     OutlinedButton(
                         onClick = {
-                            elapsedSec = 0
-                            hitMaxLimit = false
-                            isRecording = true
+                            val hasPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                            if (hasPerm) {
+                                beginRecording()
+                            } else {
+                                permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            }
                         },
                         modifier = Modifier.height(48.dp).testTag("voice_redo_btn")
                     ) {
@@ -791,8 +847,18 @@ fun VoiceNoteRecorderBar(
                     }
                     Button(
                         onClick = {
-                            val safeDur = VoiceNotePolicy.validateDurationSec(elapsedSec)
-                            onSendVoice(safeDur)
+                            val clip = pendingClip
+                            if (clip != null && clip.file.exists() && clip.file.length() > 0L && clip.durationSec >= 1) {
+                                pendingClip = null
+                                if (onSendVoiceClip != null) {
+                                    onSendVoiceClip(clip)
+                                } else {
+                                    runCatching { clip.file.delete() }
+                                    onSendVoice(VoiceNotePolicy.validateDurationSec(clip.durationSec))
+                                }
+                            } else if (minDurationMsg.isNotBlank()) {
+                                onPermissionDenied(minDurationMsg)
+                            }
                         },
                         modifier = Modifier.height(48.dp).testTag("voice_send_btn")
                     ) {

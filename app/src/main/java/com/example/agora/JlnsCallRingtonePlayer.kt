@@ -25,9 +25,11 @@ class JlnsCallRingtonePlayer {
     private var focusRequest: AudioFocusRequest? = null
     private var activeCallId: String? = null
 
+    @Synchronized
     fun startForCall(context: Context, callId: String) {
         if (callId.isBlank()) return
-        if (activeCallId == callId && mediaPlayer?.isPlaying == true) return
+        val currentlyPlaying = runCatching { mediaPlayer?.isPlaying == true }.getOrDefault(false)
+        if (activeCallId == callId && currentlyPlaying) return
         stop()
 
         val appContext = context.applicationContext ?: context
@@ -68,6 +70,7 @@ class JlnsCallRingtonePlayer {
         }
     }
 
+    @Synchronized
     fun stop() {
         activeCallId = null
         val player = mediaPlayer

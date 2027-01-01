@@ -138,11 +138,25 @@ fun JlsnCallOverlaysHost(
     } else null
 
     val lifecycleOwner = LocalLifecycleOwner.current
+    var isLifecycleStarted by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
     DisposableEffect(lifecycleOwner, ringtonePlayer) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_DESTROY) {
-                ringtonePlayer.stop()
-                NotificationHelper.cancelIncomingCallNotification(context)
+            when (event) {
+                Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> {
+                    isLifecycleStarted = true
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    isLifecycleStarted = false
+                    ringtonePlayer.stop()
+                }
+                Lifecycle.Event.ON_DESTROY -> {
+                    isLifecycleStarted = false
+                    ringtonePlayer.stop()
+                    NotificationHelper.cancelIncomingCallNotification(context)
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -153,7 +167,13 @@ fun JlsnCallOverlaysHost(
         }
     }
 
-    LaunchedEffect(nextIncomingCall?.callId, nextIncomingCall?.status, busActiveCall != null, selectedLanguage) {
+    LaunchedEffect(
+        nextIncomingCall?.callId,
+        nextIncomingCall?.status,
+        busActiveCall != null,
+        isLifecycleStarted,
+        selectedLanguage
+    ) {
         val call = nextIncomingCall
         if (busActiveCall == null && call != null && call.status == CallSignalStatus.RINGING) {
             val subtitle = when (call.scope) {
@@ -161,15 +181,27 @@ fun JlsnCallOverlaysHost(
                 CallScope.GROUP -> cs.incomingGroupCall
                 CallScope.DIRECT -> if (call.type == CallMode.VIDEO) cs.incomingDirectVideo else cs.incomingDirectAudio
             }
-            ringtonePlayer.startForCall(context, call.callId)
-            NotificationHelper.showIncomingCallNotification(
-                context = context,
-                callId = call.callId,
-                callerName = call.callerName.ifBlank { call.teamLabel.ifBlank { "JLSN Track" } },
-                subtitle = subtitle,
-                silent = true,
-                language = selectedLanguage
-            )
+            if (isLifecycleStarted) {
+                ringtonePlayer.startForCall(context, call.callId)
+                NotificationHelper.showIncomingCallNotification(
+                    context = context,
+                    callId = call.callId,
+                    callerName = call.callerName.ifBlank { call.teamLabel.ifBlank { "JLSN Track" } },
+                    subtitle = subtitle,
+                    silent = true,
+                    language = selectedLanguage
+                )
+            } else {
+                ringtonePlayer.stop()
+                NotificationHelper.showIncomingCallNotification(
+                    context = context,
+                    callId = call.callId,
+                    callerName = call.callerName.ifBlank { call.teamLabel.ifBlank { "JLSN Track" } },
+                    subtitle = subtitle,
+                    silent = false,
+                    language = selectedLanguage
+                )
+            }
             // Watchdog: stop ringtone cleanly if unanswered beyond 60s (missed call timeout)
             val ageMs = if (call.createdAtMs > 0L) (System.currentTimeMillis() - call.createdAtMs).coerceAtLeast(0L) else 0L
             val remainingMs = (60_000L - ageMs).coerceAtLeast(0L)

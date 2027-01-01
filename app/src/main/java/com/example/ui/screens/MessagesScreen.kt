@@ -31,12 +31,15 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -113,7 +116,10 @@ fun MessagesScreen(
     onBackFromChat: () -> Unit,
     onSendMessage: (peerUid: String, peerName: String, text: String) -> Unit,
     onSendMessageWithReply: ((peerUid: String, peerName: String, text: String, replyTo: com.example.data.MessageReplyRef?) -> Unit)? = null,
+    onSendMediaMessage: ((peerUid: String, peerName: String, messageType: String, previewLabel: String, audioUrl: String?, durationSec: Int, imageUrl: String?, storagePath: String?, viewLimit: String, replyTo: com.example.data.MessageReplyRef?) -> Unit)? = null,
+    onRecordCameraView: ((conversationId: String, messageId: String, onResult: (Boolean) -> Unit) -> Unit)? = null,
     onDeleteMessage: (conversationId: String, messageId: String) -> Unit,
+    onDeleteMessageObj: ((DirectMessage) -> Unit)? = null,
     onReportMessage: (DirectMessage, peerName: String, reason: String) -> Unit = { _, _, _ -> },
     apexCustomization: com.example.ui.components.ApexCustomizationState = com.example.ui.components.ApexCustomizationState(),
     onSwitchApexSlot: (String) -> Unit = {},
@@ -141,6 +147,9 @@ fun MessagesScreen(
     onShowToast: (String) -> Unit = {},
     onOpenGroupCall: (() -> Unit)? = null,
     onStartDirectCall: ((peerUid: String, mode: com.example.data.CallMode) -> Unit)? = null,
+    followingIds: Set<String> = emptySet(),
+    followerIds: Set<String> = emptySet(),
+    currentUserRole: com.example.data.JlsnRole = com.example.data.JlsnRole.MEMBER,
     onDismiss: () -> Unit
 ) {
     BackHandler {
@@ -150,12 +159,24 @@ fun MessagesScreen(
     val athletesMap = remember(athletes) {
         athletes.associateBy { it.userId.ifBlank { it.id } }
     }
-    val teammates = remember(athletes, currentUserId, adminUids) {
+    val existingConversationPeers = remember(conversationsState, currentUserId) {
+        (conversationsState as? UiState.Success)?.data
+            ?.mapNotNull { conv -> conv.participantUids.firstOrNull { it != currentUserId } }
+            ?.toSet()
+            .orEmpty()
+    }
+    val teammates = remember(athletes, currentUserId, adminUids, followingIds, followerIds, existingConversationPeers) {
         athletes.filter {
             val uid = it.userId.ifBlank { it.id }
-            uid != currentUserId &&
-                (currentUserId == com.example.data.SuperAdminPolicy.SUPER_ADMIN_UID ||
-                    !com.example.data.isJlnsAdminTarget(it, uid, adminUids))
+            com.example.data.RoleExperienceConfig.canMessagePeer(
+                currentUserId = currentUserId,
+                peerUid = uid,
+                peerProfile = it,
+                adminUids = adminUids,
+                followingIds = followingIds,
+                followerIds = followerIds,
+                existingConversationPeerUids = existingConversationPeers
+            )
         }
     }
 
@@ -177,6 +198,7 @@ fun MessagesScreen(
                 jlnsPlusActive = jlnsPlusActive,
                 ghostChatEnabled = ghostChatEnabled,
                 onOpenGroupCall = onOpenGroupCall,
+                currentUserRole = currentUserRole,
                 onClose = onDismiss
             )
         } else {
@@ -204,7 +226,14 @@ fun MessagesScreen(
                         onSendMessage(activePeerUid, peerName, encoded)
                     }
                 },
+                onSendMediaMessage = onSendMediaMessage?.let { cb ->
+                    { type, preview, audioUrl, durSec, imgUrl, storagePath, viewLimit, replyTo ->
+                        cb(activePeerUid, peerName, type, preview, audioUrl, durSec, imgUrl, storagePath, viewLimit, replyTo)
+                    }
+                },
+                onRecordCameraView = onRecordCameraView,
                 onDeleteMessage = onDeleteMessage,
+                onDeleteMessageObj = onDeleteMessageObj,
                 onReportMessage = { msg, reason -> onReportMessage(msg, peerName, reason) },
                 apexCustomization = apexCustomization,
                 onSwitchApexSlot = onSwitchApexSlot,
@@ -246,12 +275,23 @@ private fun ConversationsInbox(
     jlnsPlusActive: Boolean = false,
     ghostChatEnabled: Boolean = false,
     onOpenGroupCall: (() -> Unit)? = null,
+    currentUserRole: com.example.data.JlsnRole = com.example.data.JlsnRole.MEMBER,
     onClose: () -> Unit
 ) {
     val strings = LocalAppStrings.current
+    val rbacStrings = remember(strings.language) { com.example.localization.rbacStringsFor(strings.language) }
     val jpStrings = remember(strings.language) { com.example.localization.jlnsPlusStringsFor(strings.language) }
     val callStrings = remember(strings.language) { com.example.localization.callStringsFor(strings.language) }
     var ghostPreviewPair by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var selectedCategory by remember { mutableStateOf<com.example.data.JlsnRole?>(null) }
+
+    val dynamicHeaderTitle = remember(selectedCategory, strings.language) {
+        com.example.data.RoleExperienceConfig.messagesHeaderTitle(selectedCategory, strings.language)
+    }
+    val filteredTeammates = remember(teammates, selectedCategory) {
+        if (selectedCategory == null) teammates
+        else teammates.filter { com.example.data.JlsnRole.fromKey(it.role) == selectedCategory }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -272,10 +312,12 @@ private fun ConversationsInbox(
             }
             Spacer(Modifier.width(4.dp))
             Text(
-                text = strings.messagesTitle,
+                text = dynamicHeaderTitle,
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
-                modifier = Modifier.weight(1f)
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).testTag("messages_dynamic_header_title")
             )
             if (onOpenGroupCall != null) {
                 IconButton(
@@ -290,6 +332,32 @@ private fun ConversationsInbox(
                 }
             }
         }
+        // RTL/LTR-consistent category selector across the 5 official roles
+        LazyRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surface)
+                .padding(bottom = 8.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            item(key = "cat_all") {
+                androidx.compose.material3.FilterChip(
+                    selected = selectedCategory == null,
+                    onClick = { selectedCategory = null },
+                    label = { Text(com.example.data.RoleExperienceConfig.categoryAllLabel(strings.language)) },
+                    modifier = Modifier.testTag("messages_cat_all")
+                )
+            }
+            items(com.example.data.RoleExperienceConfig.officialCategories, key = { it.key }) { cat ->
+                androidx.compose.material3.FilterChip(
+                    selected = selectedCategory == cat,
+                    onClick = { selectedCategory = cat },
+                    label = { Text(rbacStrings.roleLabel(cat)) },
+                    modifier = Modifier.testTag("messages_cat_${cat.key}")
+                )
+            }
+        }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
         LazyColumn(
@@ -299,10 +367,10 @@ private fun ConversationsInbox(
                 .align(Alignment.CenterHorizontally),
             contentPadding = PaddingValues(vertical = 12.dp)
         ) {
-            if (teammates.isNotEmpty()) {
+            if (filteredTeammates.isNotEmpty()) {
                 item(key = "dm_teammates_heading") {
                     Text(
-                        text = strings.teammatesTitle,
+                        text = if (selectedCategory == null) strings.teammatesTitle else dynamicHeaderTitle,
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
@@ -313,7 +381,7 @@ private fun ConversationsInbox(
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        items(teammates, key = { it.userId.ifBlank { it.id } }) { athlete ->
+                        items(filteredTeammates, key = { it.userId.ifBlank { it.id } }) { athlete ->
                             val uid = athlete.userId.ifBlank { athlete.id }
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -346,6 +414,15 @@ private fun ConversationsInbox(
                         modifier = Modifier.padding(top = 6.dp)
                     )
                 }
+            } else if (selectedCategory != null) {
+                item(key = "dm_category_empty") {
+                    Text(
+                        text = com.example.data.RoleExperienceConfig.noFollowedInCategoryHint(strings.language),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                    )
+                }
             }
 
             when (conversationsState) {
@@ -372,7 +449,15 @@ private fun ConversationsInbox(
                     }
                 }
                 is UiState.Success -> {
-                    val list = conversationsState.data
+                    val list = if (selectedCategory == null) {
+                        conversationsState.data
+                    } else {
+                        conversationsState.data.filter { conv ->
+                            val otherUid = conv.participantUids.firstOrNull { it != currentUserId }.orEmpty()
+                            val peer = athletesMap[otherUid]
+                            peer != null && com.example.data.JlsnRole.fromKey(peer.role) == selectedCategory
+                        }
+                    }
                     if (list.isEmpty()) {
                         item(key = "dm_empty") {
                             Column(
@@ -508,7 +593,10 @@ private fun DirectChatView(
     currentUserId: String,
     onBack: () -> Unit,
     onSendMessage: (String, com.example.data.MessageReplyRef?) -> Unit,
+    onSendMediaMessage: ((messageType: String, previewLabel: String, audioUrl: String?, durationSec: Int, imageUrl: String?, storagePath: String?, viewLimit: String, replyTo: com.example.data.MessageReplyRef?) -> Unit)? = null,
+    onRecordCameraView: ((conversationId: String, messageId: String, onResult: (Boolean) -> Unit) -> Unit)? = null,
     onDeleteMessage: (conversationId: String, messageId: String) -> Unit,
+    onDeleteMessageObj: ((DirectMessage) -> Unit)? = null,
     onReportMessage: (DirectMessage, String) -> Unit = { _, _ -> },
     apexCustomization: com.example.ui.components.ApexCustomizationState = com.example.ui.components.ApexCustomizationState(),
     onSwitchApexSlot: (String) -> Unit = {},
@@ -546,6 +634,9 @@ private fun DirectChatView(
     var reportTargetMsg by remember { mutableStateOf<DirectMessage?>(null) }
     var deleteTargetMsg by remember { mutableStateOf<DirectMessage?>(null) }
     var showVoiceRecorder by remember(peerUid) { mutableStateOf(false) }
+    var showCameraOverlay by remember(peerUid) { mutableStateOf(false) }
+    var isUploadingMedia by remember(peerUid) { mutableStateOf(false) }
+    var viewerImageState by remember(peerUid) { mutableStateOf<Pair<String, Boolean>?>(null) } // url to secureMode
     var showSongDialog by remember(peerUid) { mutableStateOf(false) }
     var showWallpaperMenu by remember { mutableStateOf(false) }
     var showQualityMenu by remember { mutableStateOf(false) }
@@ -555,11 +646,38 @@ private fun DirectChatView(
     var searchQuery by remember(peerUid) { mutableStateOf("") }
     var activeSearchIdx by remember(peerUid) { mutableIntStateOf(0) }
     var visibleMessagesLimit by remember(peerUid) { mutableStateOf(40) }
+    var seenTickNowMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    var isChatResumed by remember { mutableStateOf(true) }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            isChatResumed = when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> true
+                androidx.lifecycle.Lifecycle.Event.ON_PAUSE,
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> false
+                else -> isChatResumed
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            com.example.ui.components.ChatAudioPlayerManager.stopAll()
+        }
+    }
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(30_000L)
+            seenTickNowMs = System.currentTimeMillis()
+        }
+    }
     val listState = rememberLazyListState()
     val allMessages = (messagesState as? UiState.Success)?.data.orEmpty()
     val messages = remember(allMessages, visibleMessagesLimit, searchQuery) {
         if (searchQuery.isNotBlank() || allMessages.size <= visibleMessagesLimit) allMessages
         else allMessages.takeLast(visibleMessagesLimit)
+    }
+    val lastMyMessageId = remember(messages, currentUserId) {
+        messages.lastOrNull { it.senderUid == currentUserId }?.id
     }
     val existingMsgIds = remember(allMessages) { allMessages.map { it.id }.toSet() }
     val hasOlderMessages = allMessages.size > messages.size
@@ -567,6 +685,7 @@ private fun DirectChatView(
         val q = searchQuery.trim().lowercase()
         if (q.isBlank()) emptyList()
         else messages.mapIndexedNotNull { idx, m ->
+            if (m.deletedForEveryone || deletedMsgIds.contains(m.id)) return@mapIndexedNotNull null
             val decoded = com.example.data.ReplyMessageCodec.decode(m.text).bodyText
             val hit = decoded.lowercase().contains(q) ||
                 m.reelCaption.orEmpty().lowercase().contains(q) ||
@@ -608,20 +727,44 @@ private fun DirectChatView(
         }
     }
 
+    // Upload ORIGINAL image directly to Firebase Storage (zero compression, zero resizing, zero Base64)
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null && !isTargetProtectedAdmin && !isBlocked) {
-            onSendMessage("[JLNS_MEDIA:$mediaQualityKey] ${px.attachPhotoBtn}", replyTarget)
+            val pendingReply = replyTarget
             replyTarget = null
-            // Save optional copy using zero-broad-permission Scoped Storage (MediaStore).
+            isUploadingMedia = true
+            onShowToast(cs.uploadingMediaMsg)
             scope.launch {
-                com.example.data.ScopedMediaHelper.saveImageCopyToScopedGallery(
-                    context = context.applicationContext,
-                    sourceUri = uri
-                ).onSuccess {
-                    onShowToast(px.mediaSavedMsg)
-                }
+                val upload = com.example.ui.components.ChatMediaStorageHelper.uploadOriginalImage(
+                    context = context,
+                    conversationId = chatKey,
+                    senderUid = currentUserId,
+                    uri = uri,
+                    isCamera = false
+                )
+                isUploadingMedia = false
+                upload
+                    .onSuccess { uploaded ->
+                        if (onSendMediaMessage != null) {
+                            onSendMediaMessage(
+                                "image",
+                                px.attachPhotoBtn,
+                                null,
+                                0,
+                                uploaded.downloadUrl,
+                                uploaded.storagePath,
+                                "forever",
+                                pendingReply
+                            )
+                        } else {
+                            onSendMessage(uploaded.downloadUrl, pendingReply)
+                        }
+                    }
+                    .onFailure {
+                        onShowToast(cs.uploadFailedMsg)
+                    }
             }
         }
     }
@@ -916,10 +1059,15 @@ private fun DirectChatView(
                             )
                         }
                     } else {
-                        LaunchedEffect(messages, currentUserId) {
-                            val firstConvId = messages.firstOrNull()?.conversationId.orEmpty()
+                        LaunchedEffect(messages, currentUserId, isChatResumed) {
+                            if (!isChatResumed) return@LaunchedEffect
+                            val firstConvId = messages.firstOrNull()?.conversationId.orEmpty().ifBlank { chatKey }
                             val unseenIds = messages
-                                .filter { it.senderUid != currentUserId && !it.seenByUids.contains(currentUserId) }
+                                .filter { m ->
+                                    m.senderUid != currentUserId &&
+                                        !m.deletedForEveryone &&
+                                        !(m.seenBy[currentUserId] == true || m.seenByUids.contains(currentUserId))
+                                }
                                 .map { it.id }
                             if (firstConvId.isNotBlank() && unseenIds.isNotEmpty()) {
                                 onMarkSeen(firstConvId, unseenIds)
@@ -945,198 +1093,303 @@ private fun DirectChatView(
                             }
                             items(messages, key = { it.id }) { msg ->
                                 val isMine = msg.senderUid == currentUserId
+                                val isMsgDeleted = msg.deletedForEveryone || deletedMsgIds.contains(msg.id)
                                 val decoded = remember(msg.text) { com.example.data.ReplyMessageCodec.decode(msg.text) }
                                 val bodyText = decoded.bodyText
                                 val isSearchHit = searchQuery.isNotBlank() && searchMatches.getOrNull(activeSearchIdx)?.let { messages.getOrNull(it)?.id == msg.id } == true
-                                val isPinnedHere = pinnedMessage?.messageId == msg.id
+                                val isPinnedHere = !isMsgDeleted && pinnedMessage?.messageId == msg.id
                                 var dragOffsetX by remember(msg.id) { mutableFloatStateOf(0f) }
 
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .offset { IntOffset(dragOffsetX.roundToInt(), 0) }
-                                        .pointerInput(msg.id, isBlocked, isTargetProtectedAdmin) {
-                                            if (isBlocked || isTargetProtectedAdmin) return@pointerInput
-                                            detectHorizontalDragGestures(
-                                                onDragEnd = {
-                                                    if (kotlin.math.abs(dragOffsetX) >= 56f) {
-                                                        replyTarget = buildReplyRef(msg)
-                                                    }
-                                                    dragOffsetX = 0f
-                                                },
-                                                onDragCancel = { dragOffsetX = 0f },
-                                                onHorizontalDrag = { _, dragAmount ->
-                                                    dragOffsetX = (dragOffsetX + dragAmount).coerceIn(-84f, 84f)
-                                                }
-                                            )
-                                        },
-                                    horizontalArrangement = if (isMine) Arrangement.End else Arrangement.Start,
-                                    verticalAlignment = Alignment.Bottom
+                                // Ensure any deleted voice message stops playing immediately on both sides
+                                LaunchedEffect(isMsgDeleted, msg.id) {
+                                    if (isMsgDeleted) {
+                                        com.example.ui.components.ChatAudioPlayerManager.stopIfPlaying(msg.id)
+                                    }
+                                }
+
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalAlignment = if (isMine) Alignment.End else Alignment.Start
                                 ) {
-                                    if (isMine) {
-                                        IconButton(
-                                            onClick = { deleteTargetMsg = msg },
-                                            modifier = Modifier.testTag("delete_dm_${msg.id}")
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Filled.Delete,
-                                                contentDescription = strings.deleteMessage,
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-                                    }
-                                    val useApex = apexCustomization.isEffectivelyActive
-                                    val bubbleColor = if (isMine && useApex) {
-                                        when (apexCustomization.activeBubbleStyle) {
-                                            com.example.ui.components.ApexBubbleStyle.CLASSIC -> MaterialTheme.colorScheme.primary
-                                            com.example.ui.components.ApexBubbleStyle.TRACK_GOLD -> androidx.compose.ui.graphics.Color(0xFF1C1709)
-                                            com.example.ui.components.ApexBubbleStyle.EMBER_OUTLINE -> androidx.compose.ui.graphics.Color(0xFF1F120A)
-                                            com.example.ui.components.ApexBubbleStyle.TEAL_APEX -> androidx.compose.ui.graphics.Color(0xFF0A1D1A)
-                                        }
-                                    } else if (isMine) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.surfaceVariant
-                                    }
-                                    val bubbleBorder = when {
-                                        isSearchHit -> com.example.ui.theme.StadiumGold
-                                        isPinnedHere -> com.example.ui.theme.StadiumGold.copy(alpha = 0.7f)
-                                        useApex && isMine -> apexCustomization.activeAccentColor
-                                        !isMine -> if (useApex) apexCustomization.activeAccentColor.copy(alpha = 0.4f) else MaterialTheme.colorScheme.outlineVariant
-                                        else -> null
-                                    }
-                                    val bubbleShape = RoundedCornerShape(
-                                        topStart = 18.dp,
-                                        topEnd = 18.dp,
-                                        bottomStart = if (isMine) 18.dp else 4.dp,
-                                        bottomEnd = if (isMine) 4.dp else 18.dp
-                                    )
-                                    Surface(
-                                        color = bubbleColor,
-                                        shape = bubbleShape,
+                                    Row(
                                         modifier = Modifier
-                                            .widthIn(max = 280.dp)
-                                            .then(
-                                                if (bubbleBorder != null) {
-                                                    Modifier.border(if (isSearchHit) 2.dp else 1.dp, bubbleBorder, bubbleShape)
-                                                } else {
-                                                    Modifier
-                                                }
-                                            )
-                                            .combinedClickable(
-                                                onClick = {},
-                                                onLongClick = { actionTargetMsg = msg }
-                                            )
+                                            .fillMaxWidth()
+                                            .offset { IntOffset(dragOffsetX.roundToInt(), 0) }
+                                            .pointerInput(msg.id, isBlocked, isTargetProtectedAdmin, isMsgDeleted) {
+                                                if (isBlocked || isTargetProtectedAdmin || isMsgDeleted) return@pointerInput
+                                                detectHorizontalDragGestures(
+                                                    onDragEnd = {
+                                                        if (kotlin.math.abs(dragOffsetX) >= 56f) {
+                                                            replyTarget = buildReplyRef(msg)
+                                                        }
+                                                        dragOffsetX = 0f
+                                                    },
+                                                    onDragCancel = { dragOffsetX = 0f },
+                                                    onHorizontalDrag = { _, dragAmount ->
+                                                        dragOffsetX = (dragOffsetX + dragAmount).coerceIn(-84f, 84f)
+                                                    }
+                                                )
+                                            },
+                                        horizontalArrangement = if (isMine) Arrangement.End else Arrangement.Start,
+                                        verticalAlignment = Alignment.Bottom
                                     ) {
-                                        Column(
-                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
-                                        ) {
-                                            decoded.replyTo?.let { replyRef ->
-                                                val isOriginalDeleted = deletedMsgIds.contains(replyRef.messageId) || !existingMsgIds.contains(replyRef.messageId)
-                                                com.example.ui.components.ReplyQuoteInsideBubble(
-                                                    replyTo = replyRef,
-                                                    isMine = isMine,
-                                                    originalDeleted = isOriginalDeleted,
-                                                    strings = cs,
-                                                    onTapQuote = { jumpToMessageById(replyRef.messageId) }
-                                                )
-                                            }
-                                            val isSharedReel = msg.type.equals("reel", ignoreCase = true)
-                                            val isReelUnavailable = isSharedReel && (
-                                                msg.videoUrl.isNullOrBlank() ||
-                                                    (!msg.reelId.isNullOrBlank() && deletedReelIds.contains(msg.reelId))
-                                                )
-                                            val voiceSec = remember(bodyText) { com.example.data.VoiceNotePolicy.parseVoiceDurationSec(bodyText) }
-                                            val songRef = remember(bodyText) { com.example.data.VoiceNotePolicy.parseSongMessage(bodyText) }
-                                            when {
-                                                isSharedReel -> {
-                                                    com.example.ui.components.SharedReelChatBubbleCard(
-                                                        message = msg,
-                                                        isUnavailable = isReelUnavailable,
-                                                        language = strings.language,
-                                                        onOpenReel = { onOpenSharedReel(msg) }
-                                                    )
-                                                }
-                                                voiceSec != null -> {
-                                                    com.example.ui.components.VoiceNoteBubble(
-                                                        durationSec = voiceSec,
-                                                        caption = com.example.data.VoiceNotePolicy.stripVoiceTag(bodyText),
-                                                        isMine = isMine,
-                                                        s = px
-                                                    )
-                                                }
-                                                songRef != null -> {
-                                                    com.example.ui.components.ExternalSongChip(song = songRef, s = px)
-                                                }
-                                                else -> {
-                                                    val msgFont = remember(msg.fontStyle, isMine, jlnsPlusActive, chatFontKey) {
-                                                        val key = when {
-                                                            !msg.fontStyle.isNullOrBlank() -> msg.fontStyle
-                                                            isMine && jlnsPlusActive -> chatFontKey
-                                                            else -> "DEFAULT"
-                                                        }
-                                                        com.example.data.JlnsPlusFontStyle.fromKey(key)
-                                                    }
-                                                    Text(
-                                                        text = bodyText,
-                                                        style = MaterialTheme.typography.bodyMedium.copy(
-                                                            fontFamily = msgFont.fontFamily,
-                                                            fontWeight = msgFont.fontWeight,
-                                                            fontStyle = msgFont.fontStyle
-                                                        ),
-                                                        color = if (isMine) {
-                                                            MaterialTheme.colorScheme.onPrimary
-                                                        } else {
-                                                            MaterialTheme.colorScheme.onSurface
-                                                        }
-                                                    )
-                                                }
-                                            }
-                                            Spacer(Modifier.height(3.dp))
-                                            val isSeenByPeer = isMine && msg.seenByUids.any { it != currentUserId }
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        if (isMine && !isMsgDeleted) {
+                                            IconButton(
+                                                onClick = { deleteTargetMsg = msg },
+                                                modifier = Modifier.testTag("delete_dm_${msg.id}")
                                             ) {
-                                                if (isPinnedHere) {
-                                                    Icon(
-                                                        imageVector = Icons.Filled.PushPin,
-                                                        contentDescription = cs.pinnedMessageTitle,
-                                                        tint = com.example.ui.theme.StadiumGold,
-                                                        modifier = Modifier.size(12.dp)
-                                                    )
-                                                }
-                                                Text(
-                                                    text = formatRelativeTime(msg.createdAt, strings),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = if (isMine) {
-                                                        MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.78f)
+                                                Icon(
+                                                    imageVector = Icons.Filled.Delete,
+                                                    contentDescription = cs.deleteForEveryoneTitle,
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        }
+                                        val useApex = apexCustomization.isEffectivelyActive
+                                        val bubbleColor = when {
+                                            isMsgDeleted -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                            isMine && useApex -> when (apexCustomization.activeBubbleStyle) {
+                                                com.example.ui.components.ApexBubbleStyle.CLASSIC -> MaterialTheme.colorScheme.primary
+                                                com.example.ui.components.ApexBubbleStyle.TRACK_GOLD -> androidx.compose.ui.graphics.Color(0xFF1C1709)
+                                                com.example.ui.components.ApexBubbleStyle.EMBER_OUTLINE -> androidx.compose.ui.graphics.Color(0xFF1F120A)
+                                                com.example.ui.components.ApexBubbleStyle.TEAL_APEX -> androidx.compose.ui.graphics.Color(0xFF0A1D1A)
+                                            }
+                                            isMine -> MaterialTheme.colorScheme.primary
+                                            else -> MaterialTheme.colorScheme.surfaceVariant
+                                        }
+                                        val bubbleBorder = when {
+                                            isMsgDeleted -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                            isSearchHit -> com.example.ui.theme.StadiumGold
+                                            isPinnedHere -> com.example.ui.theme.StadiumGold.copy(alpha = 0.7f)
+                                            useApex && isMine -> apexCustomization.activeAccentColor
+                                            !isMine -> if (useApex) apexCustomization.activeAccentColor.copy(alpha = 0.4f) else MaterialTheme.colorScheme.outlineVariant
+                                            else -> null
+                                        }
+                                        val bubbleShape = RoundedCornerShape(
+                                            topStart = 18.dp,
+                                            topEnd = 18.dp,
+                                            bottomStart = if (isMine) 18.dp else 4.dp,
+                                            bottomEnd = if (isMine) 4.dp else 18.dp
+                                        )
+                                        Surface(
+                                            color = bubbleColor,
+                                            shape = bubbleShape,
+                                            modifier = Modifier
+                                                .widthIn(max = 280.dp)
+                                                .then(
+                                                    if (bubbleBorder != null) {
+                                                        Modifier.border(if (isSearchHit) 2.dp else 1.dp, bubbleBorder, bubbleShape)
                                                     } else {
-                                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                                        Modifier
                                                     }
                                                 )
-                                                if (isSeenByPeer) {
+                                                .combinedClickable(
+                                                    onClick = {},
+                                                    onLongClick = { if (!isMsgDeleted) actionTargetMsg = msg }
+                                                )
+                                        ) {
+                                            Column(
+                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+                                            ) {
+                                                if (isMsgDeleted) {
                                                     Text(
-                                                        text = "Vu",
+                                                        text = cs.deletedForEveryoneText,
+                                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                                            fontStyle = androidx.compose.ui.text.font.FontStyle.Italic
+                                                        ),
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                } else {
+                                                    decoded.replyTo?.let { replyRef ->
+                                                        val isOriginalDeleted = deletedMsgIds.contains(replyRef.messageId) ||
+                                                            allMessages.firstOrNull { it.id == replyRef.messageId }?.deletedForEveryone == true ||
+                                                            !existingMsgIds.contains(replyRef.messageId)
+                                                        com.example.ui.components.ReplyQuoteInsideBubble(
+                                                            replyTo = replyRef,
+                                                            isMine = isMine,
+                                                            originalDeleted = isOriginalDeleted,
+                                                            strings = cs,
+                                                            onTapQuote = { jumpToMessageById(replyRef.messageId) }
+                                                        )
+                                                    }
+                                                    val msgType = msg.type.trim().lowercase()
+                                                    val isSharedReel = msgType == "reel"
+                                                    val isCameraImage = msgType == "camera_image"
+                                                    val isRealImage = msgType == "image" || bodyText.startsWith("[JLNS_MEDIA:")
+                                                    val isRealAudio = msgType == "audio"
+                                                    val isReelUnavailable = isSharedReel && (
+                                                        msg.videoUrl.isNullOrBlank() ||
+                                                            (!msg.reelId.isNullOrBlank() && deletedReelIds.contains(msg.reelId))
+                                                        )
+                                                    val voiceSec = remember(bodyText) { com.example.data.VoiceNotePolicy.parseVoiceDurationSec(bodyText) }
+                                                    val songRef = remember(bodyText) { com.example.data.VoiceNotePolicy.parseSongMessage(bodyText) }
+                                                    when {
+                                                        isSharedReel -> {
+                                                            com.example.ui.components.SharedReelChatBubbleCard(
+                                                                message = msg,
+                                                                isUnavailable = isReelUnavailable,
+                                                                language = strings.language,
+                                                                onOpenReel = { onOpenSharedReel(msg) }
+                                                            )
+                                                        }
+                                                        isCameraImage -> {
+                                                            com.example.ui.components.ChatCameraImageBubble(
+                                                                message = msg,
+                                                                isMine = isMine,
+                                                                currentUserId = currentUserId,
+                                                                strings = cs,
+                                                                onOpenSecureViewer = { url, isLimited ->
+                                                                    if (isMine || !isLimited) {
+                                                                        viewerImageState = url to isLimited
+                                                                    } else if (onRecordCameraView != null) {
+                                                                        onRecordCameraView(msg.conversationId.ifBlank { chatKey }, msg.id) { allowed ->
+                                                                            if (allowed) {
+                                                                                viewerImageState = url to true
+                                                                            } else {
+                                                                                onShowToast(cs.cameraExpiredLabel)
+                                                                            }
+                                                                        }
+                                                                    } else {
+                                                                        viewerImageState = url to true
+                                                                    }
+                                                                },
+                                                                onOpenNormalViewer = { url ->
+                                                                    viewerImageState = url to false
+                                                                }
+                                                            )
+                                                        }
+                                                        isRealImage -> {
+                                                            val resolvedImageUrl = msg.imageUrl?.takeIf { it.isNotBlank() }
+                                                                ?: bodyText.substringAfter("]").trim().takeIf { it.startsWith("https://") }
+                                                            com.example.ui.components.ChatImageBubble(
+                                                                imageUrl = resolvedImageUrl,
+                                                                isMine = isMine,
+                                                                strings = cs,
+                                                                onOpenFullScreen = { url ->
+                                                                    viewerImageState = url to false
+                                                                }
+                                                            )
+                                                        }
+                                                        isRealAudio -> {
+                                                            com.example.ui.components.ChatVoiceNoteBubble(
+                                                                messageId = msg.id,
+                                                                audioUrl = msg.audioUrl,
+                                                                durationSec = msg.duration.coerceAtLeast(1),
+                                                                isMine = isMine,
+                                                                strings = cs
+                                                            )
+                                                        }
+                                                        voiceSec != null -> {
+                                                            // Legacy encoded voice tag without audioUrl: show stream-only player error cleanly
+                                                            com.example.ui.components.ChatVoiceNoteBubble(
+                                                                messageId = msg.id,
+                                                                audioUrl = msg.audioUrl,
+                                                                durationSec = voiceSec,
+                                                                isMine = isMine,
+                                                                strings = cs
+                                                            )
+                                                        }
+                                                        songRef != null -> {
+                                                            com.example.ui.components.ExternalSongChip(song = songRef, s = px)
+                                                        }
+                                                        else -> {
+                                                            val msgFont = remember(msg.fontStyle, isMine, jlnsPlusActive, chatFontKey) {
+                                                                val key = when {
+                                                                    !msg.fontStyle.isNullOrBlank() -> msg.fontStyle
+                                                                    isMine && jlnsPlusActive -> chatFontKey
+                                                                    else -> "DEFAULT"
+                                                                }
+                                                                com.example.data.JlnsPlusFontStyle.fromKey(key)
+                                                            }
+                                                            Text(
+                                                                text = bodyText,
+                                                                style = MaterialTheme.typography.bodyMedium.copy(
+                                                                    fontFamily = msgFont.fontFamily,
+                                                                    fontWeight = msgFont.fontWeight,
+                                                                    fontStyle = msgFont.fontStyle
+                                                                ),
+                                                                color = if (isMine) {
+                                                                    MaterialTheme.colorScheme.onPrimary
+                                                                } else {
+                                                                    MaterialTheme.colorScheme.onSurface
+                                                                }
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                Spacer(Modifier.height(3.dp))
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                                ) {
+                                                    if (isPinnedHere) {
+                                                        Icon(
+                                                            imageVector = Icons.Filled.PushPin,
+                                                            contentDescription = cs.pinnedMessageTitle,
+                                                            tint = com.example.ui.theme.StadiumGold,
+                                                            modifier = Modifier.size(12.dp)
+                                                        )
+                                                    }
+                                                    Text(
+                                                        text = formatRelativeTime(msg.createdAt, strings),
                                                         style = MaterialTheme.typography.labelSmall,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = com.example.ui.theme.LaneTeal
+                                                        color = when {
+                                                            isMsgDeleted -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                                                            isMine -> MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.78f)
+                                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                                        }
                                                     )
                                                 }
                                             }
                                         }
+                                        if (!isMine && !isMsgDeleted) {
+                                            IconButton(
+                                                onClick = { reportTargetMsg = msg },
+                                                modifier = Modifier.testTag("report_dm_${msg.id}")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Flag,
+                                                    contentDescription = finalStrings.reportActionLabel,
+                                                    tint = com.example.ui.theme.StadiumGold.copy(alpha = 0.8f),
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        }
                                     }
-                                    if (!isMine) {
-                                        IconButton(
-                                            onClick = { reportTargetMsg = msg },
-                                            modifier = Modifier.testTag("report_dm_${msg.id}")
+
+                                    // Instagram-style read receipt ONLY beneath the last message sent by the current user,
+                                    // and NEVER shown on messages deleted for everyone.
+                                    if (isMine && msg.id == lastMyMessageId && !isMsgDeleted) {
+                                        val isSeenByPeer = msg.hasPeerSeen(currentUserId)
+                                        val peerSeenTs = msg.peerSeenAtTimestamp(currentUserId)
+                                        val receiptLabel = if (isSeenByPeer) {
+                                            val rel = com.example.ui.components.formatSeenRelativeShort(
+                                                timestamp = peerSeenTs,
+                                                nowMs = seenTickNowMs,
+                                                strings = cs
+                                            )
+                                            "${cs.msgSeenLabel} · $rel"
+                                        } else {
+                                            cs.msgSentLabel
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .padding(top = 2.dp, end = 6.dp)
+                                                .testTag("dm_seen_receipt_footer"),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Filled.Flag,
-                                                contentDescription = finalStrings.reportActionLabel,
-                                                tint = com.example.ui.theme.StadiumGold.copy(alpha = 0.8f),
-                                                modifier = Modifier.size(16.dp)
+                                                imageVector = if (isSeenByPeer) Icons.Filled.DoneAll else Icons.Filled.Check,
+                                                contentDescription = receiptLabel,
+                                                tint = if (isSeenByPeer) com.example.ui.theme.LaneTeal else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                            Text(
+                                                text = receiptLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (isSeenByPeer) com.example.ui.theme.LaneTeal else MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
                                     }
@@ -1196,16 +1449,68 @@ private fun DirectChatView(
         } else if (showVoiceRecorder) {
             com.example.ui.components.VoiceNoteRecorderBar(
                 s = px,
+                micMutedMsg = cs.voiceMicMutedMsg,
+                minDurationMsg = cs.voiceMinDurationMsg,
+                recordErrorMsg = cs.voiceRecordErrorMsg,
                 onSendVoice = { durSec ->
                     val safeDur = com.example.data.VoiceNotePolicy.validateDurationSec(durSec)
                     onSendMessage(com.example.data.VoiceNotePolicy.encodeVoiceMessage(safeDur), replyTarget)
                     replyTarget = null
                     showVoiceRecorder = false
                 },
+                onSendVoiceClip = { clip ->
+                    val pendingReply = replyTarget
+                    replyTarget = null
+                    showVoiceRecorder = false
+                    isUploadingMedia = true
+                    onShowToast(cs.uploadingMediaMsg)
+                    scope.launch {
+                        val upload = com.example.ui.components.ChatMediaStorageHelper.uploadVoiceNote(
+                            conversationId = chatKey,
+                            senderUid = currentUserId,
+                            audioFile = clip.file
+                        )
+                        runCatching { clip.file.delete() }
+                        isUploadingMedia = false
+                        upload
+                            .onSuccess { uploaded ->
+                                if (onSendMediaMessage != null) {
+                                    onSendMediaMessage(
+                                        "audio",
+                                        "🎤 ${com.example.data.VoiceNotePolicy.formatTimer(clip.durationSec)}",
+                                        uploaded.downloadUrl,
+                                        clip.durationSec,
+                                        null,
+                                        uploaded.storagePath,
+                                        "forever",
+                                        pendingReply
+                                    )
+                                } else {
+                                    onSendMessage(com.example.data.VoiceNotePolicy.encodeVoiceMessage(clip.durationSec), pendingReply)
+                                }
+                            }
+                            .onFailure {
+                                onShowToast(cs.uploadFailedMsg)
+                            }
+                    }
+                },
                 onPermissionDenied = { msg -> onShowToast(msg) },
                 onCancel = { showVoiceRecorder = false }
             )
         } else {
+            if (isUploadingMedia) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp), color = com.example.ui.theme.StadiumGold)
+                    Text(cs.uploadingMediaMsg, style = MaterialTheme.typography.labelSmall, color = com.example.ui.theme.StadiumGold)
+                }
+            }
             replyTarget?.let { activeReply ->
                 com.example.ui.components.ReplyPreviewInputBar(
                     replyTo = activeReply,
@@ -1221,9 +1526,17 @@ private fun DirectChatView(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(
+                    onClick = { showCameraOverlay = true },
+                    enabled = !isUploadingMedia,
+                    modifier = Modifier.testTag("dm_camera_btn")
+                ) {
+                    Icon(Icons.Filled.PhotoCamera, contentDescription = cs.cameraCaptureBtn, tint = com.example.ui.theme.StadiumGold)
+                }
+                IconButton(
                     onClick = {
                         photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                     },
+                    enabled = !isUploadingMedia,
                     modifier = Modifier.testTag("dm_attach_photo_btn")
                 ) {
                     Icon(Icons.Filled.AttachFile, contentDescription = px.attachPhotoBtn, tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1236,6 +1549,7 @@ private fun DirectChatView(
                 }
                 IconButton(
                     onClick = { showVoiceRecorder = true },
+                    enabled = !isUploadingMedia,
                     modifier = Modifier.testTag("dm_voice_btn")
                 ) {
                     Icon(Icons.Filled.Mic, contentDescription = px.voiceRecordBtn, tint = MaterialTheme.colorScheme.primary)
@@ -1288,7 +1602,7 @@ private fun DirectChatView(
             canDelete = target.senderUid == currentUserId,
             canReport = target.senderUid != currentUserId,
             cancelLabel = strings.cancel,
-            deleteLabel = strings.deleteMessage,
+            deleteLabel = cs.deleteForEveryoneTitle,
             reportLabel = finalStrings.reportActionLabel,
             onReply = { replyTarget = buildReplyRef(target) },
             onTogglePin = {
@@ -1312,6 +1626,60 @@ private fun DirectChatView(
             onDelete = { deleteTargetMsg = target },
             onReport = { reportTargetMsg = target },
             onDismiss = { actionTargetMsg = null }
+        )
+    }
+
+    if (showCameraOverlay) {
+        com.example.ui.components.ChatDirectCameraOverlay(
+            strings = cs,
+            cancelLabel = strings.cancel,
+            onSendCapturedPhoto = { uri, viewLimit ->
+                showCameraOverlay = false
+                val pendingReply = replyTarget
+                replyTarget = null
+                isUploadingMedia = true
+                onShowToast(cs.uploadingMediaMsg)
+                scope.launch {
+                    val upload = com.example.ui.components.ChatMediaStorageHelper.uploadOriginalImage(
+                        context = context,
+                        conversationId = chatKey,
+                        senderUid = currentUserId,
+                        uri = uri,
+                        isCamera = true
+                    )
+                    isUploadingMedia = false
+                    upload
+                        .onSuccess { uploaded ->
+                            if (onSendMediaMessage != null) {
+                                onSendMediaMessage(
+                                    "camera_image",
+                                    cs.cameraPhotoBadge,
+                                    null,
+                                    0,
+                                    uploaded.downloadUrl,
+                                    uploaded.storagePath,
+                                    viewLimit,
+                                    pendingReply
+                                )
+                            } else {
+                                onSendMessage(uploaded.downloadUrl, pendingReply)
+                            }
+                        }
+                        .onFailure {
+                            onShowToast(cs.uploadFailedMsg)
+                        }
+                }
+            },
+            onDismiss = { showCameraOverlay = false }
+        )
+    }
+
+    viewerImageState?.let { (url, secureMode) ->
+        com.example.ui.components.ChatImageFullScreenViewer(
+            imageUrl = url,
+            secureMode = secureMode,
+            strings = cs,
+            onDismiss = { viewerImageState = null }
         )
     }
 
@@ -1341,24 +1709,19 @@ private fun DirectChatView(
     }
 
     deleteTargetMsg?.let { target ->
-        val delTitle = when (strings.language) {
-            com.example.localization.AppLanguage.AR -> "حذف للجميع"
-            com.example.localization.AppLanguage.FR -> "Supprimer pour tous"
-            com.example.localization.AppLanguage.EN -> "Delete for everyone"
-        }
-        val delBody = when (strings.language) {
-            com.example.localization.AppLanguage.AR -> "هل تريد حذف هذه الرسالة من المحادثة لدى الطرفين؟"
-            com.example.localization.AppLanguage.FR -> "Supprimer ce message de la discussion pour les deux participants ?"
-            com.example.localization.AppLanguage.EN -> "Remove this message from the conversation for both participants?"
-        }
         AlertDialog(
             onDismissRequest = { deleteTargetMsg = null },
-            title = { Text(delTitle, fontWeight = FontWeight.Bold) },
-            text = { Text(delBody) },
+            title = { Text(cs.deleteForEveryoneTitle, fontWeight = FontWeight.Bold) },
+            text = { Text(cs.deleteForEveryoneConfirmBody) },
             confirmButton = {
                 Button(
                     onClick = {
-                        onDeleteMessage(target.conversationId, target.id)
+                        com.example.ui.components.ChatAudioPlayerManager.stopIfPlaying(target.id)
+                        if (onDeleteMessageObj != null) {
+                            onDeleteMessageObj(target)
+                        } else {
+                            onDeleteMessage(target.conversationId, target.id)
+                        }
                         deleteTargetMsg = null
                     },
                     colors = ButtonDefaults.buttonColors(
@@ -1367,7 +1730,7 @@ private fun DirectChatView(
                     ),
                     modifier = Modifier.testTag("confirm_delete_dm_btn")
                 ) {
-                    Text(delTitle, fontWeight = FontWeight.Bold)
+                    Text(cs.deleteForEveryoneTitle, fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {

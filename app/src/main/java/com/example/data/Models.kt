@@ -275,6 +275,8 @@ data class Conversation(
     val participantNames: Map<String, String> = emptyMap(),
     val lastMessage: String = "",
     val lastSenderUid: String = "",
+    val lastReadAt: Map<String, Timestamp?> = emptyMap(),
+    val lastSeenAt: Map<String, Timestamp?> = emptyMap(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -289,15 +291,54 @@ data class DirectMessage(
     val senderName: String = "",
     val text: String = "",
     val fontStyle: String? = null,
-    val type: String = "text", // "text" | "reel"
+    val type: String = "text", // "text" | "reel" | "audio" | "image" | "camera_image"
     val reelId: String? = null,
     val videoUrl: String? = null,
     val thumbnailUrl: String? = null,
     val reelCaption: String? = null,
     val reelAuthorName: String? = null,
+    val audioUrl: String? = null,
+    val duration: Int = 0,
+    val imageUrl: String? = null,
+    val storagePath: String? = null,
+    val viewLimit: String = "forever", // "1" | "2" | "forever"
+    val viewedBy: Map<String, Int> = emptyMap(),
     val seenByUids: List<String> = emptyList(),
+    val seenBy: Map<String, Boolean> = emptyMap(),
+    val seenAt: Map<String, Timestamp?> = emptyMap(),
+    val deletedForEveryone: Boolean = false,
+    val deletedBy: String? = null,
+    val deletedAt: Timestamp? = null,
     @ServerTimestamp val createdAt: Timestamp? = null
-)
+) {
+    fun resolvedViewLimit(): String = when (viewLimit.trim().lowercase()) {
+        "1" -> "1"
+        "2" -> "2"
+        else -> "forever"
+    }
+
+    fun numericViewLimit(): Int? = when (resolvedViewLimit()) {
+        "1" -> 1
+        "2" -> 2
+        else -> null
+    }
+
+    fun isLimitedCameraImage(): Boolean =
+        type.equals("camera_image", ignoreCase = true) && numericViewLimit() != null
+
+    fun receiverViewCount(receiverUid: String): Int =
+        if (receiverUid.isBlank() || receiverUid == senderUid) 0 else (viewedBy[receiverUid] ?: 0)
+
+    fun totalPeerViews(): Int =
+        viewedBy.entries.filter { it.key != senderUid }.sumOf { it.value }
+
+    fun hasPeerSeen(currentUid: String): Boolean =
+        seenBy.any { (uid, seen) -> uid != currentUid && seen } ||
+            seenByUids.any { it != currentUid }
+
+    fun peerSeenAtTimestamp(currentUid: String): Timestamp? =
+        seenAt.entries.firstOrNull { it.key != currentUid && it.value != null }?.value
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -318,6 +359,9 @@ data class TeamChatMessage(
     val senderName: String = "",
     val senderAvatarPreset: String = "flame",
     val text: String = "",
+    val deletedForEveryone: Boolean = false,
+    val deletedBy: String? = null,
+    val deletedAt: Timestamp? = null,
     @ServerTimestamp val createdAt: Timestamp? = null
 )
 

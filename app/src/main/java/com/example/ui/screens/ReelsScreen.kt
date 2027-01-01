@@ -129,11 +129,12 @@ fun ReelsScreen(
     var searchQuery by remember { mutableStateOf("") }
 
     val baseReels = remember(reels, fallbackSharedReel) {
-        if (fallbackSharedReel != null && reels.none { it.id == fallbackSharedReel.id }) {
+        val merged = if (fallbackSharedReel != null && reels.none { it.id == fallbackSharedReel.id }) {
             listOf(fallbackSharedReel) + reels
         } else {
             reels
         }
+        merged.filterNot { com.example.data.ImageUtils.isLegacyTrackPresetReel(it.videoUrl, it.thumbnailUrl) }
     }
     val hashtagSuggestions = remember(baseReels, blockedUids) {
         com.example.data.extractHashtagsFromReels(

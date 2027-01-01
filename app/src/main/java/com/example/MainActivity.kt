@@ -998,17 +998,6 @@ private fun JlsnAuthenticatedShell(
         }
     }
 
-    val openDirectChat: (String) -> Unit = { peerUid ->
-        val peerProfile = athletesMap[peerUid]
-        if (!isAdminEmail && com.example.data.isJlnsAdminTarget(peerProfile, peerUid, jlnsAdminUids)) {
-            scope.launch { snackbarHostState.showSnackbar(pxStrings.adminProtectedNoDm) }
-        } else {
-            closeAllOverlays()
-            viewModel.openChat(peerUid)
-            showMessages = true
-        }
-    }
-
     val svStrings = remember(selectedLanguage) { com.example.localization.socialVaultStringsFor(selectedLanguage) }
     val appDb = firestoreDb
     val socialRepo = remember(appDb, firebaseAuth) {
@@ -1030,6 +1019,38 @@ private fun JlsnAuthenticatedShell(
     val myFollowers by remember(socialRepo, currentUserId) {
         socialRepo.observeFollowers(currentUserId)
     }.collectAsStateWithLifecycle(initialValue = emptyList())
+
+    val openDirectChat: (String) -> Unit = { peerUid ->
+        val peerProfile = athletesMap[peerUid]
+        val existingPeers = (conversationsState as? UiState.Success)?.data
+            ?.mapNotNull { c -> c.participantUids.firstOrNull { it != currentUserId } }
+            ?.toSet()
+            .orEmpty()
+        val myFollowerUids = myFollowers.map { it.followerUid.ifBlank { it.id } }.toSet()
+        if (!isAdminEmail && com.example.data.isJlnsAdminTarget(peerProfile, peerUid, jlnsAdminUids)) {
+            scope.launch { snackbarHostState.showSnackbar(pxStrings.adminProtectedNoDm) }
+        } else if (
+            !com.example.data.RoleExperienceConfig.canMessagePeer(
+                currentUserId = currentUserId,
+                peerUid = peerUid,
+                peerProfile = peerProfile,
+                adminUids = jlnsAdminUids,
+                followingIds = followingIds,
+                followerIds = myFollowerUids,
+                existingConversationPeerUids = existingPeers
+            )
+        ) {
+            scope.launch {
+                snackbarHostState.showSnackbar(
+                    com.example.data.RoleExperienceConfig.followRequiredToDmMessage(selectedLanguage)
+                )
+            }
+        } else {
+            closeAllOverlays()
+            viewModel.openChat(peerUid)
+            showMessages = true
+        }
+    }
     val followRequests by remember(socialRepo, currentUserId) {
         socialRepo.observeIncomingFollowRequests(currentUserId)
     }.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -1655,6 +1676,7 @@ private fun JlsnAuthenticatedShell(
                                     }
                                 },
                                 closedTeamIds = closedTeamIds,
+                                currentUserRole = currentUserRole,
                                 onOpenMemberProfile = { target ->
                                     openMemberProfile(target.userId.ifBlank { target.id })
                                 }
@@ -1666,6 +1688,7 @@ private fun JlsnAuthenticatedShell(
                                     startInStoryMode = createInStoryMode,
                                     isBusy = isBusy,
                                     jlnsPlusActive = isJpActive,
+                                    currentUserRole = currentUserRole,
                                     defaultStoryFontKey = effectiveTempPerks.customStoryFontEffective,
                                     teammates = athletes.filter { (it.userId.ifBlank { it.id }) != currentUserId },
                                     onOpenJlnsPlusPlans = { showJlWallet = true },
@@ -2302,6 +2325,8 @@ private fun JlsnAuthenticatedShell(
         JlsnMessagesOverlayHost(
             selectedLanguage = selectedLanguage,
             followingIds = followingIds,
+            followerIds = myFollowers.map { it.followerUid.ifBlank { it.id } }.toSet(),
+            currentUserRole = currentUserRole,
             conversationsState = conversationsState,
             messagesState = activeMessagesState,
             athletes = athletes,
@@ -3840,6 +3865,8 @@ private fun StartupRecoveryScreen(
 private fun JlsnMessagesOverlayHost(
     selectedLanguage: AppLanguage = AppLanguage.AR,
     followingIds: Set<String> = emptySet(),
+    followerIds: Set<String> = emptySet(),
+    currentUserRole: JlsnRole = JlsnRole.MEMBER,
     conversationsState: com.example.data.UiState<List<com.example.data.Conversation>>,
     messagesState: com.example.data.UiState<List<com.example.data.DirectMessage>>,
     athletes: List<AthleteProfile>,
@@ -3880,6 +3907,9 @@ private fun JlsnMessagesOverlayHost(
         coachUids = coachUids,
         currentUserId = currentUserId,
         activePeerUid = activePeerUid,
+        followingIds = followingIds,
+        followerIds = followerIds,
+        currentUserRole = currentUserRole,
         onSelectPeer = { viewModel.openChat(it) },
         onBackFromChat = { viewModel.closeChat() },
         onSendMessage = { peerUid, peerName, text ->
@@ -3907,9 +3937,40 @@ private fun JlsnMessagesOverlayHost(
                 )
             }
         },
+        onSendMediaMessage = { peerUid, peerName, messageType, previewLabel, audioUrl, durationSec, imageUrl, storagePath, viewLimit, replyTo ->
+            if (blockedUids.contains(peerUid)) {
+                scope.launch { snackbarHostState.showSnackbar(chatSessionStrings.blockedCannotSendToast) }
+            } else {
+                viewModel.sendMediaDirectMessage(
+                    otherUid = peerUid,
+                    otherName = peerName,
+                    messageType = messageType,
+                    previewLabel = previewLabel,
+                    audioUrl = audioUrl,
+                    durationSec = durationSec,
+                    imageUrl = imageUrl,
+                    storagePath = storagePath,
+                    viewLimit = viewLimit,
+                    replyTo = replyTo
+                )
+            }
+        },
+        onRecordCameraView = { convId, msgId, onResult ->
+            viewModel.recordCameraImageView(convId, msgId, onResult)
+        },
         onDeleteMessage = { convId, msgId ->
             scope.launch { jpPrefs.markMessageDeleted(msgId) }
             viewModel.deleteDirectMessage(convId, msgId)
+        },
+        onDeleteMessageObj = { msg ->
+            scope.launch { jpPrefs.markMessageDeleted(msg.id) }
+            viewModel.deleteDirectMessage(
+                conversationId = msg.conversationId,
+                messageId = msg.id,
+                audioUrl = msg.audioUrl,
+                imageUrl = msg.imageUrl,
+                storagePath = msg.storagePath
+            )
         },
         deletedMsgIds = deletedMsgIds,
         pinnedMessages = pinnedMessagesMap,

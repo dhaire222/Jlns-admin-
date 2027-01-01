@@ -724,7 +724,10 @@ fun ProfileScreen(
                                 color = if (isProJlVerified) ProJlUsernameColor else ProfileOrange,
                                 modifier = Modifier.testTag("profile_username_text")
                             )
-                            if (showSportsStats && profile.specialty.isNotBlank()) {
+                            if (com.example.data.RoleExperienceConfig.canViewTrainingSport(currentUserRole) &&
+                                showSportsStats &&
+                                profile.specialty.isNotBlank()
+                            ) {
                                 Surface(
                                     color = ProfileCard,
                                     shape = RoundedCornerShape(999.dp),
@@ -732,7 +735,7 @@ fun ProfileScreen(
                                     modifier = Modifier.testTag("profile_sport_badge")
                                 ) {
                                     Text(
-                                        text = strings.disciplineLabel(discipline),
+                                        text = com.example.data.RoleExperienceConfig.trainingSportLabel(profile.specialty, selectedLanguage),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = Color(0xFFD6DCE8),
                                         fontWeight = FontWeight.SemiBold,
@@ -1451,7 +1454,7 @@ fun ProfileScreen(
         var displayName by remember(profile) { mutableStateOf(profile.displayName) }
         var handle by remember(profile) { mutableStateOf(profile.handle) }
         var bio by remember(profile) { mutableStateOf(profile.bio) }
-        var specialty by remember(profile) { mutableStateOf(TrackDiscipline.fromKey(profile.specialty)) }
+        var selectedSportKey by remember(profile) { mutableStateOf(profile.specialty.trim()) }
         var avatarPreset by remember(profile) { mutableStateOf(profile.avatarPreset) }
         var best100m by remember(profile) { mutableStateOf(profile.best100m.orEmpty()) }
         var best200m by remember(profile) { mutableStateOf(profile.best200m.orEmpty()) }
@@ -1492,11 +1495,19 @@ fun ProfileScreen(
                     OutlinedTextField(value = displayName, onValueChange = { if (it.length <= 60) displayName = it }, label = { Text(strings.displayNameLabel) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = handle, onValueChange = { if (it.length <= 32) handle = it }, label = { Text(strings.handleLabel) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = bio, onValueChange = { if (it.length <= 220) bio = it }, label = { Text(if (showSportsStats) strings.bioLabel else rbacStrings.bioSimpleLabel) }, maxLines = 2, modifier = Modifier.fillMaxWidth())
-                    if (showSportsStats) {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(TrackDiscipline.entries) { d ->
-                                FilterChip(selected = specialty == d, onClick = { specialty = d }, label = { Text(strings.disciplineLabel(d)) })
-                            }
+                    Text(
+                        text = com.example.data.RoleExperienceConfig.trainingSportFieldLabel(selectedLanguage),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(com.example.data.RoleExperienceConfig.trainingSportOptions, key = { it.key.ifBlank { "none" } }) { opt ->
+                            FilterChip(
+                                selected = selectedSportKey.equals(opt.key, ignoreCase = true),
+                                onClick = { selectedSportKey = opt.key },
+                                label = { Text(opt.label(selectedLanguage)) },
+                                modifier = Modifier.testTag("edit_sport_${opt.key.ifBlank { "none" }.lowercase()}")
+                            )
                         }
                     }
                     Text(strings.genderLabel, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
@@ -1526,7 +1537,7 @@ fun ProfileScreen(
             },
             confirmButton = {
                 Button(onClick = {
-                    onUpdateProfile(displayName, handle, bio, specialty.key, avatarPreset, best100m, best200m, best400m, bestLongJump, selectedGender, selectedBirthDate)
+                    onUpdateProfile(displayName, handle, bio, selectedSportKey, avatarPreset, best100m, best200m, best400m, bestLongJump, selectedGender, selectedBirthDate)
                     showEditDialog = false
                 }) { Text(strings.save) }
             },

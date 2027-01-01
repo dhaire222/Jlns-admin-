@@ -47,6 +47,9 @@ class JlsnFirebaseMessagingService : FirebaseMessagingService() {
                     )
                 }
             }
+            "call_ended", "call_cancelled", "call_missed", "missed" -> {
+                NotificationHelper.cancelIncomingCallNotification(applicationContext)
+            }
             else -> {
                 val senderUid = data["senderUid"].orEmpty().trim()
                 val conversationId = data["conversationId"].orEmpty().trim()

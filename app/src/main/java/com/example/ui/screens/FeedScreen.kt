@@ -136,6 +136,7 @@ fun FeedScreen(
         rawStories
             .filter { st ->
                 !st.highlightsOnly &&
+                    !com.example.data.ImageUtils.isLegacyTrackPresetMedia(st.mediaPreset, st.photoBase64) &&
                     (st.authorUid == currentUserId || isVerifiedCoach || st.audienceUids.isEmpty() || st.audienceUids.contains(currentUserId))
             }
             .sortedByDescending { it.priorityBoost }
@@ -261,7 +262,9 @@ fun FeedScreen(
                 }
                 is UiState.Success -> {
                     val posts = postsState.data.filter { post ->
-                        (!post.hidden || isVerifiedCoach || post.authorUid == currentUserId) && !post.profileOnly
+                        (!post.hidden || isVerifiedCoach || post.authorUid == currentUserId) &&
+                            !post.profileOnly &&
+                            !com.example.data.ImageUtils.isLegacyTrackPresetMedia(post.mediaPreset, post.photoBase64)
                     }
                     if (posts.isEmpty()) {
                         item(key = "empty_feed") {
@@ -608,27 +611,28 @@ fun PostCard(
             }
         }
 
-        // Photo media with double-tap heart burst & PB stat pill
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .aspectRatio(4f / 3f)
-                .pointerInput(post.id, isLiked) {
-                    detectTapGestures(
-                        onDoubleTap = {
-                            showBurstHeart = true
-                            if (!isLiked) onToggleLike()
-                        }
-                    )
-                },
-            contentAlignment = Alignment.Center
-        ) {
-            TrackMediaImage(
-                mediaPreset = post.mediaPreset,
-                photoBase64 = post.photoBase64,
-                contentDescription = post.caption.ifBlank { strings.teamBadge },
-                modifier = Modifier.fillMaxSize()
-            )
+        // User photo media only (text-only posts skip the image box cleanly)
+        if (!post.photoBase64.isNullOrBlank()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(4f / 3f)
+                    .pointerInput(post.id, isLiked) {
+                        detectTapGestures(
+                            onDoubleTap = {
+                                showBurstHeart = true
+                                if (!isLiked) onToggleLike()
+                            }
+                        )
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                TrackMediaImage(
+                    mediaPreset = post.mediaPreset,
+                    photoBase64 = post.photoBase64,
+                    contentDescription = post.caption.ifBlank { strings.teamBadge },
+                    modifier = Modifier.fillMaxSize()
+                )
 
             // Bottom subtle vignette for badge readability
             if (!post.statLabel.isNullOrBlank()) {
@@ -681,6 +685,32 @@ fun PostCard(
                         .scale(heartScale)
                         .alpha(heartAlpha)
                 )
+            }
+            }
+        } else if (!post.statLabel.isNullOrBlank()) {
+            Surface(
+                color = StadiumGold.copy(alpha = 0.14f),
+                shape = RoundedCornerShape(999.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Timer,
+                        contentDescription = null,
+                        tint = StadiumGold,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = post.statLabel,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
         }
 
@@ -863,24 +893,6 @@ private fun EmptyFeedCard(
                 Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(strings.createFirstPost)
-            }
-            Spacer(Modifier.height(10.dp))
-            OutlinedButton(
-                onClick = onSeedHighlights,
-                enabled = !isBusy,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-                    .testTag("seed_starter_highlights_button")
-            ) {
-                if (isBusy) {
-                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                } else {
-                    Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
-                }
-                Spacer(Modifier.width(8.dp))
-                Text(strings.loadStarterHighlights)
             }
         }
     }
