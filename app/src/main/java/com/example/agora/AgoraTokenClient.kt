@@ -1,5 +1,6 @@
 package com.example.agora
 
+import android.util.Log
 import com.google.firebase.auth.FirebaseAuth
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.tasks.await
@@ -33,6 +34,12 @@ enum class TokenFetchError {
     INVALID_RESPONSE
 }
 
+data class WorkerHealthStatus(
+    val reachable: Boolean,
+    val ok: Boolean,
+    val detail: String
+)
+
 /**
  * Fetches dynamic, short-lived (1-hour) Agora AccessToken2 ("007") RTC tokens from the
  * authoritative Cloudflare Worker (`POST BuildConfig.TOKEN_SERVER_URL`) authenticated via
@@ -43,21 +50,73 @@ enum class TokenFetchError {
  * - Sanitizes server error responses so internal details or secrets are never surfaced in UI.
  */
 object AgoraTokenClient {
+    private const val TAG = "AgoraTokenClient"
     private const val CONNECT_TIMEOUT_MS = 10_000
     private const val READ_TIMEOUT_MS = 12_000
+    private const val HEALTH_TIMEOUT_MS = 4_000
     private const val DEFAULT_EXPIRES_IN_SECONDS = 3600
     private const val MIN_EXPIRES_IN_SECONDS = 60
     private const val TRANSIENT_RETRY_DELAY_MS = 600L
+
+    private fun safeLogWarn(message: String) {
+        runCatching { Log.w(TAG, message) }
+    }
+
+    /**
+     * Checks the Cloudflare Worker `GET /health` endpoint (no auth, no secrets)
+     * so the call screen can distinguish Worker downtime/misconfig from token/auth failures.
+     */
+    suspend fun checkWorkerHealth(): WorkerHealthStatus = withContext(Dispatchers.IO) {
+        val healthUrl = AgoraCallConfig.workerHealthUrl()
+        if (healthUrl.isNullOrBlank()) {
+            val diag = AgoraCallConfig.configDiagnosticSummary()
+            safeLogWarn("Worker health skipped: $diag")
+            return@withContext WorkerHealthStatus(reachable = false, ok = false, detail = diag)
+        }
+        var conn: HttpURLConnection? = null
+        try {
+            conn = (URL(healthUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = HEALTH_TIMEOUT_MS
+                readTimeout = HEALTH_TIMEOUT_MS
+                useCaches = false
+                setRequestProperty("Accept", "application/json")
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val body = stream?.use { input ->
+                BufferedReader(InputStreamReader(input, Charsets.UTF_8)).readText()
+            }.orEmpty()
+            val ok = code in 200..299 && runCatching { JSONObject(body).optBoolean("ok", true) }.getOrDefault(true)
+            val status = if (ok) "worker=UP (HTTP $code)" else "worker=DOWN (HTTP $code)"
+            if (!ok) safeLogWarn("Worker health check failed: $status")
+            WorkerHealthStatus(reachable = true, ok = ok, detail = status)
+        } catch (e: IOException) {
+            val detail = "worker=UNREACHABLE (${e::class.java.simpleName})"
+            safeLogWarn("Worker health check failed: $detail")
+            WorkerHealthStatus(reachable = false, ok = false, detail = detail)
+        } catch (e: Exception) {
+            val detail = "worker=ERROR (${e::class.java.simpleName})"
+            safeLogWarn("Worker health check failed: $detail")
+            WorkerHealthStatus(reachable = false, ok = false, detail = detail)
+        } finally {
+            conn?.disconnect()
+        }
+    }
 
     suspend fun fetchRtcToken(
         channelName: String,
         agoraUid: Int,
         role: String = "publisher"
     ): TokenFetchResult = withContext(Dispatchers.IO) {
-        if (!AgoraCallConfig.isTokenServerConfigured()) {
+        val appIdIssue = AgoraCallConfig.appIdConfigIssue()
+        val serverIssue = AgoraCallConfig.tokenServerConfigIssue()
+        if (appIdIssue != null || serverIssue != null) {
+            val diag = AgoraCallConfig.configDiagnosticSummary()
+            safeLogWarn("Agora config invalid: $diag")
             return@withContext TokenFetchResult.Failure(
                 TokenFetchError.SERVER_NOT_CONFIGURED,
-                "TOKEN_SERVER_URL=${AgoraCallConfig.tokenServerUrl.ifBlank { "<empty>" }}"
+                diag
             )
         }
 
@@ -122,6 +181,22 @@ object AgoraTokenClient {
                 agoraUid = safeUid,
                 role = safeRole
             )
+        }
+
+        if (lastResult is TokenFetchResult.Failure) {
+            safeLogWarn("Token fetch failed: reason=${lastResult.reason} detail=${lastResult.detail}")
+            if (lastResult.reason in setOf(
+                    TokenFetchError.NETWORK_ERROR,
+                    TokenFetchError.SERVER_ERROR,
+                    TokenFetchError.INVALID_RESPONSE
+                )
+            ) {
+                val health = checkWorkerHealth()
+                val enriched = listOf(lastResult.detail, health.detail)
+                    .filter { it.isNotBlank() }
+                    .joinToString(" | ")
+                lastResult = lastResult.copy(detail = enriched)
+            }
         }
 
         lastResult

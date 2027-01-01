@@ -289,15 +289,19 @@ fun LiveAgoraCallScreen(
             }
             is TokenFetchResult.Failure -> {
                 isFetchingToken = false
+                val detail = tokenRes.detail
+                val isWorkerDown = detail.contains("worker=UNREACHABLE", ignoreCase = true) ||
+                    detail.contains("worker=DOWN", ignoreCase = true) ||
+                    detail.contains("SERVER_MISCONFIGURED", ignoreCase = true)
                 fetchErrorMessage = when (tokenRes.reason) {
                     TokenFetchError.SERVER_NOT_CONFIGURED -> cs.tokenServerNotConfigured
                     TokenFetchError.ADMIN_BLOCKED -> hx.callAdminBlockedMsg
-                    TokenFetchError.NETWORK_ERROR -> cs.networkError
-                    TokenFetchError.NOT_AUTHENTICATED -> cs.tokenFetchError
+                    TokenFetchError.NOT_AUTHENTICATED -> cs.notAuthenticatedError
+                    TokenFetchError.NETWORK_ERROR -> if (isWorkerDown) cs.workerUnavailable else cs.networkError
                     TokenFetchError.SERVER_ERROR,
-                    TokenFetchError.INVALID_RESPONSE -> cs.tokenFetchError
+                    TokenFetchError.INVALID_RESPONSE -> if (isWorkerDown) cs.workerUnavailable else cs.tokenFetchError
                 }
-                fetchErrorDetail = tokenRes.detail.takeIf { it.isNotBlank() }
+                fetchErrorDetail = detail.takeIf { it.isNotBlank() }
             }
         }
     }
