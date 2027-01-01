@@ -61,11 +61,12 @@ class AgoraCallManager(private val appContext: Context) {
     private val _state = MutableStateFlow(AgoraCallState())
     val state: StateFlow<AgoraCallState> = _state.asStateFlow()
 
+    private var audioModeChanged = false
+
     private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
         when (focusChange) {
             AudioManager.AUDIOFOCUS_LOSS,
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                 engine?.muteLocalAudioStream(true)
                 _state.update { it.copy(isMicMuted = true, audioFocusPaused = true) }
             }
@@ -219,6 +220,7 @@ class AgoraCallManager(private val appContext: Context) {
                 )
             }
             audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+            audioModeChanged = true
         } catch (_: Throwable) {
             // Safe fallback if system denies focus hint
         }
@@ -233,7 +235,10 @@ class AgoraCallManager(private val appContext: Context) {
                 @Suppress("DEPRECATION")
                 audioManager.abandonAudioFocus(audioFocusListener)
             }
-            audioManager.mode = AudioManager.MODE_NORMAL
+            if (audioModeChanged) {
+                audioManager.mode = AudioManager.MODE_NORMAL
+                audioModeChanged = false
+            }
         } catch (_: Throwable) {
             // Ignore cleanup exceptions
         }
@@ -350,6 +355,23 @@ class AgoraCallManager(private val appContext: Context) {
         engine?.let {
             RtcEngine.destroy()
             engine = null
+        }
+    }
+
+    companion object {
+        fun describeErrorCode(code: Int): String = when (code) {
+            0 -> ""
+            -1 -> "Agora Engine initialization failed (-1)"
+            -2 -> "Invalid argument (-2)"
+            -7 -> "Agora Engine not initialized (-7)"
+            17 -> "Join channel rejected (17)"
+            101 -> "Invalid Agora App ID (101)"
+            102 -> "Invalid channel name (102)"
+            103 -> "No Agora server resource (103)"
+            109 -> "Agora token expired (109)"
+            110 -> "Invalid Agora token (110)"
+            120 -> "Agora token rejected / expired (120)"
+            else -> "Agora RTC error ($code)"
         }
     }
 }

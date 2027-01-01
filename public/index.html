@@ -3,6 +3,10 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#0F1115" />
+  <link rel="icon" type="image/png" href="/favicon.png" />
+  <link rel="apple-touch-icon" href="/assets/brand/jlsn-apple-touch-icon.png" />
+  <link rel="manifest" href="/manifest.webmanifest" />
   <title>JLNS Track — Web Auth</title>
   <style>
     :root {
@@ -46,10 +50,22 @@
       margin-bottom: 16px;
     }
     .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
       font-weight: 800;
       font-size: 1.25rem;
       letter-spacing: 0.04em;
       color: var(--gold);
+    }
+    .brand-logo {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      object-fit: cover;
+      border: 1px solid rgba(255, 196, 61, 0.35);
+      background: #121A26;
+      display: block;
     }
     .brand span { color: var(--ember); }
     .langs {
@@ -189,7 +205,10 @@
 <body>
   <main class="card">
     <div class="top">
-      <div class="brand">JLNS <span>TRACK</span></div>
+      <div class="brand">
+        <img class="brand-logo" src="/assets/brand/jlsn-logo-192.png" alt="JLNS Track" />
+        <span>JLNS <strong style="color:var(--ember);">TRACK</strong></span>
+      </div>
       <div class="langs" role="group" aria-label="Language">
         <button class="lang-btn active" data-lang="ar" type="button">AR</button>
         <button class="lang-btn" data-lang="fr" type="button">FR</button>

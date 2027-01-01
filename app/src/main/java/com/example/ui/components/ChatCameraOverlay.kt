@@ -92,7 +92,8 @@ fun ChatDirectCameraOverlay(
     strings: ChatAndSessionStrings,
     cancelLabel: String,
     onSendCapturedPhoto: (uri: Uri, viewLimit: String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onSendCapturedPhotoFile: ((uri: Uri, file: File?, viewLimit: String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -289,10 +290,16 @@ fun ChatDirectCameraOverlay(
                         Button(
                             onClick = {
                                 val uri = capturedUri ?: return@Button
+                                val file = capturedFile
                                 val limit = selectedViewLimit
+                                // Hand file ownership to caller so temp file stays alive until upload completes/retries.
                                 capturedFile = null
                                 capturedUri = null
-                                onSendCapturedPhoto(uri, limit)
+                                if (onSendCapturedPhotoFile != null) {
+                                    onSendCapturedPhotoFile(uri, file, limit)
+                                } else {
+                                    onSendCapturedPhoto(uri, limit)
+                                }
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = CamAccent, contentColor = Color.White),
                             modifier = Modifier

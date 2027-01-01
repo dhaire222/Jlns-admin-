@@ -88,7 +88,11 @@ data class ChatAndSessionStrings(
     val imageLoadFailedMsg: String,
     val tapToViewPhotoLabel: String,
     val sendPhotoBtn: String,
-    val retakePhotoBtn: String
+    val retakePhotoBtn: String,
+    val uploadProgressLabel: (Int) -> String,
+    val retryUploadBtn: String,
+    val photoPreviewTitle: String,
+    val dismissBtn: String
 ) {
     fun muteLabel(option: MuteDurationOption): String = when (option) {
         MuteDurationOption.HOUR_1 -> mute1h
@@ -185,7 +189,11 @@ fun chatAndSessionStringsFor(language: AppLanguage): ChatAndSessionStrings = whe
         imageLoadFailedMsg = "تعذّر تحميل الصورة",
         tapToViewPhotoLabel = "اضغط للمشاهدة",
         sendPhotoBtn = "إرسال الصورة",
-        retakePhotoBtn = "إعادة الالتقاط"
+        retakePhotoBtn = "إعادة الالتقاط",
+        uploadProgressLabel = { p -> "جارٍ الرفع ${p.coerceIn(0, 100)}%" },
+        retryUploadBtn = "إعادة المحاولة",
+        photoPreviewTitle = "معاينة الصورة",
+        dismissBtn = "إلغاء"
     )
     AppLanguage.FR -> ChatAndSessionStrings(
         replyAction = "Répondre",
@@ -272,7 +280,11 @@ fun chatAndSessionStringsFor(language: AppLanguage): ChatAndSessionStrings = whe
         imageLoadFailedMsg = "Échec du chargement de l’image",
         tapToViewPhotoLabel = "Appuyer pour voir",
         sendPhotoBtn = "Envoyer la photo",
-        retakePhotoBtn = "Reprendre"
+        retakePhotoBtn = "Reprendre",
+        uploadProgressLabel = { p -> "Envoi ${p.coerceIn(0, 100)}%" },
+        retryUploadBtn = "Réessayer",
+        photoPreviewTitle = "Aperçu de la photo",
+        dismissBtn = "Annuler"
     )
     AppLanguage.EN -> ChatAndSessionStrings(
         replyAction = "Reply",
@@ -359,6 +371,10 @@ fun chatAndSessionStringsFor(language: AppLanguage): ChatAndSessionStrings = whe
         imageLoadFailedMsg = "Failed to load image",
         tapToViewPhotoLabel = "Tap to view",
         sendPhotoBtn = "Send photo",
-        retakePhotoBtn = "Retake"
+        retakePhotoBtn = "Retake",
+        uploadProgressLabel = { p -> "Uploading ${p.coerceIn(0, 100)}%" },
+        retryUploadBtn = "Retry",
+        photoPreviewTitle = "Photo preview",
+        dismissBtn = "Dismiss"
     )
 }

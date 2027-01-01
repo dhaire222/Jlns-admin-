@@ -117,6 +117,7 @@ import com.example.localization.rbacStringsFor
 import com.example.localization.reelsAndDhaivStringsFor
 import com.example.localization.stringsFor
 import com.example.localization.teamOpsStringsFor
+import com.example.ui.components.JlsnAppLogo
 import com.example.ui.components.JlsnWordmark
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.ClubEventsScreen
@@ -883,12 +884,13 @@ private fun JlsnAuthenticatedShell(
     val flagActivity = androidx.compose.ui.platform.LocalContext.current as? android.app.Activity
     val secureScreenOpen = showReels || showMessages
     androidx.compose.runtime.DisposableEffect(secureScreenOpen) {
+        val window = flagActivity?.window
         if (secureScreenOpen) {
-            flagActivity?.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            com.example.ui.components.SecureFlagGuard.acquire(window)
         }
         onDispose {
             if (secureScreenOpen) {
-                flagActivity?.window?.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                com.example.ui.components.SecureFlagGuard.release(window)
             }
         }
     }
@@ -3820,11 +3822,20 @@ private fun StartupRecoveryScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
+            JlsnAppLogo(
+                size = 56.dp,
+                cornerRadius = 16.dp,
+                borderColor = StadiumGoldBright.copy(alpha = 0.45f),
+                borderWidth = 1.dp,
+                elevation = 8.dp,
+                contentDescription = "JLSN Track"
+            )
+            Spacer(modifier = Modifier.height(14.dp))
             Icon(
                 imageVector = Icons.Filled.Warning,
                 contentDescription = title,
                 tint = StadiumGoldBright,
-                modifier = Modifier.size(48.dp)
+                modifier = Modifier.size(34.dp)
             )
             Spacer(modifier = Modifier.height(16.dp))
             Text(
@@ -3937,9 +3948,10 @@ private fun JlsnMessagesOverlayHost(
                 )
             }
         },
-        onSendMediaMessage = { peerUid, peerName, messageType, previewLabel, audioUrl, durationSec, imageUrl, storagePath, viewLimit, replyTo ->
+        onSendMediaMessage = { peerUid, peerName, messageType, previewLabel, audioUrl, durationSec, imageUrl, storagePath, viewLimit, replyTo, onResult ->
             if (blockedUids.contains(peerUid)) {
                 scope.launch { snackbarHostState.showSnackbar(chatSessionStrings.blockedCannotSendToast) }
+                onResult(kotlin.Result.failure(IllegalStateException(chatSessionStrings.blockedCannotSendToast)))
             } else {
                 viewModel.sendMediaDirectMessage(
                     otherUid = peerUid,
@@ -3951,7 +3963,8 @@ private fun JlsnMessagesOverlayHost(
                     imageUrl = imageUrl,
                     storagePath = storagePath,
                     viewLimit = viewLimit,
-                    replyTo = replyTo
+                    replyTo = replyTo,
+                    onResult = onResult
                 )
             }
         },

@@ -28,6 +28,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Photo
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -46,6 +47,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,6 +61,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -71,8 +74,10 @@ import coil.size.Size
 import com.example.data.DirectMessage
 import com.example.data.VoiceNotePolicy
 import com.example.localization.ChatAndSessionStrings
+import com.example.ui.theme.HeartRed
 import com.example.ui.theme.StadiumGold
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private val MediaAccent = Color(0xFFFF6B2C)
 private val MediaBorder = Color(0xFF262A34)
@@ -82,6 +87,7 @@ private val MediaCard = Color(0xFF181B22)
  * Play-only streaming voice note bubble:
  * - Play / Pause button + interactive progress slider ONLY
  * - Zero download, share, or save actions anywhere on this component
+ * - Regenerates a fresh download URL from [storagePath] when the stored URL expires or fails.
  */
 @Composable
 fun ChatVoiceNoteBubble(
@@ -90,14 +96,22 @@ fun ChatVoiceNoteBubble(
     durationSec: Int,
     isMine: Boolean,
     strings: ChatAndSessionStrings,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    storagePath: String? = null,
+    uploadState: String = "sent",
+    uploadProgress: Int = 0,
+    uploadError: String? = null,
+    onRetryUpload: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val playback by ChatAudioPlayerManager.state.collectAsStateWithLifecycle()
     val isActive = playback.activeMessageId == messageId
     val isPlaying = isActive && playback.isPlaying
     val isBuffering = isActive && playback.isBuffering
-    val hasError = playback.errorMessageId == messageId
+    val hasPlaybackError = playback.errorMessageId == messageId
+    val hasSource = !audioUrl.isNullOrBlank() || !storagePath.isNullOrBlank()
+    val isUploading = uploadState == "uploading"
+    val isUploadFailed = uploadState == "failed"
 
     val fallbackMs = (durationSec.coerceAtLeast(1)) * 1000
     val totalMs = if (isActive && playback.durationMs > 0) playback.durationMs else fallbackMs
@@ -117,7 +131,7 @@ fun ChatVoiceNoteBubble(
 
     Column(
         modifier = modifier
-            .widthIn(min = 190.dp, max = 248.dp)
+            .widthIn(min = 196.dp, max = 252.dp)
             .testTag("voice_bubble_$messageId"),
         verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
@@ -127,51 +141,79 @@ fun ChatVoiceNoteBubble(
         ) {
             IconButton(
                 onClick = {
-                    ChatAudioPlayerManager.togglePlay(
-                        context = context,
-                        messageId = messageId,
-                        audioUrl = audioUrl.orEmpty(),
-                        fallbackDurationSec = durationSec.coerceAtLeast(1)
-                    )
+                    if (isUploadFailed) {
+                        onRetryUpload?.invoke()
+                    } else if (!isUploading && hasSource) {
+                        ChatAudioPlayerManager.togglePlay(
+                            context = context,
+                            messageId = messageId,
+                            audioUrl = audioUrl.orEmpty(),
+                            fallbackDurationSec = durationSec.coerceAtLeast(1),
+                            storagePath = storagePath
+                        )
+                    }
                 },
-                enabled = !audioUrl.isNullOrBlank(),
+                enabled = isUploadFailed && onRetryUpload != null || (!isUploading && hasSource),
                 modifier = Modifier
                     .size(48.dp)
                     .testTag("voice_play_btn_$messageId")
             ) {
-                if (isBuffering) {
-                    CircularProgressIndicator(
-                        strokeWidth = 2.dp,
-                        color = accent,
-                        modifier = Modifier.size(20.dp)
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(if (isMine) Color.Black.copy(alpha = 0.2f) else MediaAccent.copy(alpha = 0.18f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                            contentDescription = strings.voiceStreamOnlyLabel,
-                            tint = accent,
+                when {
+                    isUploading || isBuffering -> {
+                        CircularProgressIndicator(
+                            strokeWidth = 2.dp,
+                            color = accent,
                             modifier = Modifier.size(20.dp)
                         )
+                    }
+                    isUploadFailed -> {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(HeartRed.copy(alpha = 0.25f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Refresh,
+                                contentDescription = strings.retryUploadBtn,
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    else -> {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(if (isMine) Color.Black.copy(alpha = 0.2f) else MediaAccent.copy(alpha = 0.18f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                contentDescription = strings.voiceStreamOnlyLabel,
+                                tint = accent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                 }
             }
 
             Column(modifier = Modifier.weight(1f)) {
                 Slider(
-                    value = if (totalMs > 0) currentMs.toFloat() / totalMs.toFloat() else 0f,
+                    value = when {
+                        isUploading -> (uploadProgress.coerceIn(0, 100) / 100f)
+                        totalMs > 0 -> currentMs.toFloat() / totalMs.toFloat()
+                        else -> 0f
+                    },
                     onValueChange = { fraction ->
-                        if (isActive && totalMs > 0) {
+                        if (!isUploading && !isUploadFailed && isActive && totalMs > 0) {
                             ChatAudioPlayerManager.seekTo(messageId, (fraction * totalMs).toInt())
                         }
                     },
-                    enabled = !audioUrl.isNullOrBlank() && isActive,
+                    enabled = !isUploading && !isUploadFailed && hasSource && isActive,
                     colors = SliderDefaults.colors(
                         thumbColor = accent,
                         activeTrackColor = accent,
@@ -199,29 +241,47 @@ fun ChatVoiceNoteBubble(
                         )
                     }
                     Text(
-                        text = strings.voiceStreamOnlyLabel,
+                        text = when {
+                            isUploading -> strings.uploadProgressLabel(uploadProgress)
+                            isUploadFailed -> strings.retryUploadBtn
+                            else -> strings.voiceStreamOnlyLabel
+                        },
                         style = MaterialTheme.typography.labelSmall,
-                        color = subFg,
+                        color = if (isUploadFailed) HeartRed else subFg,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
             }
         }
-        if (hasError || audioUrl.isNullOrBlank()) {
-            Text(
-                text = strings.voicePlaybackErrorMsg,
-                style = MaterialTheme.typography.labelSmall,
-                color = if (isMine) Color.White.copy(alpha = 0.85f) else StadiumGold
-            )
+        when {
+            isUploadFailed && !uploadError.isNullOrBlank() -> {
+                Text(
+                    text = uploadError,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isMine) Color.White.copy(alpha = 0.92f) else HeartRed,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            !isUploading && (hasPlaybackError || !hasSource) -> {
+                val detail = if (hasPlaybackError) playback.errorDetail?.takeIf { it.isNotBlank() } else null
+                Text(
+                    text = if (detail != null) "${strings.voicePlaybackErrorMsg} ($detail)" else strings.voicePlaybackErrorMsg,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isMine) Color.White.copy(alpha = 0.9f) else StadiumGold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }
 
 /**
  * Original-resolution chat image bubble for `type == "image"` or `[JLNS_MEDIA:...]` messages.
- * Displays the real image (never the raw `[JLNS_MEDIA:STANDARD]` tag text) with loading indicator
- * and full-screen pinch-to-zoom viewer.
+ * Displays the real image (or local preview while uploading with `%` progress) and automatically
+ * regenerates a fresh Firebase Storage URL from [storagePath] if loading fails.
  */
 @Composable
 fun ChatImageBubble(
@@ -229,12 +289,41 @@ fun ChatImageBubble(
     isMine: Boolean,
     strings: ChatAndSessionStrings,
     onOpenFullScreen: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    storagePath: String? = null,
+    localPreviewUri: String? = null,
+    uploadState: String = "sent",
+    uploadProgress: Int = 0,
+    uploadError: String? = null,
+    onRetryUpload: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val cleanUrl = imageUrl?.trim().orEmpty()
-    if (cleanUrl.isBlank()) {
-        // Legacy `[JLNS_MEDIA:STANDARD]` text message without an uploaded imageUrl
+    val cleanPath = storagePath?.trim().orEmpty()
+    var resolvedUrl by remember(cleanUrl, cleanPath, localPreviewUri) {
+        mutableStateOf(
+            when {
+                !localPreviewUri.isNullOrBlank() -> localPreviewUri.trim()
+                cleanUrl.isNotBlank() -> cleanUrl
+                else -> ""
+            }
+        )
+    }
+    var triedFreshUrl by remember(cleanUrl, cleanPath) { mutableStateOf(false) }
+
+    LaunchedEffect(cleanUrl, cleanPath, localPreviewUri) {
+        if (resolvedUrl.isBlank() && cleanPath.isNotBlank() && !triedFreshUrl) {
+            triedFreshUrl = true
+            ChatMediaStorageHelper.resolveFreshDownloadUrl(cleanPath, null)
+                .onSuccess { fresh -> resolvedUrl = fresh }
+        }
+    }
+
+    val isUploading = uploadState == "uploading"
+    val isUploadFailed = uploadState == "failed"
+
+    if (resolvedUrl.isBlank() && !isUploading && !isUploadFailed) {
         Row(
             modifier = modifier
                 .clip(RoundedCornerShape(12.dp))
@@ -264,44 +353,125 @@ fun ChatImageBubble(
             .heightIn(min = 140.dp, max = 300.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(Color.Black.copy(alpha = 0.35f))
-            .clickable { onOpenFullScreen(cleanUrl) }
+            .clickable(enabled = !isUploading && !isUploadFailed && resolvedUrl.isNotBlank()) {
+                onOpenFullScreen(resolvedUrl)
+            }
             .testTag("chat_image_bubble"),
         contentAlignment = Alignment.Center
     ) {
-        SubcomposeAsyncImage(
-            model = ImageRequest.Builder(context)
-                .data(cleanUrl)
-                .size(Size.ORIGINAL)
-                .crossfade(true)
-                .build(),
-            contentDescription = strings.tapToViewPhotoLabel,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxWidth(),
-            loading = {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(160.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    CircularProgressIndicator(strokeWidth = 2.dp, color = MediaAccent)
+        if (resolvedUrl.isNotBlank()) {
+            SubcomposeAsyncImage(
+                model = ImageRequest.Builder(context)
+                    .data(resolvedUrl)
+                    .size(Size.ORIGINAL)
+                    .crossfade(true)
+                    .build(),
+                contentDescription = strings.tapToViewPhotoLabel,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxWidth(),
+                loading = {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(160.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(strokeWidth = 2.dp, color = MediaAccent)
+                    }
+                },
+                error = {
+                    LaunchedEffect(resolvedUrl, cleanPath, triedFreshUrl) {
+                        if (!isUploading && cleanPath.isNotBlank() && !triedFreshUrl) {
+                            triedFreshUrl = true
+                            ChatMediaStorageHelper.resolveFreshDownloadUrl(cleanPath, null)
+                                .onSuccess { fresh -> resolvedUrl = fresh }
+                        }
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(140.dp)
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Icon(Icons.Filled.BrokenImage, contentDescription = null, tint = StadiumGold, modifier = Modifier.size(28.dp))
+                        Spacer(Modifier.height(6.dp))
+                        Text(strings.imageLoadFailedMsg, style = MaterialTheme.typography.labelSmall, color = Color.White, textAlign = TextAlign.Center)
+                        if (cleanPath.isNotBlank()) {
+                            IconButton(
+                                onClick = {
+                                    scope.launch {
+                                        ChatMediaStorageHelper.resolveFreshDownloadUrl(cleanPath, null)
+                                            .onSuccess { fresh -> resolvedUrl = fresh }
+                                    }
+                                },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(Icons.Filled.Refresh, contentDescription = strings.retryUploadBtn, tint = StadiumGold)
+                            }
+                        }
+                    }
                 }
-            },
-            error = {
+            )
+        }
+
+        if (isUploading) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(Color.Black.copy(alpha = 0.56f)),
+                contentAlignment = Alignment.Center
+            ) {
                 Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(140.dp)
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Filled.BrokenImage, contentDescription = null, tint = StadiumGold, modifier = Modifier.size(28.dp))
-                    Spacer(Modifier.height(6.dp))
-                    Text(strings.imageLoadFailedMsg, style = MaterialTheme.typography.labelSmall, color = Color.White)
+                    CircularProgressIndicator(strokeWidth = 3.dp, color = MediaAccent)
+                    Text(
+                        text = strings.uploadProgressLabel(uploadProgress),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
                 }
             }
-        )
+        } else if (isUploadFailed) {
+            Column(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = uploadError?.takeIf { it.isNotBlank() } ?: strings.uploadFailedMsg,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White,
+                    textAlign = TextAlign.Center,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (onRetryUpload != null) {
+                    Spacer(Modifier.height(6.dp))
+                    Surface(
+                        onClick = onRetryUpload,
+                        color = MediaAccent,
+                        shape = RoundedCornerShape(999.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(Icons.Filled.Refresh, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            Text(strings.retryUploadBtn, style = MaterialTheme.typography.labelSmall, color = Color.White, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -321,8 +491,10 @@ fun ChatCameraImageBubble(
     onOpenNormalViewer: (url: String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val scope = rememberCoroutineScope()
     val limit = message.numericViewLimit()
     val url = message.imageUrl?.trim().orEmpty()
+    val storagePath = message.storagePath?.trim().orEmpty()
 
     if (limit == null) {
         // "forever" camera image behaves like an original-quality image with a subtle camera badge
@@ -345,6 +517,7 @@ fun ChatCameraImageBubble(
             }
             ChatImageBubble(
                 imageUrl = url,
+                storagePath = storagePath.ifBlank { null },
                 isMine = isMine,
                 strings = strings,
                 onOpenFullScreen = onOpenNormalViewer
@@ -370,7 +543,8 @@ fun ChatCameraImageBubble(
         else -> StadiumGold
     }
 
-    val canOpen = url.isNotBlank() && (isMine || !isExhaustedForReceiver)
+    val hasAnySource = url.isNotBlank() || storagePath.isNotBlank()
+    val canOpen = hasAnySource && (isMine || !isExhaustedForReceiver)
     Surface(
         color = cardBg,
         shape = RoundedCornerShape(14.dp),
@@ -378,7 +552,14 @@ fun ChatCameraImageBubble(
             .widthIn(min = 188.dp, max = 248.dp)
             .border(1.dp, accentColor.copy(alpha = if (isExhaustedForReceiver) 0.25f else 0.55f), RoundedCornerShape(14.dp))
             .clickable(enabled = canOpen) {
-                onOpenSecureViewer(url, true)
+                if (url.isNotBlank()) {
+                    onOpenSecureViewer(url, true)
+                } else if (storagePath.isNotBlank()) {
+                    scope.launch {
+                        ChatMediaStorageHelper.resolveFreshDownloadUrl(storagePath, null)
+                            .onSuccess { fresh -> onOpenSecureViewer(fresh, true) }
+                    }
+                }
             }
             .testTag("camera_image_card_${message.id}")
     ) {
@@ -444,11 +625,14 @@ fun ChatImageFullScreenViewer(
     imageUrl: String,
     secureMode: Boolean,
     strings: ChatAndSessionStrings,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    storagePath: String? = null
 ) {
     val context = LocalContext.current
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
+    var activeUrl by remember(imageUrl) { mutableStateOf(imageUrl.trim()) }
+    var retriedFresh by remember(imageUrl, storagePath) { mutableStateOf(false) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -457,11 +641,11 @@ fun ChatImageFullScreenViewer(
         val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
         DisposableEffect(dialogWindow, secureMode) {
             if (secureMode) {
-                dialogWindow?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                SecureFlagGuard.acquire(dialogWindow)
             }
             onDispose {
                 if (secureMode) {
-                    dialogWindow?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    SecureFlagGuard.release(dialogWindow)
                 }
             }
         }
@@ -488,7 +672,7 @@ fun ChatImageFullScreenViewer(
         ) {
             SubcomposeAsyncImage(
                 model = ImageRequest.Builder(context)
-                    .data(imageUrl)
+                    .data(activeUrl)
                     .size(Size.ORIGINAL)
                     .crossfade(true)
                     .build(),
@@ -508,6 +692,13 @@ fun ChatImageFullScreenViewer(
                     }
                 },
                 error = {
+                    LaunchedEffect(activeUrl, storagePath, retriedFresh) {
+                        if (!storagePath.isNullOrBlank() && !retriedFresh) {
+                            retriedFresh = true
+                            ChatMediaStorageHelper.resolveFreshDownloadUrl(storagePath, null)
+                                .onSuccess { fresh -> activeUrl = fresh }
+                        }
+                    }
                     Column(
                         modifier = Modifier.fillMaxSize(),
                         verticalArrangement = Arrangement.Center,

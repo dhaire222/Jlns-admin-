@@ -670,14 +670,15 @@ class JlsnViewModel(
         storagePath: String? = null,
         viewLimit: String = "forever",
         replyTo: com.example.data.MessageReplyRef? = null,
-        onDone: () -> Unit = {}
+        onDone: () -> Unit = {},
+        onResult: ((kotlin.Result<Unit>) -> Unit)? = null
     ) {
         val convId = JlsnRepository.conversationIdFor(currentUserId, otherUid)
         val knownToExist = (conversationsState.value as? UiState.Success)
             ?.data
             ?.any { it.id == convId } == true
         viewModelScope.launch {
-            repository.sendMediaDirectMessage(
+            val result = repository.sendMediaDirectMessage(
                 otherUid = otherUid,
                 otherName = otherName,
                 myProfile = currentAthleteProfile(),
@@ -691,8 +692,14 @@ class JlsnViewModel(
                 viewLimit = viewLimit,
                 replyTo = replyTo
             )
+            result
                 .onSuccess { onDone() }
-                .onFailure { _toastMessage.value = it.localizedMessage ?: "Error" }
+                .onFailure {
+                    if (onResult == null) {
+                        _toastMessage.value = it.localizedMessage ?: "Error"
+                    }
+                }
+            onResult?.invoke(result)
         }
     }
 

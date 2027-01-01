@@ -83,6 +83,7 @@ import com.example.data.UiState
 import com.example.localization.LocalAppStrings
 import com.example.ui.components.AthleteAvatar
 import com.example.ui.components.CoachVerifiedBadge
+import com.example.ui.components.JlsnAppLogo
 import com.example.ui.components.VerifiedJlsnBadge
 import com.example.ui.components.formatRelativeTime
 
@@ -116,7 +117,7 @@ fun MessagesScreen(
     onBackFromChat: () -> Unit,
     onSendMessage: (peerUid: String, peerName: String, text: String) -> Unit,
     onSendMessageWithReply: ((peerUid: String, peerName: String, text: String, replyTo: com.example.data.MessageReplyRef?) -> Unit)? = null,
-    onSendMediaMessage: ((peerUid: String, peerName: String, messageType: String, previewLabel: String, audioUrl: String?, durationSec: Int, imageUrl: String?, storagePath: String?, viewLimit: String, replyTo: com.example.data.MessageReplyRef?) -> Unit)? = null,
+    onSendMediaMessage: ((peerUid: String, peerName: String, messageType: String, previewLabel: String, audioUrl: String?, durationSec: Int, imageUrl: String?, storagePath: String?, viewLimit: String, replyTo: com.example.data.MessageReplyRef?, onResult: (kotlin.Result<Unit>) -> Unit) -> Unit)? = null,
     onRecordCameraView: ((conversationId: String, messageId: String, onResult: (Boolean) -> Unit) -> Unit)? = null,
     onDeleteMessage: (conversationId: String, messageId: String) -> Unit,
     onDeleteMessageObj: ((DirectMessage) -> Unit)? = null,
@@ -227,8 +228,8 @@ fun MessagesScreen(
                     }
                 },
                 onSendMediaMessage = onSendMediaMessage?.let { cb ->
-                    { type, preview, audioUrl, durSec, imgUrl, storagePath, viewLimit, replyTo ->
-                        cb(activePeerUid, peerName, type, preview, audioUrl, durSec, imgUrl, storagePath, viewLimit, replyTo)
+                    { type, preview, audioUrl, durSec, imgUrl, storagePath, viewLimit, replyTo, onResult ->
+                        cb(activePeerUid, peerName, type, preview, audioUrl, durSec, imgUrl, storagePath, viewLimit, replyTo, onResult)
                     }
                 },
                 onRecordCameraView = onRecordCameraView,
@@ -311,6 +312,12 @@ private fun ConversationsInbox(
                 )
             }
             Spacer(Modifier.width(4.dp))
+            JlsnAppLogo(
+                size = 26.dp,
+                cornerRadius = 7.dp,
+                contentDescription = strings.appTitle
+            )
+            Spacer(Modifier.width(8.dp))
             Text(
                 text = dynamicHeaderTitle,
                 style = MaterialTheme.typography.titleLarge,
@@ -593,7 +600,7 @@ private fun DirectChatView(
     currentUserId: String,
     onBack: () -> Unit,
     onSendMessage: (String, com.example.data.MessageReplyRef?) -> Unit,
-    onSendMediaMessage: ((messageType: String, previewLabel: String, audioUrl: String?, durationSec: Int, imageUrl: String?, storagePath: String?, viewLimit: String, replyTo: com.example.data.MessageReplyRef?) -> Unit)? = null,
+    onSendMediaMessage: ((messageType: String, previewLabel: String, audioUrl: String?, durationSec: Int, imageUrl: String?, storagePath: String?, viewLimit: String, replyTo: com.example.data.MessageReplyRef?, onResult: (kotlin.Result<Unit>) -> Unit) -> Unit)? = null,
     onRecordCameraView: ((conversationId: String, messageId: String, onResult: (Boolean) -> Unit) -> Unit)? = null,
     onDeleteMessage: (conversationId: String, messageId: String) -> Unit,
     onDeleteMessageObj: ((DirectMessage) -> Unit)? = null,
@@ -635,8 +642,9 @@ private fun DirectChatView(
     var deleteTargetMsg by remember { mutableStateOf<DirectMessage?>(null) }
     var showVoiceRecorder by remember(peerUid) { mutableStateOf(false) }
     var showCameraOverlay by remember(peerUid) { mutableStateOf(false) }
-    var isUploadingMedia by remember(peerUid) { mutableStateOf(false) }
-    var viewerImageState by remember(peerUid) { mutableStateOf<Pair<String, Boolean>?>(null) } // url to secureMode
+    var pendingGalleryUri by remember(peerUid) { mutableStateOf<android.net.Uri?>(null) }
+    var pendingMediaUploads by remember(peerUid) { mutableStateOf<List<com.example.ui.components.PendingChatMedia>>(emptyList()) }
+    var viewerImageState by remember(peerUid) { mutableStateOf<Triple<String, Boolean, String?>?>(null) } // url, secureMode, storagePath
     var showSongDialog by remember(peerUid) { mutableStateOf(false) }
     var showWallpaperMenu by remember { mutableStateOf(false) }
     var showQualityMenu by remember { mutableStateOf(false) }
@@ -727,51 +735,124 @@ private fun DirectChatView(
         }
     }
 
-    // Upload ORIGINAL image directly to Firebase Storage (zero compression, zero resizing, zero Base64)
-    val photoPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null && !isTargetProtectedAdmin && !isBlocked) {
-            val pendingReply = replyTarget
-            replyTarget = null
-            isUploadingMedia = true
-            onShowToast(cs.uploadingMediaMsg)
-            scope.launch {
-                val upload = com.example.ui.components.ChatMediaStorageHelper.uploadOriginalImage(
-                    context = context,
-                    conversationId = chatKey,
-                    senderUid = currentUserId,
-                    uri = uri,
-                    isCamera = false
-                )
-                isUploadingMedia = false
-                upload
-                    .onSuccess { uploaded ->
-                        if (onSendMediaMessage != null) {
-                            onSendMediaMessage(
-                                "image",
-                                px.attachPhotoBtn,
-                                null,
-                                0,
-                                uploaded.downloadUrl,
-                                uploaded.storagePath,
-                                "forever",
-                                pendingReply
-                            )
-                        } else {
-                            onSendMessage(uploaded.downloadUrl, pendingReply)
+    fun updatePendingItem(localId: String, transform: (com.example.ui.components.PendingChatMedia) -> com.example.ui.components.PendingChatMedia) {
+        pendingMediaUploads = pendingMediaUploads.map { if (it.localId == localId) transform(it) else it }
+    }
+
+    fun removePendingItem(localId: String, deleteTempFile: Boolean) {
+        val target = pendingMediaUploads.firstOrNull { it.localId == localId }
+        if (deleteTempFile) {
+            target?.localFile?.let { runCatching { it.delete() } }
+        }
+        pendingMediaUploads = pendingMediaUploads.filterNot { it.localId == localId }
+    }
+
+    fun executePendingMediaUpload(item: com.example.ui.components.PendingChatMedia) {
+        scope.launch {
+            updatePendingItem(item.localId) {
+                it.copy(status = "uploading", errorMessage = null, progressPercent = if (it.uploadedUrl != null) 100 else 0)
+            }
+            val uploadedUrl: String
+            val uploadedPath: String
+            if (!item.uploadedUrl.isNullOrBlank() && !item.uploadedStoragePath.isNullOrBlank()) {
+                // Storage upload already succeeded; only retry saving the Firestore message!
+                uploadedUrl = item.uploadedUrl
+                uploadedPath = item.uploadedStoragePath
+            } else {
+                val uploadRes = if (item.messageType == "audio") {
+                    val file = item.localFile
+                    if (file == null || !file.exists()) {
+                        kotlin.Result.failure(IllegalStateException("VOICE_FILE_MISSING"))
+                    } else {
+                        com.example.ui.components.ChatMediaStorageHelper.uploadVoiceNote(
+                            conversationId = chatKey,
+                            senderUid = currentUserId,
+                            audioFile = file,
+                            onProgress = { pct ->
+                                updatePendingItem(item.localId) { it.copy(progressPercent = pct) }
+                            }
+                        )
+                    }
+                } else {
+                    val uri = item.localUri
+                    if (uri == null) {
+                        kotlin.Result.failure(IllegalStateException("IMAGE_URI_MISSING"))
+                    } else {
+                        com.example.ui.components.ChatMediaStorageHelper.uploadOriginalImage(
+                            context = context,
+                            conversationId = chatKey,
+                            senderUid = currentUserId,
+                            uri = uri,
+                            isCamera = item.messageType == "camera_image",
+                            onProgress = { pct ->
+                                updatePendingItem(item.localId) { it.copy(progressPercent = pct) }
+                            }
+                        )
+                    }
+                }
+                val uploaded = uploadRes.getOrElse { err ->
+                    val detail = com.example.ui.components.ChatMediaStorageHelper.formatStorageError(err)
+                    updatePendingItem(item.localId) {
+                        it.copy(status = "failed", errorMessage = detail)
+                    }
+                    onShowToast("${cs.uploadFailedMsg} ($detail)")
+                    return@launch
+                }
+                uploadedUrl = uploaded.downloadUrl
+                uploadedPath = uploaded.storagePath
+                updatePendingItem(item.localId) {
+                    it.copy(uploadedUrl = uploadedUrl, uploadedStoragePath = uploadedPath, progressPercent = 100)
+                }
+            }
+
+            if (onSendMediaMessage != null) {
+                onSendMediaMessage(
+                    item.messageType,
+                    item.previewLabel,
+                    if (item.messageType == "audio") uploadedUrl else null,
+                    if (item.messageType == "audio") item.durationSec else 0,
+                    if (item.messageType != "audio") uploadedUrl else null,
+                    uploadedPath,
+                    item.viewLimit,
+                    item.replyTo
+                ) { fsRes ->
+                    fsRes
+                        .onSuccess {
+                            removePendingItem(item.localId, deleteTempFile = true)
                         }
-                    }
-                    .onFailure {
-                        onShowToast(cs.uploadFailedMsg)
-                    }
+                        .onFailure { fsErr ->
+                            val detail = fsErr.localizedMessage?.take(110) ?: fsErr::class.java.simpleName
+                            updatePendingItem(item.localId) {
+                                it.copy(status = "failed", errorMessage = detail)
+                            }
+                            onShowToast("${cs.uploadFailedMsg} ($detail)")
+                        }
+                }
+            } else {
+                onSendMessage(uploadedUrl, item.replyTo)
+                removePendingItem(item.localId, deleteTempFile = true)
             }
         }
     }
 
-    LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty() && searchQuery.isBlank()) {
-            listState.animateScrollToItem(messages.lastIndex + headerOffset)
+    fun enqueueAndUploadMedia(item: com.example.ui.components.PendingChatMedia) {
+        pendingMediaUploads = pendingMediaUploads + item
+        executePendingMediaUpload(item)
+    }
+
+    // Open interactive Gallery Preview before uploading original bytes to Firebase Storage
+    val photoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null && !isTargetProtectedAdmin && !isBlocked) {
+            pendingGalleryUri = uri
+        }
+    }
+
+    LaunchedEffect(messages.size, pendingMediaUploads.size) {
+        val totalCount = messages.size + pendingMediaUploads.size
+        if (totalCount > 0 && searchQuery.isBlank()) {
+            listState.animateScrollToItem((totalCount - 1) + headerOffset)
         }
     }
     LaunchedEffect(searchQuery, searchMatches) {
@@ -1044,7 +1125,7 @@ private fun DirectChatView(
                     }
                 }
                 is UiState.Success -> {
-                    if (messages.isEmpty()) {
+                    if (messages.isEmpty() && pendingMediaUploads.isEmpty()) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -1241,21 +1322,21 @@ private fun DirectChatView(
                                                                 strings = cs,
                                                                 onOpenSecureViewer = { url, isLimited ->
                                                                     if (isMine || !isLimited) {
-                                                                        viewerImageState = url to isLimited
+                                                                        viewerImageState = Triple(url, isLimited, msg.storagePath)
                                                                     } else if (onRecordCameraView != null) {
                                                                         onRecordCameraView(msg.conversationId.ifBlank { chatKey }, msg.id) { allowed ->
                                                                             if (allowed) {
-                                                                                viewerImageState = url to true
+                                                                                viewerImageState = Triple(url, true, msg.storagePath)
                                                                             } else {
                                                                                 onShowToast(cs.cameraExpiredLabel)
                                                                             }
                                                                         }
                                                                     } else {
-                                                                        viewerImageState = url to true
+                                                                        viewerImageState = Triple(url, true, msg.storagePath)
                                                                     }
                                                                 },
                                                                 onOpenNormalViewer = { url ->
-                                                                    viewerImageState = url to false
+                                                                    viewerImageState = Triple(url, false, msg.storagePath)
                                                                 }
                                                             )
                                                         }
@@ -1264,10 +1345,11 @@ private fun DirectChatView(
                                                                 ?: bodyText.substringAfter("]").trim().takeIf { it.startsWith("https://") }
                                                             com.example.ui.components.ChatImageBubble(
                                                                 imageUrl = resolvedImageUrl,
+                                                                storagePath = msg.storagePath,
                                                                 isMine = isMine,
                                                                 strings = cs,
                                                                 onOpenFullScreen = { url ->
-                                                                    viewerImageState = url to false
+                                                                    viewerImageState = Triple(url, false, msg.storagePath)
                                                                 }
                                                             )
                                                         }
@@ -1275,16 +1357,18 @@ private fun DirectChatView(
                                                             com.example.ui.components.ChatVoiceNoteBubble(
                                                                 messageId = msg.id,
                                                                 audioUrl = msg.audioUrl,
+                                                                storagePath = msg.storagePath,
                                                                 durationSec = msg.duration.coerceAtLeast(1),
                                                                 isMine = isMine,
                                                                 strings = cs
                                                             )
                                                         }
                                                         voiceSec != null -> {
-                                                            // Legacy encoded voice tag without audioUrl: show stream-only player error cleanly
+                                                            // Legacy encoded voice tag without audioUrl: recover via storagePath if present
                                                             com.example.ui.components.ChatVoiceNoteBubble(
                                                                 messageId = msg.id,
                                                                 audioUrl = msg.audioUrl,
+                                                                storagePath = msg.storagePath,
                                                                 durationSec = voiceSec,
                                                                 isMine = isMine,
                                                                 strings = cs
@@ -1395,6 +1479,14 @@ private fun DirectChatView(
                                     }
                                 }
                             }
+                            items(pendingMediaUploads, key = { it.localId }) { pending ->
+                                com.example.ui.components.PendingChatMediaBubbleRow(
+                                    item = pending,
+                                    strings = cs,
+                                    onRetry = { executePendingMediaUpload(it) },
+                                    onDismiss = { removePendingItem(it.localId, deleteTempFile = true) }
+                                )
+                            }
                         }
                     }
                 }
@@ -1462,43 +1554,25 @@ private fun DirectChatView(
                     val pendingReply = replyTarget
                     replyTarget = null
                     showVoiceRecorder = false
-                    isUploadingMedia = true
-                    onShowToast(cs.uploadingMediaMsg)
-                    scope.launch {
-                        val upload = com.example.ui.components.ChatMediaStorageHelper.uploadVoiceNote(
-                            conversationId = chatKey,
-                            senderUid = currentUserId,
-                            audioFile = clip.file
+                    val localId = "pending_voice_${java.util.UUID.randomUUID()}"
+                    enqueueAndUploadMedia(
+                        com.example.ui.components.PendingChatMedia(
+                            localId = localId,
+                            messageType = "audio",
+                            previewLabel = "🎤 ${com.example.data.VoiceNotePolicy.formatTimer(clip.durationSec)}",
+                            localFile = clip.file,
+                            durationSec = clip.durationSec,
+                            viewLimit = "forever",
+                            replyTo = pendingReply
                         )
-                        runCatching { clip.file.delete() }
-                        isUploadingMedia = false
-                        upload
-                            .onSuccess { uploaded ->
-                                if (onSendMediaMessage != null) {
-                                    onSendMediaMessage(
-                                        "audio",
-                                        "🎤 ${com.example.data.VoiceNotePolicy.formatTimer(clip.durationSec)}",
-                                        uploaded.downloadUrl,
-                                        clip.durationSec,
-                                        null,
-                                        uploaded.storagePath,
-                                        "forever",
-                                        pendingReply
-                                    )
-                                } else {
-                                    onSendMessage(com.example.data.VoiceNotePolicy.encodeVoiceMessage(clip.durationSec), pendingReply)
-                                }
-                            }
-                            .onFailure {
-                                onShowToast(cs.uploadFailedMsg)
-                            }
-                    }
+                    )
                 },
                 onPermissionDenied = { msg -> onShowToast(msg) },
                 onCancel = { showVoiceRecorder = false }
             )
         } else {
-            if (isUploadingMedia) {
+            val activeUploading = pendingMediaUploads.lastOrNull { it.status == "uploading" }
+            if (activeUploading != null) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1508,7 +1582,11 @@ private fun DirectChatView(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp), color = com.example.ui.theme.StadiumGold)
-                    Text(cs.uploadingMediaMsg, style = MaterialTheme.typography.labelSmall, color = com.example.ui.theme.StadiumGold)
+                    Text(
+                        text = cs.uploadProgressLabel(activeUploading.progressPercent),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = com.example.ui.theme.StadiumGold
+                    )
                 }
             }
             replyTarget?.let { activeReply ->
@@ -1527,7 +1605,6 @@ private fun DirectChatView(
             ) {
                 IconButton(
                     onClick = { showCameraOverlay = true },
-                    enabled = !isUploadingMedia,
                     modifier = Modifier.testTag("dm_camera_btn")
                 ) {
                     Icon(Icons.Filled.PhotoCamera, contentDescription = cs.cameraCaptureBtn, tint = com.example.ui.theme.StadiumGold)
@@ -1536,7 +1613,6 @@ private fun DirectChatView(
                     onClick = {
                         photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                     },
-                    enabled = !isUploadingMedia,
                     modifier = Modifier.testTag("dm_attach_photo_btn")
                 ) {
                     Icon(Icons.Filled.AttachFile, contentDescription = px.attachPhotoBtn, tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1549,7 +1625,6 @@ private fun DirectChatView(
                 }
                 IconButton(
                     onClick = { showVoiceRecorder = true },
-                    enabled = !isUploadingMedia,
                     modifier = Modifier.testTag("dm_voice_btn")
                 ) {
                     Icon(Icons.Filled.Mic, contentDescription = px.voiceRecordBtn, tint = MaterialTheme.colorScheme.primary)
@@ -1629,6 +1704,33 @@ private fun DirectChatView(
         )
     }
 
+    pendingGalleryUri?.let { uri ->
+        com.example.ui.components.GalleryPhotoPreviewDialog(
+            photoUri = uri,
+            strings = cs,
+            onSend = { selectedUri ->
+                pendingGalleryUri = null
+                val pendingReply = replyTarget
+                replyTarget = null
+                enqueueAndUploadMedia(
+                    com.example.ui.components.PendingChatMedia(
+                        localId = "pending_img_${java.util.UUID.randomUUID()}",
+                        messageType = "image",
+                        previewLabel = px.attachPhotoBtn,
+                        localUri = selectedUri,
+                        viewLimit = "forever",
+                        replyTo = pendingReply
+                    )
+                )
+            },
+            onChangePhoto = {
+                pendingGalleryUri = null
+                photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            },
+            onDismiss = { pendingGalleryUri = null }
+        )
+    }
+
     if (showCameraOverlay) {
         com.example.ui.components.ChatDirectCameraOverlay(
             strings = cs,
@@ -1637,47 +1739,42 @@ private fun DirectChatView(
                 showCameraOverlay = false
                 val pendingReply = replyTarget
                 replyTarget = null
-                isUploadingMedia = true
-                onShowToast(cs.uploadingMediaMsg)
-                scope.launch {
-                    val upload = com.example.ui.components.ChatMediaStorageHelper.uploadOriginalImage(
-                        context = context,
-                        conversationId = chatKey,
-                        senderUid = currentUserId,
-                        uri = uri,
-                        isCamera = true
+                enqueueAndUploadMedia(
+                    com.example.ui.components.PendingChatMedia(
+                        localId = "pending_cam_${java.util.UUID.randomUUID()}",
+                        messageType = "camera_image",
+                        previewLabel = cs.cameraPhotoBadge,
+                        localUri = uri,
+                        viewLimit = viewLimit,
+                        replyTo = pendingReply
                     )
-                    isUploadingMedia = false
-                    upload
-                        .onSuccess { uploaded ->
-                            if (onSendMediaMessage != null) {
-                                onSendMediaMessage(
-                                    "camera_image",
-                                    cs.cameraPhotoBadge,
-                                    null,
-                                    0,
-                                    uploaded.downloadUrl,
-                                    uploaded.storagePath,
-                                    viewLimit,
-                                    pendingReply
-                                )
-                            } else {
-                                onSendMessage(uploaded.downloadUrl, pendingReply)
-                            }
-                        }
-                        .onFailure {
-                            onShowToast(cs.uploadFailedMsg)
-                        }
-                }
+                )
+            },
+            onSendCapturedPhotoFile = { uri, file, viewLimit ->
+                showCameraOverlay = false
+                val pendingReply = replyTarget
+                replyTarget = null
+                enqueueAndUploadMedia(
+                    com.example.ui.components.PendingChatMedia(
+                        localId = "pending_cam_${java.util.UUID.randomUUID()}",
+                        messageType = "camera_image",
+                        previewLabel = cs.cameraPhotoBadge,
+                        localUri = uri,
+                        localFile = file,
+                        viewLimit = viewLimit,
+                        replyTo = pendingReply
+                    )
+                )
             },
             onDismiss = { showCameraOverlay = false }
         )
     }
 
-    viewerImageState?.let { (url, secureMode) ->
+    viewerImageState?.let { (url, secureMode, storagePath) ->
         com.example.ui.components.ChatImageFullScreenViewer(
             imageUrl = url,
             secureMode = secureMode,
+            storagePath = storagePath,
             strings = cs,
             onDismiss = { viewerImageState = null }
         )

@@ -33,7 +33,6 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.DirectionsRun
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Timer
@@ -73,6 +72,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import com.example.ui.components.JlsnAppLogo
 import androidx.compose.ui.unit.dp
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Flag
@@ -852,20 +852,14 @@ private fun EmptyFeedCard(
             modifier = Modifier.padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Box(
-                modifier = Modifier
-                    .size(64.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.DirectionsRun,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(34.dp)
-                )
-            }
+            JlsnAppLogo(
+                size = 64.dp,
+                cornerRadius = 18.dp,
+                borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.4f),
+                borderWidth = 1.dp,
+                elevation = 8.dp,
+                contentDescription = strings.appTitle
+            )
             Spacer(Modifier.height(14.dp))
             Text(
                 text = strings.emptyFeedTitle,

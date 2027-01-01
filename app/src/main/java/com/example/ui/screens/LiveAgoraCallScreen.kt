@@ -93,10 +93,17 @@ import com.example.localization.callStringsFor
 import com.example.localization.expandedHubStringsFor
 import com.example.ui.components.AddCallParticipantDialog
 import com.example.ui.components.AgoraVideoTile
+import com.example.ui.components.JlsnAppLogo
+import com.example.ui.components.SecureFlagGuard
 import com.example.ui.theme.HeartRed
 import com.example.ui.theme.LaneTeal
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+private val CallCleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
 private val CallDarkBg = Color(0xFF0F1115)
 private val CallCardBg = Color(0xFF181B22)
@@ -138,12 +145,13 @@ fun LiveAgoraCallScreen(
     val hx = remember(selectedLanguage) { expandedHubStringsFor(selectedLanguage) }
     val cs = remember(selectedLanguage) { callStringsFor(selectedLanguage) }
 
-    // Enable FLAG_SECURE exclusively while CallScreen is open.
+    // Enable FLAG_SECURE via reference-counted guard so closing a call inside Messages/Reels
+    // never strips protection from the parent screen or touches AudioManager.
     DisposableEffect(Unit) {
         val window = context.findActivity()?.window
-        window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        SecureFlagGuard.acquire(window)
         onDispose {
-            window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+            SecureFlagGuard.release(window)
         }
     }
 
@@ -166,11 +174,16 @@ fun LiveAgoraCallScreen(
 
     // Live Firestore signaling observation for this call
     var liveCallDoc by remember(callDoc?.callId) { mutableStateOf(callDoc) }
+    var signalingErrorDetail by remember(callDoc?.callId) { mutableStateOf<String?>(null) }
     LaunchedEffect(callDoc?.callId, callsRepository) {
         val cid = callDoc?.callId.orEmpty()
         if (cid.isBlank() || callsRepository == null) return@LaunchedEffect
-        callsRepository.observeCall(cid).collect { updated ->
+        callsRepository.observeCall(
+            callId = cid,
+            onError = { errDetail -> signalingErrorDetail = errDetail }
+        ).collect { updated ->
             if (updated != null) {
+                signalingErrorDetail = null
                 liveCallDoc = updated
                 if (updated.status == CallSignalStatus.ENDED || updated.status == CallSignalStatus.REJECTED) {
                     delay(600L)
@@ -211,11 +224,21 @@ fun LiveAgoraCallScreen(
     var tokenGenerationNonce by remember { mutableIntStateOf(0) }
     var showAddParticipantDialog by remember { mutableStateOf(false) }
 
+    var fetchErrorDetail by remember { mutableStateOf<String?>(null) }
+
     val handleHangUp: () -> Unit = {
         val cid = liveCallDoc?.callId.orEmpty()
         manager.release()
         if (cid.isNotBlank() && callsRepository != null && currentUid.isNotBlank()) {
-            scope.launch { callsRepository.leaveOrEndCall(cid, currentUid) }
+            // Execute on a non-cancelling scope so unmounting this screen never aborts signaling cleanup.
+            CallCleanupScope.launch {
+                val res = callsRepository.leaveOrEndCall(cid, currentUid)
+                if (res.getOrNull() == true) {
+                    // Brief grace window so remote peer observes `ended`, then delete call doc.
+                    delay(2500L)
+                    callsRepository.deleteCall(cid)
+                }
+            }
         }
         onHangUp()
     }
@@ -245,6 +268,7 @@ fun LiveAgoraCallScreen(
         if (!hasMicPermission) return@LaunchedEffect
         isFetchingToken = true
         fetchErrorMessage = null
+        fetchErrorDetail = null
         when (val tokenRes = AgoraTokenClient.fetchRtcToken(activeChannelName, localAgoraUid, "publisher")) {
             is TokenFetchResult.Success -> {
                 isFetchingToken = false
@@ -258,7 +282,9 @@ fun LiveAgoraCallScreen(
                     speakerOn = wantsVideo
                 )
                 if (!joined) {
+                    val code = manager.state.value.lastErrorCode
                     fetchErrorMessage = cs.networkError
+                    fetchErrorDetail = AgoraCallManager.describeErrorCode(code).ifBlank { "joinChannel failed" }
                 }
             }
             is TokenFetchResult.Failure -> {
@@ -267,8 +293,11 @@ fun LiveAgoraCallScreen(
                     TokenFetchError.SERVER_NOT_CONFIGURED -> cs.tokenServerNotConfigured
                     TokenFetchError.ADMIN_BLOCKED -> hx.callAdminBlockedMsg
                     TokenFetchError.NETWORK_ERROR -> cs.networkError
-                    else -> cs.tokenFetchError
+                    TokenFetchError.NOT_AUTHENTICATED -> cs.tokenFetchError
+                    TokenFetchError.SERVER_ERROR,
+                    TokenFetchError.INVALID_RESPONSE -> cs.tokenFetchError
                 }
+                fetchErrorDetail = tokenRes.detail.takeIf { it.isNotBlank() }
             }
         }
     }
@@ -387,6 +416,12 @@ fun LiveAgoraCallScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        JlsnAppLogo(
+                            size = 18.dp,
+                            cornerRadius = 5.dp,
+                            borderWidth = 0.dp,
+                            contentDescription = "JLSN Track"
+                        )
                         Icon(Icons.Filled.Lock, contentDescription = null, tint = CallOrange, modifier = Modifier.size(14.dp))
                         Text(
                             text = cs.privacyNotice,
@@ -427,6 +462,22 @@ fun LiveAgoraCallScreen(
                 }
                 if (!videoAllowedByPolicy && initialMode == CallMode.VIDEO) {
                     Text(hx.callModAudioOnlyMsg, style = MaterialTheme.typography.labelSmall, color = CallOrange)
+                }
+                if (agoraState.lastErrorCode != 0 && fetchErrorMessage == null) {
+                    Text(
+                        text = AgoraCallManager.describeErrorCode(agoraState.lastErrorCode),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = HeartRed,
+                        textAlign = TextAlign.Center
+                    )
+                }
+                signalingErrorDetail?.let { sigErr ->
+                    Text(
+                        text = "${cs.signalingError} ($sigErr)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CallOrange,
+                        textAlign = TextAlign.Center
+                    )
                 }
             }
 
@@ -473,7 +524,7 @@ fun LiveAgoraCallScreen(
                             Column(
                                 modifier = Modifier.padding(20.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Text(
                                     text = fetchErrorMessage.orEmpty(),
@@ -481,6 +532,20 @@ fun LiveAgoraCallScreen(
                                     style = MaterialTheme.typography.bodyMedium,
                                     textAlign = TextAlign.Center
                                 )
+                                fetchErrorDetail?.let { detail ->
+                                    Surface(
+                                        color = Color.Black.copy(alpha = 0.35f),
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Text(
+                                            text = detail,
+                                            color = CallOrange,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            textAlign = TextAlign.Center,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                        )
+                                    }
+                                }
                                 OutlinedButton(
                                     onClick = { joinAttempt += 1 },
                                     modifier = Modifier.height(48.dp).testTag("call_retry_btn")

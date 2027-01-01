@@ -73,6 +73,7 @@ import com.example.data.PlanTier
 import com.example.data.SystemConfig
 import com.example.localization.EconomyStrings
 import com.example.localization.ReelsAndDhaivStrings
+import com.example.ui.components.JlsnAppLogo
 import com.example.BuildConfig
 import com.example.data.VipAdminAction
 import com.example.ui.theme.HeartRed
@@ -179,6 +180,12 @@ fun AdminConsoleScreen(
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
                 }
                 Spacer(Modifier.width(4.dp))
+                JlsnAppLogo(
+                    size = 28.dp,
+                    cornerRadius = 8.dp,
+                    contentDescription = "JLSN Track"
+                )
+                Spacer(Modifier.width(8.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = adminStrings.adminConsoleTitle,

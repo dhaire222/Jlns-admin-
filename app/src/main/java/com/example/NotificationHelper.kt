@@ -7,6 +7,8 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.AudioAttributes
 import android.net.Uri
 import android.os.Build
@@ -64,6 +66,16 @@ object NotificationHelper {
     private const val INCOMING_CALL_NOTIF_ID = 41001
     private val notifiedMessageKeys = LinkedHashSet<String>()
     private const val MAX_DEDUP_KEYS = 200
+
+    @Volatile
+    private var cachedBrandLargeIcon: Bitmap? = null
+
+    private fun brandLargeIcon(context: Context): Bitmap? {
+        cachedBrandLargeIcon?.let { if (!it.isRecycled) return it }
+        return runCatching {
+            BitmapFactory.decodeResource(context.resources, R.drawable.ic_jlsn_icon_fg_1798292690196)
+        }.getOrNull()?.also { cachedBrandLargeIcon = it }
+    }
 
     fun customRingtoneUri(context: Context): Uri =
         Uri.parse("android.resource://${context.packageName}/${R.raw.jlns_ringtone}")
@@ -246,7 +258,8 @@ object NotificationHelper {
 
         // Do NOT force any custom raw sound here: strictly follow the user's device notification sound.
         val notification = NotificationCompat.Builder(appCtx, CHANNEL_TEAM_CHAT)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_jlsn)
+            .setLargeIcon(brandLargeIcon(appCtx))
             .setContentTitle(title)
             .setContentText(snippet)
             .setStyle(NotificationCompat.BigTextStyle().bigText(snippet))
@@ -294,7 +307,8 @@ object NotificationHelper {
         )
 
         val builder = NotificationCompat.Builder(appCtx, CHANNEL_INCOMING_CALLS)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_jlsn)
+            .setLargeIcon(brandLargeIcon(appCtx))
             .setContentTitle(callerName.ifBlank { "JLSN Track" })
             .setContentText(subtitle)
             .setCategory(NotificationCompat.CATEGORY_CALL)

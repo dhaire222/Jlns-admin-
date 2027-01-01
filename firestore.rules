@@ -884,7 +884,7 @@ service cloud.firestore {
                        incoming().participantUids == existing().participantUids &&
                        incoming().team == existing().team &&
                        incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['lastMessage', 'lastSenderUid', 'participantNames', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['lastMessage', 'lastSenderUid', 'participantNames', 'lastReadAt', 'lastSeenAt', 'updatedAt']);
 
       match /messages/{messageId} {
         allow get: if isSignedIn() &&
@@ -901,14 +901,85 @@ service cloud.firestore {
                          request.auth.uid in incoming().participantUids &&
                          incoming().conversationId == conversationId &&
                          incoming().keys().hasAll(['conversationId', 'participantUids', 'senderUid', 'senderName', 'text', 'createdAt']) &&
-                         incoming().keys().hasOnly(['conversationId', 'participantUids', 'senderUid', 'senderName', 'text', 'fontStyle', 'createdAt']) &&
+                         incoming().keys().hasOnly(['conversationId', 'participantUids', 'senderUid', 'senderName', 'text', 'fontStyle', 'type', 'audioUrl', 'duration', 'imageUrl', 'storagePath', 'viewLimit', 'viewedBy', 'seenBy', 'seenByUids', 'seenAt', 'deletedForEveryone', 'videoUrl', 'thumbnailUrl', 'reelId', 'reelCaption', 'reelAuthorName', 'reelAuthorHandle', 'createdAt']) &&
                          isValidMessage(incoming(), conversationId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(conversationId) &&
+                         isValidId(messageId) &&
+                         request.auth.uid in existing().participantUids &&
+                         incoming().conversationId == existing().conversationId &&
+                         incoming().participantUids == existing().participantUids &&
+                         incoming().senderUid == existing().senderUid && (
+                           // Sender soft-deletes message for everyone and clears media links
+                           (
+                             existing().senderUid == request.auth.uid &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['deletedForEveryone', 'deletedBy', 'deletedAt', 'text', 'audioUrl', 'imageUrl', 'storagePath', 'videoUrl', 'thumbnailUrl'])
+                           ) ||
+                           // Participant records read receipt (seenBy / seenByUids / seenAt)
+                           (
+                             incoming().diff(existing()).affectedKeys().hasOnly(['seenBy', 'seenByUids', 'seenAt'])
+                           ) ||
+                           // Receiver increments view count for limited camera_image (1 or 2 views)
+                           (
+                             existing().senderUid != request.auth.uid &&
+                             incoming().diff(existing()).affectedKeys().hasOnly(['viewedBy'])
+                           )
+                         );
 
         allow delete: if isSignedIn() &&
                          isValidId(conversationId) &&
                          isValidId(messageId) &&
                          existing().senderUid == request.auth.uid;
       }
+    }
+
+    // --- /calls/{callId} (Agora Voice/Video Signaling — Authenticated Participants Only, No jlns-admin) ---
+    match /calls/{callId} {
+      allow get: if isSignedIn() &&
+                    isValidId(callId) &&
+                    !isJlnsAdmin() && (
+                      request.auth.uid in existing().participants ||
+                      (existing().scope == 'team' && existing().teamId is string && existing().teamId.size() > 0)
+                    );
+      allow list: if isSignedIn() &&
+                     !isJlnsAdmin() && (
+                       request.auth.uid in resource.data.participants ||
+                       (resource.data.scope == 'team' && resource.data.teamId is string && resource.data.teamId.size() > 0)
+                     );
+
+      allow create: if isSignedIn() &&
+                       isValidId(callId) &&
+                       !isJlnsAdmin() &&
+                       incoming().callerId == request.auth.uid &&
+                       incoming().participants is list &&
+                       request.auth.uid in incoming().participants &&
+                       !('O1MrBd5ctxecoX97JUuzkwgQjrX2' in incoming().participants) &&
+                       incoming().scope in ['direct', 'group', 'team'] &&
+                       incoming().type in ['audio', 'video'] &&
+                       incoming().status == 'ringing' &&
+                       incoming().channelName is string &&
+                       incoming().channelName.size() >= 3 &&
+                       incoming().channelName.size() <= 64;
+
+      allow update: if isSignedIn() &&
+                       isValidId(callId) &&
+                       !isJlnsAdmin() &&
+                       (
+                         request.auth.uid in existing().participants ||
+                         (existing().scope == 'team' && existing().teamId is string && existing().teamId.size() > 0)
+                       ) &&
+                       incoming().callerId == existing().callerId &&
+                       incoming().scope == existing().scope &&
+                       incoming().channelName == existing().channelName &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().status in ['ringing', 'accepted', 'rejected', 'ended'];
+
+      allow delete: if isSignedIn() &&
+                       isValidId(callId) &&
+                       !isJlnsAdmin() &&
+                       request.auth.uid in existing().participants &&
+                       existing().status in ['ended', 'rejected'];
     }
 
     // --- /team_chat/{messageId} (Shared Quick Chat for Team JLSN) ---

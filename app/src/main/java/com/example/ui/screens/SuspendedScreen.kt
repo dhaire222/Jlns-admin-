@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.AccountStatus
 import com.example.data.RemainingCountdown
 import com.example.localization.EconomyStrings
+import com.example.ui.components.JlsnAppLogo
 import com.example.ui.theme.HeartRed
 import com.example.ui.theme.StadiumGold
 
@@ -63,11 +64,16 @@ fun SuspendedAccountScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                JlsnAppLogo(
+                    size = 40.dp,
+                    cornerRadius = 11.dp,
+                    contentDescription = "JLSN Track"
+                )
                 Box(
-                    modifier = Modifier.size(68.dp).clip(CircleShape).background(HeartRed.copy(alpha = 0.16f)),
+                    modifier = Modifier.size(58.dp).clip(CircleShape).background(HeartRed.copy(alpha = 0.16f)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(Icons.Filled.Block, contentDescription = null, tint = HeartRed, modifier = Modifier.size(34.dp))
+                    Icon(Icons.Filled.Block, contentDescription = null, tint = HeartRed, modifier = Modifier.size(30.dp))
                 }
                 Text(
                     text = if (status == AccountStatus.REMOVED) economyStrings.suspensionPermanentNotice else economyStrings.suspensionTitle,

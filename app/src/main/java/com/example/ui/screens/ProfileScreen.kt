@@ -92,6 +92,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.ui.components.JlsnAppLogo
 import com.example.data.AthleteGender
 import com.example.data.AthleteProfile
 import com.example.data.CoachInboxItem
@@ -472,6 +473,17 @@ fun ProfileScreen(
                         )
                     }
 
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        JlsnAppLogo(
+                            size = 24.dp,
+                            cornerRadius = 7.dp,
+                            borderColor = Color.White.copy(alpha = 0.14f),
+                            borderWidth = 1.dp,
+                            contentDescription = strings.appTitle
+                        )
                     Box {
                         IconButton(
                             onClick = { showMoreMenu = true },
@@ -552,6 +564,7 @@ fun ProfileScreen(
                                 }
                             )
                         }
+                    }
                     }
                 }
             }

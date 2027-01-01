@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import androidx.annotation.DrawableRes
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,7 +19,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.DirectionsRun
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Female
 import androidx.compose.material.icons.filled.Male
@@ -36,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -50,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.example.R
 import com.example.data.AthleteGender
 import com.example.data.ImageUtils
 import com.example.localization.AppLanguage
@@ -64,6 +67,61 @@ import com.example.ui.theme.TrackFlame
 import com.example.ui.theme.VerifiedBlue
 import com.google.firebase.Timestamp
 
+/**
+ * Single source of truth for the official JLSN Track brand mark and monochrome notification icon.
+ */
+@DrawableRes
+val JLSN_APP_LOGO_RES: Int = R.drawable.ic_jlsn_icon_fg_1798292690196
+
+@DrawableRes
+val JLSN_STAT_ICON_RES: Int = R.drawable.ic_stat_jlsn
+
+@Composable
+fun JlsnAppLogo(
+    size: Dp = 28.dp,
+    cornerRadius: Dp = (size.value * 0.28f).dp,
+    borderColor: Color = Color.White.copy(alpha = 0.14f),
+    borderWidth: Dp = 1.dp,
+    containerColor: Color = Color(0xFF121A26),
+    elevation: Dp = 0.dp,
+    contentDescription: String? = "JLSN Track",
+    modifier: Modifier = Modifier
+) {
+    val shape = RoundedCornerShape(cornerRadius)
+    val baseModifier = if (elevation > 0.dp) {
+        modifier
+            .size(size)
+            .shadow(
+                elevation = elevation,
+                shape = shape,
+                ambientColor = TrackFlame.copy(alpha = 0.22f),
+                spotColor = Color.Black.copy(alpha = 0.55f)
+            )
+    } else {
+        modifier.size(size)
+    }
+    Box(
+        modifier = baseModifier
+            .clip(shape)
+            .background(containerColor)
+            .then(
+                if (borderWidth > 0.dp && borderColor.alpha > 0f) {
+                    Modifier.border(borderWidth, borderColor, shape)
+                } else {
+                    Modifier
+                }
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Image(
+            painter = painterResource(id = JLSN_APP_LOGO_RES),
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+        )
+    }
+}
+
 @Composable
 fun JlsnWordmark(
     modifier: Modifier = Modifier,
@@ -73,24 +131,13 @@ fun JlsnWordmark(
         modifier = modifier,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(
-            modifier = Modifier
-                .size(28.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(
-                    Brush.linearGradient(
-                        listOf(StoryGradientStart, StoryGradientEnd)
-                    )
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Filled.DirectionsRun,
-                contentDescription = null,
-                tint = Color.White,
-                modifier = Modifier.size(18.dp)
-            )
-        }
+        JlsnAppLogo(
+            size = 30.dp,
+            cornerRadius = 8.dp,
+            borderColor = Color.White.copy(alpha = 0.14f),
+            borderWidth = 1.dp,
+            contentDescription = null
+        )
         Spacer(Modifier.width(8.dp))
         Text(
             text = "JLSN",

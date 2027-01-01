@@ -226,12 +226,22 @@ fun AthletePrShareDialog(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            text = "JLNS TRACK",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = CardOrange
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            JlsnAppLogo(
+                                size = 22.dp,
+                                cornerRadius = 6.dp,
+                                contentDescription = "JLSN Track"
+                            )
+                            Text(
+                                text = "JLSN TRACK",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = CardOrange
+                            )
+                        }
                         Text(
                             text = profile.displayName.ifBlank { "JLSN Athlete" },
                             style = MaterialTheme.typography.titleLarge,

@@ -40,6 +40,7 @@ import com.example.R
 import com.example.data.AthleteProfile
 import com.example.data.ProfileLinkConfig
 import com.example.localization.LocalAppStrings
+import com.example.ui.components.JlsnAppLogo
 import com.example.ui.components.QrCodeImage
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FirebaseFirestore
@@ -109,6 +110,22 @@ fun ProfileShareDialog(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            JlsnAppLogo(
+                                size = 24.dp,
+                                cornerRadius = 7.dp,
+                                contentDescription = strings.appTitle
+                            )
+                            Text(
+                                text = "JLSN TRACK",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
                         QrCodeImage(
                             content = profileUrl,
                             modifier = Modifier

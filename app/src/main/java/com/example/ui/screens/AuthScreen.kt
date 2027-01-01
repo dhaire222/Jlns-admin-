@@ -120,6 +120,7 @@ import com.example.localization.economyStringsFor
 import com.example.localization.finalPackageStringsFor
 import com.example.localization.updatePackageStringsFor
 import com.example.ui.components.BirthDateSelectorRow
+import com.example.ui.components.JlsnAppLogo
 import com.example.ui.components.TermsAndFairPlayDialog
 import com.example.ui.theme.BarlowCondensedFontFamily
 import com.example.ui.theme.HeartRed
@@ -493,27 +494,14 @@ fun AuthScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(54.dp)
-                            .shadow(
-                                elevation = 10.dp,
-                                shape = RoundedCornerShape(15.dp),
-                                ambientColor = AuthAccentOrange.copy(alpha = 0.25f),
-                                spotColor = Color.Black.copy(alpha = 0.6f)
-                            )
-                            .clip(RoundedCornerShape(15.dp))
-                            .background(Color(0xFF121A26))
-                            .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(15.dp)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Image(
-                            painter = painterResource(R.drawable.ic_jlsn_icon_fg_1798292690196),
-                            contentDescription = strings.appTitle,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
+                    JlsnAppLogo(
+                        size = 54.dp,
+                        cornerRadius = 15.dp,
+                        elevation = 10.dp,
+                        borderColor = Color.White.copy(alpha = 0.14f),
+                        borderWidth = 1.dp,
+                        contentDescription = strings.appTitle
+                    )
                     Column {
                         Text(
                             text = "JLSN TRACK",

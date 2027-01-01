@@ -305,10 +305,11 @@ class CallsRepository(
         callId: String,
         uid: String,
         forceEndForAll: Boolean = false
-    ): kotlin.Result<Unit> {
+    ): kotlin.Result<Boolean> {
         return try {
             val docRef = callsCollection.document(callId)
             val snap = docRef.get().await()
+            var callEnded = false
             if (snap.exists()) {
                 val rawMap = snap.get("participantStatus") as? Map<*, *> ?: emptyMap<Any?, Any?>()
                 val nextStatus = rawMap.entries.associate { (k, v) ->
@@ -318,24 +319,41 @@ class CallsRepository(
                     it.equals("joined", ignoreCase = true) || it.equals("accepted", ignoreCase = true)
                 }
                 val scope = CallScope.fromWire(snap.getString("scope"))
-                val shouldEnd = forceEndForAll || scope == CallScope.DIRECT || stillActiveCount == 0
+                callEnded = forceEndForAll || scope == CallScope.DIRECT || stillActiveCount == 0
                 val updates = mutableMapOf<String, Any>(
                     "participantStatus.$uid" to "left",
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-                if (shouldEnd) {
+                if (callEnded) {
                     updates["status"] = CallSignalStatus.ENDED.wireValue
                     updates["endedAt"] = FieldValue.serverTimestamp()
                 }
                 docRef.update(updates).await()
             }
-            kotlin.Result.success(Unit)
+            kotlin.Result.success(callEnded)
         } catch (e: Exception) {
             kotlin.Result.failure(wrapCallError("leaveOrEndCall", e))
         }
     }
 
-    fun observeCall(callId: String): Flow<CallSessionDoc?> = callbackFlow {
+    /**
+     * Deletes an ended/rejected call document after participants have had time to observe `ended`.
+     * Server rules must verify participant membership and `status in ['ended', 'rejected']`.
+     */
+    suspend fun deleteCall(callId: String): kotlin.Result<Unit> {
+        if (callId.isBlank()) return kotlin.Result.success(Unit)
+        return try {
+            callsCollection.document(callId).delete().await()
+            kotlin.Result.success(Unit)
+        } catch (e: Exception) {
+            kotlin.Result.failure(wrapCallError("deleteCall", e))
+        }
+    }
+
+    fun observeCall(
+        callId: String,
+        onError: ((String) -> Unit)? = null
+    ): Flow<CallSessionDoc?> = callbackFlow {
         if (callId.isBlank()) {
             trySend(null)
             close()
@@ -345,6 +363,8 @@ class CallsRepository(
             .addSnapshotListener { snap, error ->
                 if (error != null) {
                     logCallError("observeCall($callId)", error)
+                    val code = (error as? FirebaseFirestoreException)?.code?.name ?: error::class.java.simpleName
+                    onError?.invoke("$code: ${error.message.orEmpty().take(100)}")
                     trySend(null)
                     return@addSnapshotListener
                 }
