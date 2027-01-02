@@ -219,6 +219,7 @@ fun ApexChatHeaderBar(
 fun ApexPresetCustomizationCard(
     state: ApexCustomizationState,
     strings: UpdatePackageStrings,
+    hasActiveOwnership: Boolean = false,
     onSwitchSlot: (String) -> Unit,
     onSavePreset: (slot: String, bubbleStyle: String, accentHex: String) -> Unit
 ) {
@@ -258,33 +259,28 @@ fun ApexPresetCustomizationCard(
                     Icon(Icons.Filled.Palette, contentDescription = null, tint = accent, modifier = Modifier.size(20.dp))
                     Text(strings.apexPackTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                 }
-                Surface(
-                    color = accent.copy(alpha = 0.16f),
-                    shape = RoundedCornerShape(999.dp)
-                ) {
-                    Text(
-                        text = strings.apexPackCostBadge,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = accent,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
-                }
+                ApexTknBadge(amount = 10L, label = "Apex TKN", compact = true, accentColor = accent)
             }
 
-            // Status / expiry / freeze / battery saver badge
+            // Real ownership/subscription status (Sticky State: never wipes saved choices)
+            val isUnlocked = !state.frozen && (!state.isExpired || hasActiveOwnership)
+            val hasRealPastExpiry = state.expiresAtMs > 0L && state.expiresAtMs <= state.nowMs && !hasActiveOwnership
             Text(
                 text = when {
                     state.frozen -> strings.apexFrozenBadge
                     state.powerSaveActive || state.displayModePaused -> strings.apexBatteryPausedBadge
-                    countdown == null || countdown.expired -> strings.apexExpiredBadge
-                    else -> "${strings.apexExpiresLabel}: ${countdown.days}d ${countdown.hours}h ${countdown.minutes}m"
+                    countdown != null && !countdown.expired -> "${strings.apexExpiresLabel}: ${countdown.days}d ${countdown.hours}h ${countdown.minutes}m"
+                    hasActiveOwnership -> "✓ ${strings.apexSavePreset}"
+                    hasRealPastExpiry -> "${strings.apexExpiredBadge} • Sticky"
+                    else -> strings.apexPackCostBadge
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = when {
-                    state.frozen || state.isExpired -> HeartRed
+                    state.frozen -> HeartRed
                     state.powerSaveActive || state.displayModePaused -> StadiumGold
-                    else -> LaneTeal
+                    isUnlocked -> LaneTeal
+                    hasRealPastExpiry -> StadiumGold
+                    else -> StadiumGoldBright
                 },
                 fontWeight = FontWeight.SemiBold
             )
@@ -387,9 +383,9 @@ fun ApexPresetCustomizationCard(
                 )
             }
 
-            if (state.frozen || state.isExpired) {
+            if (state.frozen) {
                 Text(
-                    text = if (state.frozen) strings.apexFrozenBadge else strings.apexExpiredBadge,
+                    text = strings.apexFrozenBadge,
                     style = MaterialTheme.typography.labelSmall,
                     color = HeartRed,
                     fontWeight = FontWeight.SemiBold,
@@ -399,7 +395,7 @@ fun ApexPresetCustomizationCard(
 
             Button(
                 onClick = { onSavePreset(editingSlot, selectedStyle.key, selectedHex) },
-                enabled = !state.frozen && !state.isExpired,
+                enabled = !state.frozen && (!state.isExpired || hasActiveOwnership),
                 modifier = Modifier.fillMaxWidth().height(48.dp).testTag("apex_save_preset_btn")
             ) {
                 Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(18.dp))

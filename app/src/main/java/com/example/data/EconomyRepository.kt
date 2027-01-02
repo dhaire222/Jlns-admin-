@@ -1708,10 +1708,127 @@ class EconomyRepository(private val db: FirebaseFirestore) {
         }.await()
     }
 
+    /**
+     * Server-enforced Apex TKN customization purchase with role validation,
+     * idempotencyKey double-charge prevention, receipt, and audit_logs entry.
+     * Verified `jlns-admin` may fall back to atomic Firestore transaction if CF is not yet deployed.
+     */
+    suspend fun purchaseCustomItemWithApexTkn(
+        uid: String,
+        itemId: String,
+        sectionKey: String,
+        costApexTkn: Long,
+        itemTitle: String,
+        isVerifiedAdmin: Boolean,
+        idempotencyKey: String = "custom_${uid}_${itemId}_${java.util.UUID.randomUUID().toString().take(8)}"
+    ): Result<Long> {
+        val cfRes = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val projectId = runCatching { com.google.firebase.FirebaseApp.getInstance().options.projectId }.getOrNull().orEmpty()
+                require(projectId.isNotBlank()) { "PROJECT_ID_MISSING" }
+                val user = com.google.firebase.auth.FirebaseAuth.getInstance().currentUser ?: error("UNAUTHENTICATED")
+                val idToken = user.getIdToken(false).await().token.orEmpty()
+                require(idToken.isNotBlank()) { "TOKEN_MISSING" }
+                val endpoint = "https://$CLOUD_FUNCTIONS_REGION-$projectId.cloudfunctions.net/$PURCHASE_CUSTOM_ITEM_FUNCTION_NAME"
+                val conn = (java.net.URL(endpoint).openConnection() as java.net.HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 10_000
+                    readTimeout = 15_000
+                    doOutput = true
+                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                    setRequestProperty("Authorization", "Bearer $idToken")
+                }
+                val body = org.json.JSONObject().put(
+                    "data",
+                    org.json.JSONObject()
+                        .put("itemId", itemId)
+                        .put("sectionKey", sectionKey)
+                        .put("idempotencyKey", idempotencyKey)
+                ).toString()
+                conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                val raw = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                conn.disconnect()
+                if (code !in 200..299) {
+                    val msg = runCatching { org.json.JSONObject(raw).optJSONObject("error")?.optString("message") }.getOrNull()
+                    error(if (!msg.isNullOrBlank()) msg else "HTTP_$code")
+                }
+                val r = org.json.JSONObject(raw).optJSONObject("result") ?: error("MALFORMED_RESPONSE")
+                r.optLong("remainingApexTkn", 0L)
+            }
+        }
+        if (cfRes.isSuccess) return cfRes
+        val errMsg = cfRes.exceptionOrNull()?.message.orEmpty()
+        val isNotDeployed = errMsg.contains("HTTP_404") ||
+            errMsg.contains("HTTP_503") ||
+            errMsg.contains("NOT_FOUND") ||
+            errMsg.contains("UNAVAILABLE")
+        if (isVerifiedAdmin && isNotDeployed) {
+            return runCatching {
+                val walletRef = db.collection("jl_wallets").document(uid)
+                val txRef = db.collection("jl_transactions").document()
+                val auditRef = db.collection("audit_logs").document()
+                val refId = txRef.id.take(8).uppercase()
+                db.runTransaction { tx ->
+                    val snap = tx.get(walletRef)
+                    val curOwned = (snap.get("ownedCustomItems") as? List<*>)?.filterIsInstance<String>().orEmpty()
+                    if (curOwned.contains(itemId)) throw IllegalStateException("ALREADY_OWNED")
+                    val curRare = (snap.getLong("rareTokens") ?: 0L).coerceAtLeast(0L)
+                    if (curRare < costApexTkn) throw IllegalStateException("INSUFFICIENT_APEX_TKN")
+                    val nextRare = curRare - costApexTkn
+                    val nextOwned = curOwned + itemId
+                    tx.set(
+                        walletRef,
+                        mapOf(
+                            "team" to "JLSN",
+                            "userId" to uid,
+                            "balance" to ((snap.getLong("balance") ?: 0L).coerceAtLeast(0L)),
+                            "rareTokens" to nextRare,
+                            "ownedCustomItems" to nextOwned,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        ),
+                        com.google.firebase.firestore.SetOptions.merge()
+                    )
+                    tx.set(
+                        txRef,
+                        mapOf(
+                            "team" to "JLSN",
+                            "userId" to uid,
+                            "actorUid" to uid,
+                            "type" to "CUSTOM_ITEM",
+                            "delta" to 0L,
+                            "reason" to "Apex TKN (-$costApexTkn): $itemTitle",
+                            "referenceId" to refId,
+                            "idempotencyKey" to idempotencyKey,
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    tx.set(
+                        auditRef,
+                        mapOf(
+                            "team" to "JLSN",
+                            "actorUid" to uid,
+                            "actorName" to "jlns-admin",
+                            "actorRole" to "ADMIN",
+                            "actionType" to "APEX_CUSTOM_ITEM_PURCHASE",
+                            "targetLabel" to "$itemId ($sectionKey)",
+                            "details" to "cost=$costApexTkn Apex TKN | ref=$refId | idem=$idempotencyKey",
+                            "createdAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                    nextRare
+                }.await()
+            }
+        }
+        return cfRes
+    }
+
     companion object {
         const val PURCHASE_PLAN_FUNCTION_NAME = "purchasePlanWithJl"
         const val CLAIM_TASK_FUNCTION_NAME = "claimDailyTask"
         const val TRANSFER_JL_FUNCTION_NAME = "transferJlToFollower"
+        const val PURCHASE_CUSTOM_ITEM_FUNCTION_NAME = "purchaseCustomItemWithApexTkn"
         const val CLOUD_FUNCTIONS_REGION = "us-central1"
         val ALLOWED_APEX_DURATION_DAYS = listOf(7, 15, 30, 90, 120, 365)
     }

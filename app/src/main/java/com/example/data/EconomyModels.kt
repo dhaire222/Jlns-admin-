@@ -155,6 +155,7 @@ data class JlWallet(
     val poolTickets: Map<String, Long> = emptyMap(),
     val lastJourFreeDate: String = "",
     val lastFridayFreeDate: String = "",
+    val ownedCustomItems: List<String> = emptyList(),
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
 

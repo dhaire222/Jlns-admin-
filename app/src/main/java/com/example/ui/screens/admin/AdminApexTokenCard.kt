@@ -95,7 +95,7 @@ fun AdminApexTokenCard(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(Icons.Filled.Diamond, contentDescription = null, tint = StadiumGoldBright, modifier = Modifier.size(20.dp))
+                com.example.ui.components.ApexTknCrest(size = 20.dp, primaryColor = StadiumGoldBright)
                 Text(
                     text = strings.adminApexTitle,
                     style = MaterialTheme.typography.titleSmall,

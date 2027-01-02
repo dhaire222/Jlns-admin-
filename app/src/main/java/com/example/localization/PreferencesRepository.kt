@@ -72,6 +72,16 @@ class PreferencesRepository(private val context: Context) {
     private val keyMutedUntilRaw = stringPreferencesKey("sticky_muted_until_raw")
     private val keyDeletedMsgIdsRaw = stringPreferencesKey("sticky_deleted_msg_ids_raw")
     private val keyRegisteredSessionsRaw = stringPreferencesKey("sticky_registered_sessions_raw")
+    // RBAC-scoped Customization Sticky State (never cleared automatically on expiry or restart)
+    private val keyCustomThemeId = stringPreferencesKey("sticky_custom_theme_id")
+    private val keyCustomFrameId = stringPreferencesKey("sticky_custom_frame_id")
+    private val keyCustomBubbleId = stringPreferencesKey("sticky_custom_bubble_id")
+    private val keyCustomWallpaperId = stringPreferencesKey("sticky_custom_wallpaper_id")
+    private val keyCustomEmojiPackId = stringPreferencesKey("sticky_custom_emoji_pack_id")
+    private val keyStopwatchSplitColor = stringPreferencesKey("sticky_stopwatch_split_color")
+    private val keyStopwatchHighContrast = booleanPreferencesKey("sticky_stopwatch_high_contrast")
+    private val keyStopwatchAltBeep = booleanPreferencesKey("sticky_stopwatch_alt_beep")
+    private val keySecondaryCosmeticTitle = stringPreferencesKey("sticky_secondary_cosmetic_title")
 
     val languageFlow: Flow<AppLanguage> = context.jlsnPrefsDataStore.data.map { prefs ->
         AppLanguage.fromCode(prefs[keyLanguage])
@@ -634,6 +644,49 @@ class PreferencesRepository(private val context: Context) {
             )
             prefs[keyRegisteredSessionsRaw] = com.example.data.ChatStickyCodec.encodeSessions(keepOnlyCurrent)
             prefs[keySessionsRevokedAtMs] = now.toString()
+        }
+    }
+
+    val customizationSnapshotFlow: Flow<com.example.data.CustomizationStateSnapshot> =
+        context.jlsnPrefsDataStore.data.map { prefs ->
+            com.example.data.CustomizationStateSnapshot(
+                activeThemeId = prefs[keyCustomThemeId].orEmpty(),
+                activeFrameId = prefs[keyCustomFrameId].orEmpty(),
+                activeBubbleId = prefs[keyCustomBubbleId].orEmpty(),
+                activeWallpaperId = prefs[keyCustomWallpaperId].orEmpty(),
+                activeEmojiPackId = prefs[keyCustomEmojiPackId].orEmpty(),
+                activeStopwatchColorId = prefs[keyStopwatchSplitColor] ?: "sw_gold",
+                stopwatchHighContrast = prefs[keyStopwatchHighContrast] ?: false,
+                stopwatchAltBeep = prefs[keyStopwatchAltBeep] ?: false,
+                activeSecondaryTitleKey = prefs[keySecondaryCosmeticTitle].orEmpty()
+            )
+        }
+
+    suspend fun activateCustomItem(type: com.example.data.CustomizationItemType, itemId: String) {
+        context.jlsnPrefsDataStore.edit { prefs ->
+            when (type) {
+                com.example.data.CustomizationItemType.THEME -> prefs[keyCustomThemeId] = itemId
+                com.example.data.CustomizationItemType.FRAME -> prefs[keyCustomFrameId] = itemId
+                com.example.data.CustomizationItemType.BUBBLE,
+                com.example.data.CustomizationItemType.CHANNEL_STYLE -> prefs[keyCustomBubbleId] = itemId
+                com.example.data.CustomizationItemType.WALLPAPER -> prefs[keyCustomWallpaperId] = itemId
+                com.example.data.CustomizationItemType.EMOJI_PACK -> prefs[keyCustomEmojiPackId] = itemId
+                else -> prefs[keyCustomThemeId] = itemId
+            }
+        }
+    }
+
+    suspend fun setSecondaryCosmeticTitle(titleKey: String) {
+        context.jlsnPrefsDataStore.edit { prefs ->
+            prefs[keySecondaryCosmeticTitle] = titleKey
+        }
+    }
+
+    suspend fun setStopwatchPreferences(splitColorId: String, highContrast: Boolean, altBeep: Boolean) {
+        context.jlsnPrefsDataStore.edit { prefs ->
+            prefs[keyStopwatchSplitColor] = splitColorId
+            prefs[keyStopwatchHighContrast] = highContrast
+            prefs[keyStopwatchAltBeep] = altBeep
         }
     }
 }

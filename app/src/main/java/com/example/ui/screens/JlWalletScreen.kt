@@ -163,6 +163,13 @@ fun JlWalletScreen(
     remainingWeeklyTransferJl: Long = JlTaskId.WEEKLY_TRANSFER_CAP_JL,
     isTransferring: Boolean = false,
     onTransferJl: (recipientUid: String, recipientName: String, amountJl: Long, giftNote: String, onComplete: (Boolean) -> Unit) -> Unit = { _, _, _, _, _ -> },
+    allowedCustomizationSections: List<com.example.data.CustomizationSection> = listOf(com.example.data.CustomizationSection.MEMBER),
+    customizationSnapshot: com.example.data.CustomizationStateSnapshot = com.example.data.CustomizationStateSnapshot(),
+    teamGuid: String? = null,
+    onBuyScopedCustomItem: (com.example.data.ScopedCustomizationItem) -> Unit = {},
+    onActivateScopedCustomItem: (com.example.data.ScopedCustomizationItem) -> Unit = {},
+    onSelectSecondaryTitle: (String) -> Unit = {},
+    onUpdateStopwatchSettings: (splitColorId: String, highContrast: Boolean, altBeep: Boolean) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit
 ) {
     BackHandler(onBack = onDismiss)
@@ -384,9 +391,14 @@ fun JlWalletScreen(
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("${economyStrings.rareTokensLabel}: $rareTokens", style = MaterialTheme.typography.labelSmall, color = StadiumGoldBright)
+                        com.example.ui.components.ApexTknBadge(
+                            amount = rareTokens,
+                            label = "Apex TKN",
+                            compact = true
+                        )
                         Text("${economyStrings.drawTicketsLabel}: $drawTickets", style = MaterialTheme.typography.labelSmall, color = LaneTeal)
                     }
                 }
@@ -1042,11 +1054,13 @@ fun JlWalletScreen(
                         }
 
                         4 -> {
+                            val hasAnyOwnedOrSub = ownedItemIds.isNotEmpty() || effectiveSub.isJlnsPlusActive
                             item(key = "apex_preset_editor") {
                                 val updStrings = remember(language) { com.example.localization.updatePackageStringsFor(language) }
                                 com.example.ui.components.ApexPresetCustomizationCard(
                                     state = apexCustomization,
                                     strings = updStrings,
+                                    hasActiveOwnership = hasAnyOwnedOrSub,
                                     onSwitchSlot = onSwitchApexSlot,
                                     onSavePreset = onSaveApexPreset
                                 )
@@ -1054,44 +1068,21 @@ fun JlWalletScreen(
                             if (!systemConfig.rareTokenEnabled) {
                                 item { Text(economyStrings.featureDisabledNotice, color = HeartRed, modifier = Modifier.padding(16.dp)) }
                             } else {
-                                items(RareShopCatalog.items, key = { it.id }) { item ->
-                                    val title = when (language) {
-                                        AppLanguage.AR -> item.titleAr
-                                        AppLanguage.FR -> item.titleFr
-                                        AppLanguage.EN -> item.titleEn
-                                    }
-                                    val owned = ownedItemIds.contains(item.id)
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.surface,
-                                        shape = RoundedCornerShape(14.dp),
-                                        modifier = Modifier.fillMaxWidth().border(1.dp, Color(item.accentHex).copy(alpha = 0.55f), RoundedCornerShape(14.dp))
-                                    ) {
-                                        Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.weight(1f)) {
-                                                Box(
-                                                    modifier = Modifier.size(36.dp).clip(CircleShape).background(Color(item.accentHex).copy(alpha = 0.2f)),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Icon(Icons.Filled.Diamond, contentDescription = null, tint = Color(item.accentHex), modifier = Modifier.size(20.dp))
-                                                }
-                                                Column {
-                                                    Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                                    Text("${item.costRareTokens} ${economyStrings.rareTokensLabel}", style = MaterialTheme.typography.labelSmall, color = StadiumGoldBright)
-                                                }
-                                            }
-                                            if (owned) {
-                                                TinyPill(economyStrings.ownedBadge, LaneTeal)
-                                            } else {
-                                                OutlinedButton(
-                                                    onClick = { onBuyCustomItem(item.id, item.costRareTokens) },
-                                                    enabled = isOnline && !systemConfig.economyFrozen,
-                                                    modifier = Modifier.height(48.dp)
-                                                ) {
-                                                    Text(economyStrings.buyWithToken)
-                                                }
-                                            }
-                                        }
-                                    }
+                                item(key = "role_customization_hub") {
+                                    com.example.ui.components.RoleCustomizationHub(
+                                        language = language,
+                                        allowedSections = allowedCustomizationSections,
+                                        rareTokens = rareTokens,
+                                        ownedItemIds = ownedItemIds,
+                                        snapshot = customizationSnapshot,
+                                        teamGuid = teamGuid,
+                                        isOnline = isOnline,
+                                        economyFrozen = systemConfig.economyFrozen,
+                                        onBuyItem = onBuyScopedCustomItem,
+                                        onActivateItem = onActivateScopedCustomItem,
+                                        onSelectSecondaryTitle = onSelectSecondaryTitle,
+                                        onUpdateStopwatchSettings = onUpdateStopwatchSettings
+                                    )
                                 }
                             }
                         }

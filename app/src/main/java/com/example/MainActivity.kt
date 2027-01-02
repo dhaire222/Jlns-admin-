@@ -4269,6 +4269,26 @@ private fun JlWalletOverlayHost(
     val remWeeklyTransfer = remember(ecoTransferLimits, ecoWeekKey, ecoLocalReceipts) {
         economyViewModel.remainingWeeklyTransferJl()
     }
+    val customStrings = remember(selectedLanguage) {
+        com.example.localization.customizationStringsFor(selectedLanguage)
+    }
+    val customizationSnapshot by jpPrefs.customizationSnapshotFlow.collectAsStateWithLifecycle(
+        initialValue = com.example.data.CustomizationStateSnapshot()
+    )
+    val mergedOwnedItems = remember(ecoWallet?.ownedCustomItems, ecoOwnedItems) {
+        ecoOwnedItems + ecoWallet?.ownedCustomItems.orEmpty().toSet()
+    }
+    val isVerifiedAdminUser = com.example.data.SuperAdminPolicy.isSuperAdminUser(
+        com.google.firebase.auth.FirebaseAuth.getInstance().currentUser
+    )
+    val allowedCustomSections = remember(currentUserRole, currentAthlete.team, currentAthlete.featureOverrides, isVerifiedAdminUser) {
+        com.example.data.CustomizationAccessPolicy.allowedSections(
+            role = currentUserRole,
+            teamGuid = currentAthlete.team,
+            featureOverrides = currentAthlete.featureOverrides,
+            isVerifiedAdmin = isVerifiedAdminUser
+        )
+    }
 
     JlWalletScreen(
         economyStrings = economyStrings,
@@ -4282,7 +4302,7 @@ private fun JlWalletOverlayHost(
         nowMs = ecoNowMs,
         claimedTaskKeys = allClaimedTasks,
         receipts = allReceipts,
-        ownedItemIds = ecoOwnedItems,
+        ownedItemIds = mergedOwnedItems,
         lastDrawResult = ecoLastDraw,
         systemConfig = ecoConfig,
         displayModePaused = displayModePaused,
@@ -4371,6 +4391,41 @@ private fun JlWalletOverlayHost(
                 scope.launch { snackbarHostState.showSnackbar(finalPkgStrings.offlineActionBlockedToast) }
             } else {
                 economyViewModel.purchaseCustomItem(id, cost, economyStrings.ownedBadge, economyStrings.featureDisabledNotice)
+            }
+        },
+        allowedCustomizationSections = allowedCustomSections,
+        customizationSnapshot = customizationSnapshot,
+        teamGuid = currentAthlete.team,
+        onBuyScopedCustomItem = { item ->
+            if (!isOnline) {
+                scope.launch { snackbarHostState.showSnackbar(finalPkgStrings.offlineActionBlockedToast) }
+            } else {
+                economyViewModel.purchaseScopedCustomItem(
+                    item = item,
+                    allowedSections = allowedCustomSections,
+                    successMsg = customStrings.itemPurchasedMsg,
+                    insufficientMsg = customStrings.insufficientApexMsg,
+                    roleBlockedMsg = customStrings.roleBlockedMsg,
+                    frozenMsg = economyStrings.economyFrozenBanner
+                )
+            }
+        },
+        onActivateScopedCustomItem = { item ->
+            scope.launch {
+                jpPrefs.activateCustomItem(item.type, item.id)
+                snackbarHostState.showSnackbar(customStrings.itemActivatedMsg)
+            }
+        },
+        onSelectSecondaryTitle = { titleKey ->
+            scope.launch {
+                jpPrefs.setSecondaryCosmeticTitle(titleKey)
+                snackbarHostState.showSnackbar(customStrings.titleUpdatedMsg)
+            }
+        },
+        onUpdateStopwatchSettings = { splitColorId, highContrast, altBeep ->
+            scope.launch {
+                jpPrefs.setStopwatchPreferences(splitColorId, highContrast, altBeep)
+                snackbarHostState.showSnackbar(customStrings.itemActivatedMsg)
             }
         },
         onSpinDraw = {

@@ -9,6 +9,8 @@ import com.example.data.CloudEconomyErrorType
 import com.example.data.CloudEconomyException
 import com.example.data.CloudPurchaseErrorType
 import com.example.data.CoachInboxItem
+import com.example.data.CustomizationAccessPolicy
+import com.example.data.CustomizationSection
 import com.example.data.DhaivAiRepository
 import com.example.data.DhaivAnalysisResult
 import com.example.data.EconomyRepository
@@ -25,6 +27,7 @@ import com.example.data.PlanTier
 import com.example.data.PurchasePlanException
 import com.example.data.ReelItem
 import com.example.data.ReelUploadPolicy
+import com.example.data.ScopedCustomizationItem
 import com.example.data.SystemConfig
 import com.example.data.TaskClaimStatus
 import com.example.data.UserSubscription
@@ -915,6 +918,60 @@ class EconomyViewModel(
         _localRareTokens.update { it - cost }
         _localOwnedItems.update { it + itemId }
         _toast.value = successMsg
+    }
+
+    fun purchaseScopedCustomItem(
+        item: ScopedCustomizationItem,
+        allowedSections: List<CustomizationSection>,
+        successMsg: String,
+        insufficientMsg: String,
+        roleBlockedMsg: String,
+        frozenMsg: String
+    ) {
+        if (!CustomizationAccessPolicy.canAccessItem(item, allowedSections)) {
+            _toast.value = roleBlockedMsg
+            return
+        }
+        if (systemConfig.value.economyFrozen || !systemConfig.value.rareTokenEnabled) {
+            _toast.value = frozenMsg
+            return
+        }
+        val remoteOwned = wallet.value?.ownedCustomItems.orEmpty().toSet()
+        if (remoteOwned.contains(item.id) || _localOwnedItems.value.contains(item.id)) return
+
+        if (isDemoSession) {
+            if (_localRareTokens.value < item.costApexTkn) {
+                _toast.value = insufficientMsg
+                return
+            }
+            _localRareTokens.update { it - item.costApexTkn }
+            _localOwnedItems.update { it + item.id }
+            _toast.value = successMsg
+            return
+        }
+
+        viewModelScope.launch {
+            repo.purchaseCustomItemWithApexTkn(
+                uid = currentUserId,
+                itemId = item.id,
+                sectionKey = item.section.key,
+                costApexTkn = item.costApexTkn,
+                itemTitle = item.titleEn,
+                isVerifiedAdmin = isJlnsAdmin
+            ).onSuccess {
+                _localOwnedItems.update { it + item.id }
+                _toast.value = successMsg
+            }.onFailure { err ->
+                val msg = when {
+                    err.message?.contains("INSUFFICIENT_APEX_TKN") == true -> insufficientMsg
+                    err.message?.contains("ROLE_SECTION_FORBIDDEN") == true -> roleBlockedMsg
+                    err.message?.contains("ECONOMY_FROZEN") == true || err.message?.contains("WALLET_FROZEN") == true -> frozenMsg
+                    err.message?.contains("ALREADY_OWNED") == true -> successMsg
+                    else -> err.localizedMessage ?: insufficientMsg
+                }
+                _toast.value = msg
+            }
+        }
     }
 
     fun spinLootDraw(disabledMsg: String, noTicketMsg: String) {

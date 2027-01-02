@@ -2449,6 +2449,158 @@ export const purchaseProfileCardWithJl = onCall({ region: FUNCTIONS_REGION }, as
   });
 });
 
+const APEX_CUSTOM_CATALOG: Record<string, { section: string; cost: number; title: string }> = {
+  mem_theme_obsidian_night: { section: "member", cost: 2, title: "Obsidian Night" },
+  mem_theme_calm_ember: { section: "member", cost: 2, title: "Calm Ember Dusk" },
+  mem_theme_midnight_blue: { section: "member", cost: 2, title: "Midnight Blue" },
+  mem_frame_elegant_sheen: { section: "member", cost: 2, title: "Elegant Touch-Sheen Frame" },
+  mem_bubble_soft_glass: { section: "member", cost: 1, title: "Soft Dark Glass Bubbles" },
+  mem_bubble_gold_trim: { section: "member", cost: 2, title: "Gold Bubbles" },
+  mem_bubble_orange_trim: { section: "member", cost: 2, title: "Orange Bubbles" },
+  mem_bubble_teal_trim: { section: "member", cost: 1, title: "Teal Bubbles" },
+  mem_wall_geometric_dark: { section: "member", cost: 1, title: "Geometric Gradient Wallpaper" },
+  mem_font_readable_trio: { section: "member", cost: 1, title: "Readable Bio & Chat Fonts" },
+  mem_emoji_social_pack: { section: "member", cost: 1, title: "Social Emoji & Reactions Pack" },
+  theme_track_gold: { section: "athlete_coach", cost: 2, title: "Gold Track Theme" },
+  theme_flame_dark: { section: "athlete_coach", cost: 3, title: "Dark Flame Theme" },
+  ath_theme_race_carbon: { section: "athlete_coach", cost: 3, title: "Race Carbon" },
+  ath_theme_stadium_lights: { section: "athlete_coach", cost: 3, title: "Night Stadium Lights" },
+  ath_frame_starting_line: { section: "athlete_coach", cost: 2, title: "Starting Line Frame" },
+  ath_frame_medal_relay: { section: "athlete_coach", cost: 3, title: "Medal & Relay Frame" },
+  ath_stopwatch_pro_pack: { section: "athlete_coach", cost: 2, title: "Pro Stopwatch Pack" },
+  ath_share_cover_pr: { section: "athlete_coach", cost: 2, title: "PR & Race Share Covers" },
+  chat_sprint_ember: { section: "athlete_coach", cost: 2, title: "Sprint Chat Wallpaper" },
+  emoji_athletics_pack: { section: "athlete_coach", cost: 1, title: "Athletics Emoji Pack" },
+  fx_medal_burst: { section: "athlete_coach", cost: 3, title: "Medal Reaction FX" },
+  tm_theme_team_crest: { section: "team_manager", cost: 3, title: "Team Identity Theme" },
+  tm_frame_guid_badge: { section: "team_manager", cost: 2, title: "Team Display Frame (GUID 01-99)" },
+  tm_channel_pinned_bubbles: { section: "team_manager", cost: 2, title: "Team Pinned & Schedule Bubbles" },
+  mod_theme_calm_dark: { section: "moderator", cost: 2, title: "Calm Dark Moderation" },
+  mod_frame_official_hairline: { section: "moderator", cost: 2, title: "Official Moderator Hairline Frame" },
+  mod_bubble_alert_format: { section: "moderator", cost: 2, title: "Moderation Alert Bubbles" },
+  mod_divider_report_cards: { section: "moderator", cost: 1, title: "Report Card Dividers" },
+};
+
+/**
+ * 25. purchaseCustomItemWithApexTkn — Atomic RBAC-scoped Apex TKN customization purchase.
+ * Strictly blocks purchasing items outside the caller's role section (unless jlns-admin
+ * or explicit featureOverrides), enforces idempotencyKey, logs receipt & audit_logs.
+ */
+export const purchaseCustomItemWithApexTkn = onCall({ region: FUNCTIONS_REGION }, async (request) => {
+  const auth = requireAuth(request);
+  const itemId = String(request.data?.itemId || "").trim();
+  const idempotencyKey = String(request.data?.idempotencyKey || "").trim();
+  const item = APEX_CUSTOM_CATALOG[itemId];
+  if (!item || idempotencyKey.length < 6 || idempotencyKey.length > 160) {
+    throw new HttpsError("invalid-argument", "INVALID_CUSTOM_ITEM");
+  }
+
+  const isAdmin = isJlnsAdminToken(auth.token);
+  const configRef = db.collection("system_config").doc("jlsn");
+  const userRef = db.collection("users").doc(auth.uid);
+  const walletRef = db.collection("jl_wallets").doc(auth.uid);
+  const idemRef = db.collection("idempotency_keys").doc(idempotencyKey);
+  const txRef = db.collection("jl_transactions").doc();
+  const auditRef = db.collection("audit_logs").doc();
+
+  return db.runTransaction(async (tx) => {
+    const [idemSnap, cfgSnap, userSnap, walletSnap] = await Promise.all([
+      tx.get(idemRef),
+      tx.get(configRef),
+      tx.get(userRef),
+      tx.get(walletRef),
+    ]);
+    if (idemSnap.exists) {
+      throw new HttpsError("already-exists", "DUPLICATE_TX");
+    }
+    const cfg = cfgSnap.data() || {};
+    if (cfg.economyFrozen === true || cfg.rareTokenEnabled === false) {
+      throw new HttpsError("failed-precondition", "ECONOMY_FROZEN");
+    }
+
+    const userData = userSnap.data() || {};
+    const role = String(userData.role || "member").toLowerCase();
+    const overrides = (userData.featureOverrides || {}) as Record<string, boolean>;
+    const rawGuid = String(userData.teamGuid || userData.team || "").trim();
+    const hasPrivateTeamGuid = /^(0[1-9]|[1-9][0-9])$/.test(rawGuid);
+
+    if (!isAdmin) {
+      const allowed = new Set<string>();
+      if (role === "member") {
+        allowed.add("member");
+      } else if (role === "athlete" || role === "coach") {
+        allowed.add("athlete_coach");
+        if (hasPrivateTeamGuid) allowed.add("team_manager");
+      } else if (role === "team_manager") {
+        allowed.add("team_manager");
+        allowed.add("athlete_coach");
+      } else if (role === "moderator") {
+        allowed.add("moderator");
+        if (hasPrivateTeamGuid) allowed.add("team_manager");
+      }
+      if (overrides.custom_section_member === true) allowed.add("member");
+      if (overrides.custom_section_athlete === true) allowed.add("athlete_coach");
+      if (overrides.custom_section_team === true) allowed.add("team_manager");
+      if (overrides.custom_section_moderator === true) allowed.add("moderator");
+      if (overrides.custom_section_team === false) allowed.delete("team_manager");
+      if (overrides.custom_section_athlete === false) allowed.delete("athlete_coach");
+      if (overrides.custom_section_moderator === false) allowed.delete("moderator");
+
+      if (!allowed.has(item.section)) {
+        throw new HttpsError("permission-denied", "ROLE_SECTION_FORBIDDEN");
+      }
+    }
+
+    const wallet = walletSnap.data() || {};
+    if (wallet.frozen === true) {
+      throw new HttpsError("failed-precondition", "WALLET_FROZEN");
+    }
+    const owned: string[] = Array.isArray(wallet.ownedCustomItems) ? wallet.ownedCustomItems : [];
+    if (owned.includes(itemId)) {
+      throw new HttpsError("already-exists", "ALREADY_OWNED");
+    }
+    const curRare = Math.max(0, Math.floor(Number(wallet.rareTokens || 0)));
+    if (curRare < item.cost) {
+      throw new HttpsError("failed-precondition", "INSUFFICIENT_APEX_TKN");
+    }
+
+    const nextRare = curRare - item.cost;
+    const referenceId = txRef.id.slice(0, 8).toUpperCase();
+
+    tx.set(walletRef, {
+      team: "JLSN",
+      userId: auth.uid,
+      rareTokens: nextRare,
+      ownedCustomItems: admin.firestore.FieldValue.arrayUnion(itemId),
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    }, { merge: true });
+    tx.set(idemRef, { actorUid: auth.uid, action: "APEX_CUSTOM_ITEM", itemId, createdAt: admin.firestore.FieldValue.serverTimestamp() });
+    tx.set(txRef, {
+      team: "JLSN",
+      userId: auth.uid,
+      actorUid: auth.uid,
+      type: "CUSTOM_ITEM",
+      delta: 0,
+      reason: `Apex TKN (-${item.cost}): ${item.title}`,
+      referenceId,
+      idempotencyKey,
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+    tx.set(auditRef, {
+      team: "JLSN",
+      actorUid: auth.uid,
+      actorName: String(auth.token.name || auth.uid.slice(0, 8)),
+      actorRole: isAdmin ? "ADMIN" : role.toUpperCase(),
+      actionType: "APEX_CUSTOM_ITEM_PURCHASE",
+      targetLabel: `${itemId} (${item.section})`,
+      details: `cost=${item.cost} Apex TKN | remaining=${nextRare} | ref=${referenceId} | idem=${idempotencyKey}`,
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+
+    return { ok: true, itemId, remainingApexTkn: nextRare, referenceId, idempotencyKey };
+  });
+});
+
 
 
 
