@@ -56,10 +56,10 @@ import com.example.ui.theme.StadiumGold
 import com.example.ui.theme.StadiumGoldBright
 import java.io.ByteArrayOutputStream
 
-private val CardSurfaceDark = Color(0xFF181B22)
-private val CardBgDark = Color(0xFF0F1115)
-private val CardBorderDark = Color(0xFF262A34)
-private val CardOrange = Color(0xFFFF6B2C)
+internal val CardSurfaceDark = Color(0xFF181B22)
+internal val CardBgDark = Color(0xFF0F1115)
+internal val CardBorderDark = Color(0xFF262A34)
+internal val CardOrange = Color(0xFFFF6B2C)
 
 /**
  * Renders a sleek 720x900 dark/orange/gold JPEG card summarizing an Athlete's real saved

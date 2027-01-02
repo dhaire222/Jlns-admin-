@@ -140,6 +140,7 @@ fun AdminConsoleScreen(
     liveGamesEnabled: Boolean = true,
     onToggleLiveGames: (Boolean) -> Unit = {},
     onOpenBadgeStudio: () -> Unit = {},
+    onOpenTeamBadgeControl: () -> Unit = {},
     onOpenThemesManager: () -> Unit = {},
     onOpenDrawsOverview: () -> Unit = {},
     onOpenTeamsCenter: () -> Unit = {},
@@ -294,6 +295,12 @@ fun AdminConsoleScreen(
                                 onClick = onOpenBadgeStudio,
                                 modifier = Modifier.height(48.dp).testTag("admin_open_badge_studio_btn")
                             ) { Text("Badges Studio", maxLines = 1) }
+                        }
+                        item {
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = onOpenTeamBadgeControl,
+                                modifier = Modifier.height(48.dp).testTag("admin_open_team_badges_btn")
+                            ) { Text("Team Badges", maxLines = 1) }
                         }
                         item {
                             androidx.compose.material3.OutlinedButton(

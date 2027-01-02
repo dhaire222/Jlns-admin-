@@ -63,10 +63,13 @@ import androidx.compose.ui.window.Dialog
 import com.example.data.JlnsPlusAppIcon
 import com.example.data.JlnsPlusFontStyle
 import com.example.data.JlnsPlusPlan
+import com.example.data.KairoIconPreset
+import com.example.data.KairoTextColorPreset
 import com.example.data.PlanLockReason
 import com.example.data.StoryViewerEntry
 import com.example.data.isJlnsPlusActive
 import com.example.data.remainingJlnsPlusDays
+import com.example.localization.AppLanguage
 import com.example.localization.JlnsPlusStrings
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -295,6 +298,11 @@ fun JlnsPlusCustomizationCard(
     onAppIconChange: (JlnsPlusAppIcon) -> Unit,
     onOpenPlans: () -> Unit,
     lockReason: PlanLockReason = if (active) PlanLockReason.NONE else PlanLockReason.NOT_ACTIVATED,
+    language: AppLanguage = AppLanguage.AR,
+    kairoBadgeIconKey: String = "NONE",
+    kairoTextColorKey: String = "DEFAULT",
+    onKairoBadgeIconChange: (KairoIconPreset) -> Unit = {},
+    onKairoTextColorChange: (KairoTextColorPreset) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -489,6 +497,26 @@ fun JlnsPlusCustomizationCard(
                     }
                 }
             }
+
+            // Kairo++ 12-Icon Badge Library (Profile & Header badge switcher)
+            // Server/DB note: persist users/{uid}.kairoBadgeIcon and validate active Kairo++ entitlement server-side.
+            KairoIconPackSelectorSection(
+                language = language,
+                isKairoPlusPlus = active,
+                selectedKey = kairoBadgeIconKey,
+                onSelect = onKairoBadgeIconChange,
+                onUpgradeClick = onOpenPlans
+            )
+
+            // Kairo++ 5 Writing Text Color Presets (all scripts: Arabic, Latin, Hangul)
+            // Server/DB note: persist users/{uid}.textColorPreset and validate active Kairo++ entitlement server-side.
+            KairoTextColorPresetSelectorRow(
+                language = language,
+                isKairoPlusPlus = active,
+                selectedKey = kairoTextColorKey,
+                onSelect = onKairoTextColorChange,
+                onUpgradeClick = onOpenPlans
+            )
         }
     }
 }

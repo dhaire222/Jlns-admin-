@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "JLSN Track"
+rootProject.name = "Kairo"
 
 include(":app")

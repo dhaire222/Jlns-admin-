@@ -54,9 +54,11 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -69,6 +71,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -78,6 +82,8 @@ import kotlinx.coroutines.launch
 import com.example.data.AthleteProfile
 import com.example.data.Conversation
 import com.example.data.DirectMessage
+import com.example.data.KairoFontColorCodec
+import com.example.data.KairoTextColorPreset
 import com.example.data.TrackDiscipline
 import com.example.data.UiState
 import com.example.localization.LocalAppStrings
@@ -127,6 +133,7 @@ fun MessagesScreen(
     jlnsPlusActive: Boolean = false,
     ghostChatEnabled: Boolean = false,
     chatFontKey: String = "DEFAULT",
+    chatTextColorKey: String = "DEFAULT",
     adminUids: Set<String> = emptySet(),
     chatWallpapers: Map<String, String> = emptyMap(),
     mediaQualityKey: String = "STANDARD",
@@ -240,6 +247,7 @@ fun MessagesScreen(
                 onSwitchApexSlot = onSwitchApexSlot,
                 jlnsPlusActive = jlnsPlusActive,
                 chatFontKey = chatFontKey,
+                chatTextColorKey = chatTextColorKey,
                 adminUids = adminUids,
                 selectedWallpaperKey = chatWallpapers[activePeerUid] ?: "DEFAULT",
                 mediaQualityKey = mediaQualityKey,
@@ -609,6 +617,7 @@ private fun DirectChatView(
     onSwitchApexSlot: (String) -> Unit = {},
     jlnsPlusActive: Boolean = false,
     chatFontKey: String = "DEFAULT",
+    chatTextColorKey: String = "DEFAULT",
     adminUids: Set<String> = emptySet(),
     selectedWallpaperKey: String = "DEFAULT",
     mediaQualityKey: String = "STANDARD",
@@ -1227,9 +1236,20 @@ private fun DirectChatView(
                                                 )
                                             }
                                         }
+                                        val isDarkUi = MaterialTheme.colorScheme.background.luminance() < 0.5f
+                                        val msgColorPreset = remember(msg.fontStyle, isMine, jlnsPlusActive, chatTextColorKey) {
+                                            when {
+                                                !msg.fontStyle.isNullOrBlank() && msg.fontStyle.contains("|") ->
+                                                    KairoFontColorCodec.parseColorPreset(msg.fontStyle)
+                                                isMine && jlnsPlusActive -> KairoTextColorPreset.fromKey(chatTextColorKey)
+                                                else -> KairoTextColorPreset.DEFAULT
+                                            }
+                                        }
+                                        val hasCustomMsgColor = !isMsgDeleted && msgColorPreset != KairoTextColorPreset.DEFAULT && msg.type.trim().lowercase() !in setOf("reel", "camera_image", "image", "audio")
                                         val useApex = apexCustomization.isEffectivelyActive
                                         val bubbleColor = when {
                                             isMsgDeleted -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                            isMine && hasCustomMsgColor -> msgColorPreset.chatBubbleBackdropColor(isDarkUi) ?: MaterialTheme.colorScheme.primary
                                             isMine && useApex -> when (apexCustomization.activeBubbleStyle) {
                                                 com.example.ui.components.ApexBubbleStyle.CLASSIC -> MaterialTheme.colorScheme.primary
                                                 com.example.ui.components.ApexBubbleStyle.TRACK_GOLD -> androidx.compose.ui.graphics.Color(0xFF1C1709)
@@ -1243,6 +1263,7 @@ private fun DirectChatView(
                                             isMsgDeleted -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
                                             isSearchHit -> com.example.ui.theme.StadiumGold
                                             isPinnedHere -> com.example.ui.theme.StadiumGold.copy(alpha = 0.7f)
+                                            hasCustomMsgColor -> msgColorPreset.swatchColor().copy(alpha = 0.55f)
                                             useApex && isMine -> apexCustomization.activeAccentColor
                                             !isMine -> if (useApex) apexCustomization.activeAccentColor.copy(alpha = 0.4f) else MaterialTheme.colorScheme.outlineVariant
                                             else -> null
@@ -1380,23 +1401,23 @@ private fun DirectChatView(
                                                         else -> {
                                                             val msgFont = remember(msg.fontStyle, isMine, jlnsPlusActive, chatFontKey) {
                                                                 val key = when {
-                                                                    !msg.fontStyle.isNullOrBlank() -> msg.fontStyle
+                                                                    !msg.fontStyle.isNullOrBlank() -> KairoFontColorCodec.parseFontKey(msg.fontStyle)
                                                                     isMine && jlnsPlusActive -> chatFontKey
                                                                     else -> "DEFAULT"
                                                                 }
                                                                 com.example.data.JlnsPlusFontStyle.fromKey(key)
                                                             }
                                                             Text(
-                                                                text = bodyText,
+                                                                text = msgColorPreset.buildStyledText(bodyText, isDarkUi),
                                                                 style = MaterialTheme.typography.bodyMedium.copy(
                                                                     fontFamily = msgFont.fontFamily,
                                                                     fontWeight = msgFont.fontWeight,
                                                                     fontStyle = msgFont.fontStyle
                                                                 ),
-                                                                color = if (isMine) {
-                                                                    MaterialTheme.colorScheme.onPrimary
-                                                                } else {
-                                                                    MaterialTheme.colorScheme.onSurface
+                                                                color = when {
+                                                                    hasCustomMsgColor -> Color.Unspecified
+                                                                    isMine -> MaterialTheme.colorScheme.onPrimary
+                                                                    else -> MaterialTheme.colorScheme.onSurface
                                                                 }
                                                             )
                                                         }
@@ -1420,6 +1441,7 @@ private fun DirectChatView(
                                                         style = MaterialTheme.typography.labelSmall,
                                                         color = when {
                                                             isMsgDeleted -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                                                            isMine && hasCustomMsgColor -> if (isDarkUi) Color(0xFFCBD5E1) else Color(0xFF475569)
                                                             isMine -> MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.78f)
                                                             else -> MaterialTheme.colorScheme.onSurfaceVariant
                                                         }
@@ -1629,12 +1651,25 @@ private fun DirectChatView(
                 ) {
                     Icon(Icons.Filled.Mic, contentDescription = px.voiceRecordBtn, tint = MaterialTheme.colorScheme.primary)
                 }
+                val isDarkInput = MaterialTheme.colorScheme.background.luminance() < 0.5f
+                val draftColorPreset = remember(jlnsPlusActive, chatTextColorKey) {
+                    if (jlnsPlusActive) KairoTextColorPreset.fromKey(chatTextColorKey) else KairoTextColorPreset.DEFAULT
+                }
+                val draftBrush = draftColorPreset.brush(isDarkInput)
                 OutlinedTextField(
                     value = draft,
                     onValueChange = { if (it.length <= 600) draft = it },
                     placeholder = { Text(strings.typeMessagePlaceholder, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     maxLines = 3,
                     shape = RoundedCornerShape(24.dp),
+                    textStyle = if (draftBrush != null) {
+                        LocalTextStyle.current.copy(brush = draftBrush)
+                    } else {
+                        LocalTextStyle.current
+                    },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        cursorColor = draftColorPreset.cursorColor(isDarkInput, MaterialTheme.colorScheme.primary)
+                    ),
                     modifier = Modifier
                         .weight(1f)
                         .testTag("dm_input_field")

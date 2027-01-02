@@ -1,6 +1,6 @@
 {
-  "name": "JLSN Track",
-  "description": "Social athletics app for Team JLSN with posts, stories, likes, comments, and Arabic, English, and French support.",
+  "name": "Kairo",
+  "description": "Social athletics and community platform with posts, stories, calls, Kairo++ perks, and Arabic, English, and French support.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

@@ -6,6 +6,7 @@ import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.ServerTimestamp
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
@@ -49,7 +50,40 @@ enum class JlTaskId(
         const val MODERATOR_MULTIPLIER = 1.70
         const val PRO_JL_MULTIPLIER = 1.50
         const val PRO_JL_STREAK_BONUS = 50L
-        const val DAILY_GIFT_CAP = 50L
+        const val DAILY_GIFT_CAP = 400L
+        const val DAILY_TRANSFER_CAP_JL = 400L
+        const val WEEKLY_TRANSFER_CAP_JL = 1600L
+        const val ALGIERS_TZ_ID = "Africa/Algiers"
+
+        fun algiersDateKey(nowMs: Long = System.currentTimeMillis()): String {
+            val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+            sdf.timeZone = TimeZone.getTimeZone(ALGIERS_TZ_ID)
+            return sdf.format(Date(nowMs))
+        }
+
+        fun algiersWeekKey(nowMs: Long = System.currentTimeMillis()): String {
+            val cal = Calendar.getInstance(TimeZone.getTimeZone(ALGIERS_TZ_ID), Locale.US).apply {
+                firstDayOfWeek = Calendar.MONDAY
+                minimalDaysInFirstWeek = 4
+                timeInMillis = nowMs
+            }
+            val weekYear = if (cal.get(Calendar.MONTH) == Calendar.DECEMBER && cal.get(Calendar.WEEK_OF_YEAR) == 1) {
+                cal.get(Calendar.YEAR) + 1
+            } else if (cal.get(Calendar.MONTH) == Calendar.JANUARY && cal.get(Calendar.WEEK_OF_YEAR) >= 52) {
+                cal.get(Calendar.YEAR) - 1
+            } else {
+                cal.get(Calendar.YEAR)
+            }
+            return String.format(Locale.US, "%04d-W%02d", weekYear, cal.get(Calendar.WEEK_OF_YEAR))
+        }
+
+        fun isAlgiersRestDay(nowMs: Long = System.currentTimeMillis()): Boolean {
+            val cal = Calendar.getInstance(TimeZone.getTimeZone(ALGIERS_TZ_ID), Locale.US).apply {
+                timeInMillis = nowMs
+            }
+            val dow = cal.get(Calendar.DAY_OF_WEEK)
+            return dow == Calendar.FRIDAY || dow == Calendar.SATURDAY
+        }
 
         fun utcDateKey(nowMs: Long = System.currentTimeMillis()): String {
             val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
@@ -62,6 +96,46 @@ enum class JlTaskId(
             "${uid}_${taskId.key}_$dateKey"
     }
 }
+
+/** Clear display state for every daily task row in JlWalletScreen. */
+enum class TaskClaimStatus {
+    AVAILABLE,
+    COMPLETED_TODAY,
+    PENDING_COACH,
+    PENDING_CONTENT,
+    PENDING_INTERACTION,
+    PENDING_STREAK,
+    REST_DAY,
+    ECONOMY_FROZEN
+}
+
+@Keep
+@IgnoreExtraProperties
+data class JlTransferLimitsState(
+    @DocumentId val id: String = "",
+    val team: String = "JLSN",
+    val userId: String = "",
+    val dayKey: String = "",
+    val dailyUsed: Long = 0L,
+    val weekKey: String = "",
+    val weeklyUsed: Long = 0L,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun usedTodayFor(currentDayKey: String): Long =
+        if (dayKey == currentDayKey) dailyUsed.coerceAtLeast(0L) else 0L
+
+    fun usedThisWeekFor(currentWeekKey: String): Long =
+        if (weekKey == currentWeekKey) weeklyUsed.coerceAtLeast(0L) else 0L
+}
+
+data class TransferEligibleUser(
+    val uid: String,
+    val displayName: String,
+    val handle: String,
+    val avatarPreset: String,
+    val roleKey: String,
+    val isMutual: Boolean
+)
 
 @Keep
 @IgnoreExtraProperties
@@ -96,6 +170,8 @@ data class JlTransaction(
     val reason: String = "",
     val referenceId: String = "",
     val idempotencyKey: String? = null,
+    val counterpartyUid: String? = null,
+    val note: String? = null,
     val rolledBack: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null
 )

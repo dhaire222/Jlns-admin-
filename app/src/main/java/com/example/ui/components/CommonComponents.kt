@@ -84,7 +84,7 @@ fun JlsnAppLogo(
     borderWidth: Dp = 1.dp,
     containerColor: Color = Color(0xFF121A26),
     elevation: Dp = 0.dp,
-    contentDescription: String? = "JLSN Track",
+    contentDescription: String? = "Kairo",
     modifier: Modifier = Modifier
 ) {
     val shape = RoundedCornerShape(cornerRadius)
@@ -125,7 +125,8 @@ fun JlsnAppLogo(
 @Composable
 fun JlsnWordmark(
     modifier: Modifier = Modifier,
-    color: Color = MaterialTheme.colorScheme.onSurface
+    color: Color = MaterialTheme.colorScheme.onSurface,
+    activeBadgeIcon: com.example.data.KairoIconPreset? = null
 ) {
     Row(
         modifier = modifier,
@@ -136,26 +137,24 @@ fun JlsnWordmark(
             cornerRadius = 8.dp,
             borderColor = Color.White.copy(alpha = 0.14f),
             borderWidth = 1.dp,
-            contentDescription = null
+            contentDescription = "Kairo"
         )
         Spacer(Modifier.width(8.dp))
         Text(
-            text = "JLSN",
+            text = "KAIRO",
             fontFamily = BarlowCondensedFontFamily,
             fontWeight = FontWeight.Bold,
             fontSize = 26.sp,
-            letterSpacing = 1.2.sp,
+            letterSpacing = 1.4.sp,
             color = color
         )
-        Spacer(Modifier.width(4.dp))
-        Text(
-            text = "TRACK",
-            fontFamily = BarlowCondensedFontFamily,
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 14.sp,
-            letterSpacing = 1.5.sp,
-            color = MaterialTheme.colorScheme.primary
-        )
+        if (activeBadgeIcon != null) {
+            Spacer(Modifier.width(6.dp))
+            KairoBadgeIconPill(
+                preset = activeBadgeIcon,
+                size = 15.dp
+            )
+        }
     }
 }
 

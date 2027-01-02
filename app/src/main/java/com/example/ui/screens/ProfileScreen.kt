@@ -105,6 +105,8 @@ import com.example.data.JlTransaction
 import com.example.data.JlnsBadgeItem
 import com.example.data.JlnsPlusFontStyle
 import com.example.data.JlsnRole
+import com.example.data.KairoIconPreset
+import com.example.data.KairoTextColorPreset
 import com.example.data.PlanTier
 import com.example.data.Post
 import com.example.data.ProfileVerificationStatus
@@ -136,6 +138,7 @@ import com.example.ui.components.AthleteAvatar
 import com.example.ui.components.CoachVerifiedBadge
 import com.example.ui.components.FollowersAndRequestsDialog
 import com.example.ui.components.GenderSelectorRow
+import com.example.ui.components.KairoBadgeIconPill
 import com.example.ui.components.OledGeometricHeaderSurface
 import com.example.ui.components.ProJlBadge
 import com.example.ui.components.ProJlNameBrush
@@ -237,6 +240,8 @@ fun ProfileScreen(
     onSignOutAllDevices: () -> Unit = {},
     jlnsPlusActive: Boolean = false,
     bioFontKey: String = "DEFAULT",
+    kairoBadgeIconKey: String = "NONE",
+    kairoTextColorKey: String = "DEFAULT",
     highlightStories: List<Story> = emptyList(),
     onOpenHighlightStory: (Story) -> Unit = {},
     onTogglePinPost: (post: Post, currentPinnedCount: Int) -> Unit = { _, _ -> },
@@ -298,6 +303,8 @@ fun ProfileScreen(
     onSharePrCardAsStory: ((photoBase64: String, caption: String) -> Unit)? = null,
     onSharePrCardAsReel: ((caption: String) -> Unit)? = null,
     isProfileLoading: Boolean = false,
+    pinnedCard: com.example.data.UserOwnedCard? = null,
+    onOpenCardsTab: () -> Unit = {},
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -359,6 +366,12 @@ fun ProfileScreen(
     }
     val bioFont = remember(jlnsPlusActive, bioFontKey) {
         if (jlnsPlusActive) JlnsPlusFontStyle.fromKey(bioFontKey) else JlnsPlusFontStyle.DEFAULT
+    }
+    val kairoBadgePreset = remember(jlnsPlusActive, kairoBadgeIconKey) {
+        if (jlnsPlusActive) KairoIconPreset.fromKey(kairoBadgeIconKey) else null
+    }
+    val kairoTextColorPreset = remember(jlnsPlusActive, kairoTextColorKey) {
+        if (jlnsPlusActive) KairoTextColorPreset.fromKey(kairoTextColorKey) else KairoTextColorPreset.DEFAULT
     }
 
     val avatarPicker = rememberLauncherForActivityResult(
@@ -475,8 +488,14 @@ fun ProfileScreen(
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        if (kairoBadgePreset != null) {
+                            KairoBadgeIconPill(
+                                preset = kairoBadgePreset,
+                                size = 16.dp
+                            )
+                        }
                         JlsnAppLogo(
                             size = 24.dp,
                             cornerRadius = 7.dp,
@@ -684,18 +703,25 @@ fun ProfileScreen(
                                     color = Color(0xFF9EA5B4)
                                 )
                             } else {
+                                val customNameBrush = if (!isProJlVerified) kairoTextColorPreset.brush(isDarkTheme = true) else null
                                 Text(
                                     text = resolvedDisplayName.ifBlank { "—" },
-                                    style = if (isProJlVerified) {
-                                        MaterialTheme.typography.titleMedium.copy(brush = ProJlNameBrush)
-                                    } else {
-                                        MaterialTheme.typography.titleMedium
+                                    style = when {
+                                        isProJlVerified -> MaterialTheme.typography.titleMedium.copy(brush = ProJlNameBrush)
+                                        customNameBrush != null -> MaterialTheme.typography.titleMedium.copy(brush = customNameBrush)
+                                        else -> MaterialTheme.typography.titleMedium
                                     },
                                     fontWeight = FontWeight.ExtraBold,
-                                    color = if (isProJlVerified) Color.Unspecified else Color.White,
+                                    color = if (isProJlVerified || customNameBrush != null) Color.Unspecified else Color.White,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.testTag("profile_display_name")
+                                )
+                            }
+                            if (kairoBadgePreset != null && !isProfileLoading) {
+                                KairoBadgeIconPill(
+                                    preset = kairoBadgePreset,
+                                    size = 15.dp
                                 )
                             }
                             if (isProJlVerified && !isProfileLoading) {
@@ -774,13 +800,13 @@ fun ProfileScreen(
 
                         if (profile.bio.isNotBlank()) {
                             Text(
-                                text = profile.bio,
+                                text = kairoTextColorPreset.buildStyledText(profile.bio, isDarkTheme = true),
                                 style = MaterialTheme.typography.bodySmall.copy(
                                     fontFamily = bioFont.fontFamily,
                                     fontWeight = bioFont.fontWeight,
                                     fontStyle = bioFont.fontStyle
                                 ),
-                                color = Color(0xFFE1E4EA),
+                                color = if (kairoTextColorPreset == KairoTextColorPreset.DEFAULT) Color(0xFFE1E4EA) else Color.Unspecified,
                                 maxLines = 3,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(top = 5.dp)
@@ -814,6 +840,19 @@ fun ProfileScreen(
                                 Spacer(Modifier.width(6.dp))
                                 Text(strings.shareProfile, color = Color.White, maxLines = 1, fontWeight = FontWeight.SemiBold)
                             }
+                        }
+
+                        if (pinnedCard != null && pinnedCard.isActive) {
+                            Spacer(Modifier.height(10.dp))
+                            val cardsStrings = remember(selectedLanguage) {
+                                com.example.localization.profileCardsStringsFor(selectedLanguage)
+                            }
+                            com.example.ui.components.PinnedProfileCardBanner(
+                                card = pinnedCard,
+                                profile = profile,
+                                strings = cardsStrings,
+                                onClick = onOpenCardsTab
+                            )
                         }
 
                         // Direct read-only account summary from users/{uid} (no forced setup screen)

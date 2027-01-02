@@ -61,17 +61,28 @@ import com.example.data.GateUnlockSession
 import com.example.data.JlsnRole
 import com.example.data.PicodeChangeRequest
 import com.example.data.TeamAuditEvent
+import com.example.data.TeamPublicPost
+import com.example.data.TeamPublicStory
+import com.example.data.TeamPublishScope
+import com.example.data.TeamPublishingPolicy
 import com.example.data.TeamRecord
+import com.example.data.TeamStoryArchiveItem
+import com.example.data.TeamStoryViewEntry
+import com.example.data.TeamVerifiedBadgeStyle
 import com.example.data.TeamsCommandEngine
 import com.example.data.TeamsCommandState
 import com.example.data.isTeamManagerKey
 import com.example.data.safePublicDisplayName
 import com.example.localization.AppLanguage
 import com.example.localization.TeamsCommandStrings
+import com.example.localization.teamBadgeStringsFor
 import com.example.localization.teamsCommandStringsFor
+import com.example.ui.components.TeamVerifiedBadge
 import com.example.ui.theme.HeartRed
 import com.example.ui.theme.LaneTeal
 import com.example.ui.theme.StadiumGoldBright
+import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.Shield
 import kotlinx.coroutines.delay
 import java.util.UUID
 
@@ -91,8 +102,20 @@ fun TeamsCommandCenterScreen(
     unlockedSession: GateUnlockSession?,
     onUpdateState: (TeamsCommandState, String) -> Unit,
     onUnlockSession: (GateUnlockSession?) -> Unit,
+    publicTeamStories: List<TeamPublicStory> = emptyList(),
+    archiveItems: List<TeamStoryArchiveItem> = emptyList(),
+    onPublishAsTeam: ((TeamRecord, Boolean, TeamPublishScope, String, String) -> Unit)? = null,
+    onRecordStoryView: (String) -> Unit = {},
+    onLoadStoryViewers: suspend (String) -> List<TeamStoryViewEntry> = { emptyList() },
+    onAdminModerateTeamStory: ((String, String) -> Unit)? = null,
+    onOpenAdminBadgeControl: (() -> Unit)? = null,
     onBack: () -> Unit
 ) {
+    val tbs = remember(selectedLanguage) { teamBadgeStringsFor(selectedLanguage) }
+    var publishTargetTeam by remember { mutableStateOf<TeamRecord?>(null) }
+    var viewingTeamStory by remember { mutableStateOf<TeamPublicStory?>(null) }
+    var showArchiveDialog by remember { mutableStateOf(false) }
+    val teamsMap = remember(state.teams) { state.teams.associateBy { it.teamId } }
     BackHandler(onBack = onBack)
     val ts = remember(selectedLanguage) { teamsCommandStringsFor(selectedLanguage) }
     val actorUid = currentUser.userId.ifBlank { currentUser.id }
@@ -158,8 +181,33 @@ fun TeamsCommandCenterScreen(
                         )
                     }
                 }
+                if (managedTeam != null && TeamPublishingPolicy.canReadArchive(managedTeam, actorUid, isVerifiedAdmin)) {
+                    IconButton(
+                        onClick = { showArchiveDialog = true },
+                        modifier = Modifier.testTag("teams_archive_btn")
+                    ) {
+                        Icon(Icons.Filled.Archive, contentDescription = tbs.archiveBtn, tint = StadiumGoldBright)
+                    }
+                }
+                if (isVerifiedAdmin && onOpenAdminBadgeControl != null) {
+                    IconButton(
+                        onClick = onOpenAdminBadgeControl,
+                        modifier = Modifier.testTag("teams_open_admin_badge_sheet_btn")
+                    ) {
+                        Icon(Icons.Filled.Shield, contentDescription = tbs.adminOpenSheetBtn, tint = TeamOrange)
+                    }
+                }
             }
             HorizontalDivider(color = TeamBorderDark)
+            if (publicTeamStories.isNotEmpty()) {
+                PublicTeamStoriesStrip(
+                    selectedLanguage = selectedLanguage,
+                    stories = publicTeamStories,
+                    teamsMap = teamsMap,
+                    onOpenStory = { viewingTeamStory = it }
+                )
+                HorizontalDivider(color = TeamBorderDark)
+            }
 
             ScrollableTabRow(
                 selectedTabIndex = safeIdx,
@@ -192,6 +240,9 @@ fun TeamsCommandCenterScreen(
                     actorRoleRaw = effectiveRoleRaw,
                     isVerifiedAdmin = isVerifiedAdmin,
                     isTeamManagerOnly = isTeamMgr && !isVerifiedAdmin,
+                    selectedLanguage = selectedLanguage,
+                    actorRole = currentUserRole,
+                    onOpenPublishForTeam = if (onPublishAsTeam != null) { t -> publishTargetTeam = t } else null,
                     onApplyOp = { next, msg ->
                         onUpdateState(next, msg)
                         feedbackBanner = msg
@@ -257,6 +308,45 @@ fun TeamsCommandCenterScreen(
                 )
             }
         }
+    }
+
+    publishTargetTeam?.let { targetTeam ->
+        TeamPublishComposerDialog(
+            selectedLanguage = selectedLanguage,
+            team = targetTeam,
+            isVerifiedAdmin = isVerifiedAdmin,
+            onPublish = { isStory, scope, caption, mediaPreset ->
+                onPublishAsTeam?.invoke(targetTeam, isStory, scope, caption, mediaPreset)
+                publishTargetTeam = null
+                feedbackBanner = tbs.publishedSuccessMsg
+            },
+            onDismiss = { publishTargetTeam = null }
+        )
+    }
+
+    viewingTeamStory?.let { st ->
+        TeamStoryViewerOverlay(
+            story = st,
+            team = teamsMap[st.teamId],
+            selectedLanguage = selectedLanguage,
+            actorUid = actorUid,
+            isVerifiedAdmin = isVerifiedAdmin,
+            onRecordSelfView = onRecordStoryView,
+            onLoadViewers = onLoadStoryViewers,
+            onAdminModerate = if (isVerifiedAdmin && onAdminModerateTeamStory != null) { action ->
+                onAdminModerateTeamStory(st.id, action)
+                viewingTeamStory = null
+            } else null,
+            onDismiss = { viewingTeamStory = null }
+        )
+    }
+
+    if (showArchiveDialog) {
+        TeamStoriesArchiveDialog(
+            selectedLanguage = selectedLanguage,
+            items = archiveItems,
+            onDismiss = { showArchiveDialog = false }
+        )
     }
 }
 

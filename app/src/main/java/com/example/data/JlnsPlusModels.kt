@@ -44,8 +44,10 @@ enum class JlnsPlusFontStyle(
     BOLD("BOLD", FontFamily.SansSerif, FontWeight.ExtraBold, FontStyle.Normal);
 
     companion object {
-        fun fromKey(key: String?): JlnsPlusFontStyle =
-            entries.firstOrNull { it.key.equals(key, ignoreCase = true) } ?: DEFAULT
+        fun fromKey(key: String?): JlnsPlusFontStyle {
+            val fontPart = key?.trim()?.substringBefore("|").orEmpty()
+            return entries.firstOrNull { it.key.equals(fontPart, ignoreCase = true) } ?: DEFAULT
+        }
     }
 }
 

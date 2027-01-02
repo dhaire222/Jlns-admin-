@@ -1876,8 +1876,6 @@ class JlsnRepository(
                         "participantNames" to participantNames,
                         "lastMessage" to cleanPreview,
                         "lastSenderUid" to uid,
-                        "lastReadAt" to mapOf(uid to FieldValue.serverTimestamp()),
-                        "lastSeenAt" to mapOf(uid to FieldValue.serverTimestamp()),
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )

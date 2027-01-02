@@ -35,9 +35,11 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -53,11 +55,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.ImageUtils
+import com.example.data.KairoTextColorPreset
 import com.example.data.TrackDiscipline
 import com.example.localization.LocalAppStrings
 import com.example.ui.components.TrackMediaImage
@@ -83,6 +87,7 @@ fun CreatePostScreen(
     ) -> Unit,
     jlnsPlusActive: Boolean = false,
     defaultStoryFontKey: String = "DEFAULT",
+    kairoTextColorKey: String = "DEFAULT",
     teammates: List<com.example.data.AthleteProfile> = emptyList(),
     onOpenJlnsPlusPlans: () -> Unit = {},
     onPublishPostEx: ((
@@ -364,6 +369,11 @@ fun CreatePostScreen(
                 }
             }
 
+            val isDarkSurface = MaterialTheme.colorScheme.background.luminance() < 0.5f
+            val captionColorPreset = remember(jlnsPlusActive, kairoTextColorKey) {
+                if (jlnsPlusActive) KairoTextColorPreset.fromKey(kairoTextColorKey) else KairoTextColorPreset.DEFAULT
+            }
+            val captionBrush = captionColorPreset.brush(isDarkSurface)
             OutlinedTextField(
                 value = caption,
                 onValueChange = { if (it.length <= if (isStoryMode) 180 else 600) caption = it },
@@ -372,6 +382,14 @@ fun CreatePostScreen(
                 minLines = 2,
                 maxLines = 4,
                 shape = RoundedCornerShape(14.dp),
+                textStyle = if (captionBrush != null) {
+                    LocalTextStyle.current.copy(brush = captionBrush)
+                } else {
+                    LocalTextStyle.current
+                },
+                colors = OutlinedTextFieldDefaults.colors(
+                    cursorColor = captionColorPreset.cursorColor(isDarkSurface, MaterialTheme.colorScheme.primary)
+                ),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("create_caption_input")

@@ -37,9 +37,15 @@ import com.example.data.AthleteProfile
 import com.example.data.JlsnRole
 import com.example.data.TeamCreationRequest
 import com.example.data.TeamPackageItem
+import com.example.data.TeamPublishingPolicy
+import com.example.data.TeamRecord
+import com.example.data.TeamVerifiedBadgeStyle
 import com.example.data.TeamsCommandEngine
 import com.example.data.TeamsCommandState
+import com.example.localization.AppLanguage
 import com.example.localization.TeamsCommandStrings
+import com.example.localization.teamBadgeStringsFor
+import com.example.ui.components.TeamVerifiedBadge
 import com.example.ui.theme.HeartRed
 import com.example.ui.theme.LaneTeal
 import com.example.ui.theme.StadiumGoldBright
@@ -53,8 +59,12 @@ internal fun TeamsListTab(
     actorRoleRaw: String?,
     isVerifiedAdmin: Boolean,
     isTeamManagerOnly: Boolean = false,
+    selectedLanguage: AppLanguage = AppLanguage.AR,
+    actorRole: JlsnRole = JlsnRole.MEMBER,
+    onOpenPublishForTeam: ((TeamRecord) -> Unit)? = null,
     onApplyOp: (TeamsCommandState, String) -> Unit
 ) {
+    val tbs = remember(selectedLanguage) { teamBadgeStringsFor(selectedLanguage) }
     var adminReason by remember { mutableStateOf("") }
     var adjustJl by remember { mutableStateOf("500") }
     var adjustApex by remember { mutableStateOf("10") }
@@ -101,7 +111,22 @@ internal fun TeamsListTab(
                 ) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text(team.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color.White)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(team.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, color = Color.White)
+                                if (team.isTeamVerified) {
+                                    TeamVerifiedBadge(
+                                        teamName = team.name,
+                                        teamGuid = team.guid,
+                                        style = TeamVerifiedBadgeStyle.fromKey(team.teamVerifiedBadgeStyle),
+                                        reason = team.teamVerifiedReason,
+                                        language = selectedLanguage
+                                    )
+                                }
+                            }
                             Surface(
                                 color = if (team.isTeamClosed) HeartRed.copy(alpha = 0.2f) else LaneTeal.copy(alpha = 0.2f),
                                 shape = RoundedCornerShape(999.dp)
@@ -130,6 +155,14 @@ internal fun TeamsListTab(
                         }
                         if (team.bio.isNotBlank()) {
                             Text(team.bio, style = MaterialTheme.typography.bodySmall, color = Color.LightGray)
+                        }
+                        if (onOpenPublishForTeam != null && TeamPublishingPolicy.canPublishToTeam(team, actorUid, actorRoleRaw, actorRole, isVerifiedAdmin)) {
+                            OutlinedButton(
+                                onClick = { onOpenPublishForTeam(team) },
+                                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("team_publish_btn_${team.teamId}")
+                            ) {
+                                Text(tbs.publishAsTeamBtn, color = TeamOrange, fontWeight = FontWeight.Bold)
+                            }
                         }
 
                         if (isVerifiedAdmin) {

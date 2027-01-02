@@ -290,16 +290,16 @@ fun LiveAgoraCallScreen(
             is TokenFetchResult.Failure -> {
                 isFetchingToken = false
                 val detail = tokenRes.detail
-                val isWorkerDown = detail.contains("worker=UNREACHABLE", ignoreCase = true) ||
-                    detail.contains("worker=DOWN", ignoreCase = true) ||
-                    detail.contains("SERVER_MISCONFIGURED", ignoreCase = true)
+                val isServerMisconfigured = detail.contains("SERVER_MISCONFIGURED", ignoreCase = true)
+                val isUnreachableWorker = tokenRes.reason == TokenFetchError.NETWORK_ERROR &&
+                    detail.contains("worker=UNREACHABLE", ignoreCase = true)
                 fetchErrorMessage = when (tokenRes.reason) {
                     TokenFetchError.SERVER_NOT_CONFIGURED -> cs.tokenServerNotConfigured
                     TokenFetchError.ADMIN_BLOCKED -> hx.callAdminBlockedMsg
                     TokenFetchError.NOT_AUTHENTICATED -> cs.notAuthenticatedError
-                    TokenFetchError.NETWORK_ERROR -> if (isWorkerDown) cs.workerUnavailable else cs.networkError
-                    TokenFetchError.SERVER_ERROR,
-                    TokenFetchError.INVALID_RESPONSE -> if (isWorkerDown) cs.workerUnavailable else cs.tokenFetchError
+                    TokenFetchError.NETWORK_ERROR -> if (isUnreachableWorker) cs.workerUnavailable else cs.networkError
+                    TokenFetchError.SERVER_ERROR -> if (isServerMisconfigured) cs.workerUnavailable else cs.tokenFetchError
+                    TokenFetchError.INVALID_RESPONSE -> cs.tokenFetchError
                 }
                 fetchErrorDetail = detail.takeIf { it.isNotBlank() }
             }
@@ -652,7 +652,7 @@ fun LiveAgoraCallScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(
-                    onClick = { manager.setMicMuted(!agoraState.isMicMuted) },
+                    onClick = { manager.setMicMuted(!agoraState.isMutedByUser) },
                     modifier = Modifier
                         .size(48.dp)
                         .clip(CircleShape)

@@ -63,6 +63,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -81,6 +82,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
 import com.example.data.AthleteProfile
 import com.example.data.CoachAnnouncement
+import com.example.data.KairoTextColorPreset
 import com.example.data.Post
 import com.example.data.Story
 import com.example.data.TrackDiscipline
@@ -125,6 +127,13 @@ fun FeedScreen(
     onAddOrUpdateNote: (text: String, mood: String, song: com.example.data.ExternalSongRef?, closeFriends: Boolean, durationHours: Int) -> Unit = { _, _, _, _, _ -> },
     onReplyToNote: (com.example.data.StoryNote, String) -> Unit = { _, _ -> },
     onOpenAuthorProfile: ((String) -> Unit)? = null,
+    postColorsMap: Map<String, String> = emptyMap(),
+    currentUserTextColorKey: String = "DEFAULT",
+    jlnsPlusActive: Boolean = false,
+    publicTeamStories: List<com.example.data.TeamPublicStory> = emptyList(),
+    publicTeamPosts: List<com.example.data.TeamPublicPost> = emptyList(),
+    teamsMap: Map<String, com.example.data.TeamRecord> = emptyMap(),
+    onOpenPublicTeamStory: (com.example.data.TeamPublicStory) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -224,6 +233,30 @@ fun FeedScreen(
                 }
             }
 
+            if (publicTeamStories.isNotEmpty()) {
+                item(key = "public_team_stories_strip") {
+                    PublicTeamStoriesStrip(
+                        selectedLanguage = strings.language,
+                        stories = publicTeamStories,
+                        teamsMap = teamsMap,
+                        onOpenStory = onOpenPublicTeamStory
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                }
+            }
+
+            if (publicTeamPosts.isNotEmpty()) {
+                items(publicTeamPosts.take(5), key = { "feed_tpost_${it.id}" }) { tPost ->
+                    Box(modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+                        TeamPublicPostCard(
+                            post = tPost,
+                            team = teamsMap[tPost.teamId],
+                            selectedLanguage = strings.language
+                        )
+                    }
+                }
+            }
+
             when (postsState) {
                 is UiState.Loading -> {
                     item {
@@ -279,6 +312,14 @@ fun FeedScreen(
                             val authorProfile = athletesMap[post.authorUid]
                             val authorAvatar = authorProfile?.avatarBase64
                             val authorHasBlueBadge = authorProfile?.let { it.blueBadge || it.isVerified || it.verifiedBadge } == true
+                            val resolvedCaptionPreset = remember(post.id, post.authorUid, currentUserId, postColorsMap, currentUserTextColorKey, jlnsPlusActive) {
+                                val savedKey = postColorsMap[post.id]
+                                when {
+                                    !savedKey.isNullOrBlank() -> KairoTextColorPreset.fromKey(savedKey)
+                                    post.authorUid == currentUserId && jlnsPlusActive -> KairoTextColorPreset.fromKey(currentUserTextColorKey)
+                                    else -> KairoTextColorPreset.DEFAULT
+                                }
+                            }
                             PostCard(
                                 post = post,
                                 authorAvatarBase64 = authorAvatar,
@@ -295,7 +336,8 @@ fun FeedScreen(
                                 onReportPost = if (post.authorUid != currentUserId) {
                                     { reportTargetPost = post }
                                 } else null,
-                                onAuthorClick = onOpenAuthorProfile?.let { cb -> { cb(post.authorUid) } }
+                                onAuthorClick = onOpenAuthorProfile?.let { cb -> { cb(post.authorUid) } },
+                                captionColorPreset = resolvedCaptionPreset
                             )
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         }
@@ -433,6 +475,7 @@ fun PostCard(
     onDeletePost: () -> Unit,
     onReportPost: (() -> Unit)? = null,
     onAuthorClick: (() -> Unit)? = null,
+    captionColorPreset: KairoTextColorPreset = KairoTextColorPreset.DEFAULT,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -502,7 +545,7 @@ fun PostCard(
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Text(
-                        text = post.authorName.ifBlank { "JLSN Athlete" },
+                        text = post.authorName.ifBlank { "Kairo Member" },
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -750,7 +793,7 @@ fun PostCard(
             IconButton(
                 onClick = {
                     val shareText = buildString {
-                        append("JLSN Track — ${post.authorName}")
+                        append("Kairo — ${post.authorName}")
                         if (!post.statLabel.isNullOrBlank()) append(" (${post.statLabel})")
                         if (post.caption.isNotBlank()) append("\n${post.caption}")
                     }
@@ -802,13 +845,26 @@ fun PostCard(
             )
 
             if (post.caption.isNotBlank()) {
+                val isDarkSurface = MaterialTheme.colorScheme.background.luminance() < 0.5f
+                val captionBrush = captionColorPreset.brush(isDarkSurface)
                 Text(
                     text = buildAnnotatedString {
-                        withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
+                        withStyle(
+                            SpanStyle(
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        ) {
                             append(post.authorHandle.ifBlank { post.authorName })
                             append("  ")
                         }
-                        append(post.caption)
+                        if (captionBrush != null) {
+                            withStyle(SpanStyle(brush = captionBrush)) {
+                                append(post.caption)
+                            }
+                        } else {
+                            append(post.caption)
+                        }
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface

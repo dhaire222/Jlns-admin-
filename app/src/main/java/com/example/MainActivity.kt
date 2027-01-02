@@ -42,10 +42,12 @@ import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.AddBox
 import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.filled.Style
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.OndemandVideo
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Style
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -152,6 +154,7 @@ enum class JlsnTab(val tag: String) {
     FEED("nav_feed"),
     EXPLORE("nav_explore"),
     CREATE("nav_create"),
+    CARDS("nav_cards"),
     EVENTS("nav_events"),
     PROFILE("nav_profile")
 }
@@ -592,6 +595,9 @@ private fun JlsnAuthenticatedShell(
     val jpBioFont by jpPrefs.jlnsPlusBioFontFlow.collectAsStateWithLifecycle(initialValue = "DEFAULT")
     val jpChatFont by jpPrefs.jlnsPlusChatFontFlow.collectAsStateWithLifecycle(initialValue = "DEFAULT")
     val jpAppIconKey by jpPrefs.jlnsPlusAppIconFlow.collectAsStateWithLifecycle(initialValue = "DEFAULT")
+    val jpBadgeIconKey by jpPrefs.kairoBadgeIconFlow.collectAsStateWithLifecycle(initialValue = "NONE")
+    val jpTextColorKey by jpPrefs.kairoTextColorFlow.collectAsStateWithLifecycle(initialValue = "DEFAULT")
+    val jpPostColorsMap by jpPrefs.kairoPostColorsMapFlow.collectAsStateWithLifecycle(initialValue = emptyMap())
     val jpLocalExpiryMs by jpPrefs.jlnsPlusLocalExpiresAtMsFlow.collectAsStateWithLifecycle(initialValue = 0L)
     val jpLocalFrozen by jpPrefs.jlnsPlusLocalFrozenFlow.collectAsStateWithLifecycle(initialValue = false)
     val avatar3dEnabledPref by jpPrefs.avatar3dEnabledFlow.collectAsStateWithLifecycle(initialValue = false)
@@ -907,6 +913,8 @@ private fun JlsnAuthenticatedShell(
     var showLiveGames by remember { mutableStateOf(false) }
     var showFourDraws by remember { mutableStateOf(false) }
     var showBadgeStudio by remember { mutableStateOf(false) }
+    var showTeamBadgeControlSheet by remember { mutableStateOf(false) }
+    var activePublicTeamStory by remember { mutableStateOf<com.example.data.TeamPublicStory?>(null) }
     var showTeamsCommandCenter by remember { mutableStateOf(false) }
     // Strictly session-only in memory (NEVER persisted to DataStore).
     var unlockedTeamSession by remember { mutableStateOf<com.example.data.GateUnlockSession?>(null) }
@@ -1085,6 +1093,23 @@ private fun JlsnAuthenticatedShell(
     }.collectAsStateWithLifecycle(initialValue = emptyList())
     var marketReviewProcessingIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var marketReviewError by remember { mutableStateOf<String?>(null) }
+    val teamPubBundle = com.example.ui.screens.rememberTeamPublishingBundle(
+        db = appDb,
+        currentUid = currentUserId,
+        isVerifiedAdmin = hasLiveAdminAccess,
+        managedTeamId = currentAthlete.team.takeIf { it.isNotBlank() }
+    )
+    val cardsBundle = com.example.ui.screens.rememberProfileCardsBundle(
+        db = appDb,
+        currentUid = currentUserId,
+        isVerifiedAdmin = hasLiveAdminAccess
+    )
+    val cardsStrings = remember(selectedLanguage) {
+        com.example.localization.profileCardsStringsFor(selectedLanguage)
+    }
+    val teamsByIdMap = remember(teamsCommandState.teams) {
+        teamsCommandState.teams.associateBy { it.teamId }
+    }
 
     val jpEffectiveExpTop = effectiveSubState.jlnsPlusExpiresAtMs
     val jpEffectiveFrzTop = effectiveSubState.jlnsPlusFrozen
@@ -1273,11 +1298,12 @@ private fun JlsnAuthenticatedShell(
         currentTab = JlsnTab.FEED
     }
 
-    val navItems = remember(strings, rbacStrings, showTeamTab) {
+    val navItems = remember(strings, rbacStrings, cardsStrings, showTeamTab) {
         listOf(
             Triple(JlsnTab.FEED, strings.navFeed, Pair(Icons.Filled.Home, Icons.Outlined.Home)),
             Triple(JlsnTab.EXPLORE, strings.navExplore, Pair(Icons.Filled.Search, Icons.Outlined.Search)),
             Triple(JlsnTab.CREATE, strings.navCreate, Pair(Icons.Filled.AddBox, Icons.Outlined.AddBox)),
+            Triple(JlsnTab.CARDS, cardsStrings.navLabel, Pair(Icons.Filled.Style, Icons.Outlined.Style)),
             if (showTeamTab) {
                 Triple(JlsnTab.EVENTS, rbacStrings.teamTabLabel, Pair(Icons.Filled.CalendarMonth, Icons.Outlined.CalendarMonth))
             } else {
@@ -1287,6 +1313,9 @@ private fun JlsnAuthenticatedShell(
         )
     }
 
+    androidx.compose.runtime.CompositionLocalProvider(
+        com.example.ui.components.LocalBadgeGlobalConfig provides teamPubBundle.badgeConfig
+    ) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 600.dp
 
@@ -1326,7 +1355,13 @@ private fun JlsnAuthenticatedShell(
                         }
                     }
                     TopAppBar(
-                        title = { JlsnWordmark() },
+                        title = {
+                            JlsnWordmark(
+                                activeBadgeIcon = if (effectiveSubState.isJlnsPlusActive) {
+                                    com.example.data.KairoIconPreset.fromKey(jpBadgeIconKey)
+                                } else null
+                            )
+                        },
                         colors = TopAppBarDefaults.topAppBarColors(
                             containerColor = MaterialTheme.colorScheme.surface
                         ),
@@ -1494,7 +1529,14 @@ private fun JlsnAuthenticatedShell(
                                             contentDescription = label
                                         )
                                     },
-                                    label = { Text(label, maxLines = 1) },
+                                    label = {
+                                        Text(
+                                            text = label,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                                        )
+                                    },
                                     modifier = Modifier.testTag(tab.tag)
                                 )
                             }
@@ -1634,7 +1676,14 @@ private fun JlsnAuthenticatedShell(
                                         scope.launch { snackbarHostState.showSnackbar(pxStrings.noteReplySentMsg) }
                                     }
                                 },
-                                onOpenAuthorProfile = openMemberProfile
+                                onOpenAuthorProfile = openMemberProfile,
+                                postColorsMap = jpPostColorsMap,
+                                currentUserTextColorKey = jpTextColorKey,
+                                jlnsPlusActive = effectiveSubState.isJlnsPlusActive,
+                                publicTeamStories = teamPubBundle.publicStories,
+                                publicTeamPosts = teamPubBundle.publicPosts,
+                                teamsMap = teamsByIdMap,
+                                onOpenPublicTeamStory = { activePublicTeamStory = it }
                             )
 
                             JlsnTab.EXPLORE -> ExploreScreen(
@@ -1692,6 +1741,7 @@ private fun JlsnAuthenticatedShell(
                                     jlnsPlusActive = isJpActive,
                                     currentUserRole = currentUserRole,
                                     defaultStoryFontKey = effectiveTempPerks.customStoryFontEffective,
+                                    kairoTextColorKey = if (isJpActive) jpTextColorKey else "DEFAULT",
                                     teammates = athletes.filter { (it.userId.ifBlank { it.id }) != currentUserId },
                                     onOpenJlnsPlusPlans = { showJlWallet = true },
                                     onPublishPost = { caption, discipline, location, stat, preset, base64 ->
@@ -1750,6 +1800,20 @@ private fun JlsnAuthenticatedShell(
                                     }
                                 )
                             }
+
+                            JlsnTab.CARDS -> com.example.ui.screens.ProfileCardsScreen(
+                                selectedLanguage = selectedLanguage,
+                                currentUser = currentAthlete,
+                                currentUserId = currentUserId,
+                                jlBalance = effectiveJlBalance,
+                                walletFrozen = ecoConfig.economyFrozen,
+                                isVerifiedAdmin = hasLiveAdminAccess,
+                                athletes = athletes,
+                                bundle = cardsBundle,
+                                onShowMessage = { msg ->
+                                    scope.launch { snackbarHostState.showSnackbar(msg) }
+                                }
+                            )
 
                             JlsnTab.EVENTS -> if (!showTeamTab) {
                                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -1943,6 +2007,8 @@ private fun JlsnAuthenticatedShell(
                             JlsnTab.PROFILE -> ProfileScreen(
                                 profile = currentAthlete,
                                 isProfileLoading = isProfileLoading,
+                                pinnedCard = cardsBundle.myPinnedCard,
+                                onOpenCardsTab = { currentTab = JlsnTab.CARDS },
                                 postsState = postsState,
                                 savedIds = savedIds,
                                 savedFolders = savedFolders,
@@ -2112,6 +2178,8 @@ private fun JlsnAuthenticatedShell(
                                 },
                                 jlnsPlusActive = effectiveSubState.isJlnsPlusActive,
                                 bioFontKey = effectiveTempPerks.customBioFontEffective,
+                                kairoBadgeIconKey = jpBadgeIconKey,
+                                kairoTextColorKey = jpTextColorKey,
                                 highlightStories = allStories,
                                 onOpenHighlightStory = { story ->
                                     val idx = allStories.indexOfFirst { it.id == story.id }
@@ -2262,6 +2330,7 @@ private fun JlsnAuthenticatedShell(
             }
         }
     }
+    } // end CompositionLocalProvider(LocalBadgeGlobalConfig)
 
     val commentPost = activeCommentPostId?.let { id -> allPosts.firstOrNull { it.id == id } }
     if (commentPost != null) {
@@ -2345,6 +2414,7 @@ private fun JlsnAuthenticatedShell(
             adminReportSubmittedMsg = adminStrings.reportSubmitted,
             jpActiveNow = effectiveSubState.isJlnsPlusActive,
             customChatFontEffective = effectiveTempPerks.customChatFontEffective,
+            customChatTextColorKey = if (effectiveSubState.isJlnsPlusActive) jpTextColorKey else "DEFAULT",
             deletedMsgIds = deletedMsgIds,
             pinnedMessagesMap = pinnedMessagesMap,
             mutedUntilMap = mutedUntilMap,
@@ -2512,6 +2582,7 @@ private fun JlsnAuthenticatedShell(
             onSetMarketReviewError = { marketReviewError = it },
             onSetMarketReviewProcessingIds = { marketReviewProcessingIds = it },
             onOpenBadgeStudio = { showBadgeStudio = true },
+            onOpenTeamBadgeControl = { showTeamBadgeControlSheet = true },
             onOpenThemesManager = { showInAppThemes = true },
             onOpenDrawsOverview = { showFourDraws = true },
             onOpenTeamsCenter = { showTeamsCommandCenter = true },
@@ -2520,130 +2591,60 @@ private fun JlsnAuthenticatedShell(
     }
 
     if (showJlWallet) {
-        JlWalletScreen(
+        JlWalletOverlayHost(
             economyStrings = economyStrings,
-            language = selectedLanguage,
-            balanceJl = effectiveJlBalance,
-            rareTokens = (ecoWallet?.rareTokens ?: 0L) + ecoRareTokens,
-            drawTickets = (ecoWallet?.drawTickets ?: 0L) + ecoDrawTickets,
-            currentTier = effectivePlanTier,
-            currentRole = currentUserRole,
-            expiresAtMs = effectiveExpiresMs,
-            nowMs = ecoNowMs,
-            claimedTaskKeys = allClaimedTasks,
-            receipts = allReceipts,
-            ownedItemIds = ecoOwnedItems,
-            lastDrawResult = ecoLastDraw,
-            systemConfig = ecoConfig,
+            jpStrings = jpStrings,
+            finalPkgStrings = finalPkgStrings,
+            selectedLanguage = selectedLanguage,
+            currentUserId = currentUserId,
+            currentAthlete = currentAthlete,
+            currentUserRole = currentUserRole,
+            effectiveJlBalance = effectiveJlBalance,
+            effectivePlanTier = effectivePlanTier,
+            effectiveExpiresMs = effectiveExpiresMs,
+            effectiveSubState = effectiveSubState,
+            effectiveTempPerks = effectiveTempPerks,
+            ecoWallet = ecoWallet,
+            ecoRareTokens = ecoRareTokens,
+            ecoDrawTickets = ecoDrawTickets,
+            ecoNowMs = ecoNowMs,
+            allClaimedTasks = allClaimedTasks,
+            allReceipts = allReceipts,
+            ecoLocalReceipts = ecoLocalReceipts,
+            ecoOwnedItems = ecoOwnedItems,
+            ecoLastDraw = ecoLastDraw,
+            ecoConfig = ecoConfig,
+            ecoIsPurchasing = ecoIsPurchasing,
             displayModePaused = displayModePaused,
             soundConfirmEnabled = soundConfirmEnabled,
-            taskRewardProvider = { task -> economyViewModel.effectiveTaskReward(task, currentUserRole, effectivePlanTier) },
-            planCostProvider = { tier -> economyViewModel.effectivePlanCost(tier, currentUserRole, effectivePlanTier) },
-            planDiscountPctProvider = { tier -> economyViewModel.effectiveDiscountPct(tier, currentUserRole, effectivePlanTier) },
-            onClaimTask = { task ->
-                if (!isOnline) {
-                    scope.launch { snackbarHostState.showSnackbar(finalPkgStrings.offlineActionBlockedToast) }
-                } else {
-                    economyViewModel.claimDailyTask(
-                        task = task,
-                        role = currentUserRole,
-                        successMsg = economyStrings.taskClaimedToast,
-                        alreadyDoneMsg = economyStrings.taskAlreadyDoneToast,
-                        frozenMsg = economyStrings.economyFrozenBanner
-                    )
-                }
-            },
-            onPurchasePlan = { tier ->
-                if (!isOnline) {
-                    scope.launch { snackbarHostState.showSnackbar(finalPkgStrings.offlineActionBlockedToast) }
-                } else {
-                    val missing = (economyViewModel.effectivePlanCost(tier, currentUserRole, effectivePlanTier) - effectiveJlBalance).coerceAtLeast(0L)
-                    economyViewModel.purchasePlanWithJl(
-                        tier = tier,
-                        actorName = currentAthlete.displayName,
-                        role = currentUserRole,
-                        successMsg = economyStrings.purchaseSuccessToast,
-                        frozenMsg = economyStrings.economyFrozenBanner,
-                        insufficientMsg = String.format(economyStrings.insufficientJlFormat, missing),
-                        language = selectedLanguage,
-                        onAuditLog = { act, target, details ->
-                            adminViewModel.recordCustomAudit(currentAthlete, act, target, details)
-                        }
-                    )
-                }
-            },
-            onToggleDisplayModePaused = { paused ->
-                onToggleDisplayModePaused(paused)
-                economyViewModel.setDisplayModePausedRemote(paused)
-            },
-            onToggleSoundConfirm = onToggleSoundConfirm,
-            onBuyCustomItem = { id, cost ->
-                if (!isOnline) {
-                    scope.launch { snackbarHostState.showSnackbar(finalPkgStrings.offlineActionBlockedToast) }
-                } else {
-                    economyViewModel.purchaseCustomItem(id, cost, economyStrings.ownedBadge, economyStrings.featureDisabledNotice)
-                }
-            },
-            onSpinDraw = {
-                if (!isOnline) {
-                    scope.launch { snackbarHostState.showSnackbar(finalPkgStrings.offlineActionBlockedToast) }
-                } else {
-                    economyViewModel.spinLootDraw(economyStrings.featureDisabledNotice, economyStrings.drawNoTickets)
-                }
-            },
             isOnline = isOnline,
-            apexCustomization = liveApexCustomization,
+            liveApexCustomization = liveApexCustomization,
+            jpGhostStory = jpGhostStory,
+            jpGhostChat = jpGhostChat,
+            jpStoryFont = jpStoryFont,
+            jpBioFont = jpBioFont,
+            jpChatFont = jpChatFont,
+            jpAppIconKey = jpAppIconKey,
+            jpBadgeIconKey = jpBadgeIconKey,
+            jpTextColorKey = jpTextColorKey,
+            jpLocalExpiryMs = jpLocalExpiryMs,
+            jpLocalFrozen = jpLocalFrozen,
+            allStories = allStories,
+            ecoReels = ecoReels,
+            likedIds = likedIds,
+            ecoLikedReelIds = ecoLikedReelIds,
+            savedIds = savedIds,
+            athletes = athletes,
+            followingIds = followingIds,
+            myFollowers = myFollowers,
+            economyViewModel = economyViewModel,
+            adminViewModel = adminViewModel,
+            jpPrefs = jpPrefs,
+            snackbarHostState = snackbarHostState,
+            onToggleDisplayModePaused = onToggleDisplayModePaused,
+            onToggleSoundConfirm = onToggleSoundConfirm,
             onSwitchApexSlot = onSwitchApexSlot,
             onSaveApexPreset = onSaveApexPreset,
-            jlnsPlusExpiresAtMs = effectiveSubState.jlnsPlusExpiresAtMs,
-            jlnsPlusFrozen = effectiveSubState.jlnsPlusFrozen,
-            jlnsPlusPriceProvider = { plan -> economyViewModel.effectiveJlnsPlusPrice(plan) },
-            jlnsPlusGhostStory = jpGhostStory,
-            jlnsPlusGhostChat = jpGhostChat,
-            jlnsPlusStoryFont = jpStoryFont,
-            jlnsPlusBioFont = jpBioFont,
-            jlnsPlusChatFont = jpChatFont,
-            jlnsPlusAppIconKey = jpAppIconKey,
-            onPurchaseJlnsPlus = { plan ->
-                if (!isOnline) {
-                    scope.launch { snackbarHostState.showSnackbar(finalPkgStrings.offlineActionBlockedToast) }
-                } else {
-                    economyViewModel.purchaseJlnsPlusPlan(
-                        plan = plan,
-                        actorName = currentAthlete.displayName,
-                        role = currentUserRole,
-                        localPrefExpiryMs = jpLocalExpiryMs,
-                        localPrefFrozen = jpLocalFrozen,
-                        successMsg = jpStrings.purchaseSuccessMsg,
-                        insufficientMsg = jpStrings.insufficientJlMsg,
-                        frozenMsg = jpStrings.frozenCannotPurchaseMsg,
-                        language = selectedLanguage,
-                        onLocalApplied = { expMs, frz ->
-                            scope.launch {
-                                jpPrefs.setJlnsPlusLocalExpiry(expMs)
-                                jpPrefs.setJlnsPlusLocalFrozen(frz)
-                            }
-                        },
-                        onAuditLog = { act, target, details ->
-                            adminViewModel.recordCustomAudit(currentAthlete, act, target, details)
-                        }
-                    )
-                }
-            },
-            onJlnsPlusGhostStoryChange = { en -> scope.launch { jpPrefs.setJlnsPlusGhostStory(en) } },
-            onJlnsPlusGhostChatChange = { en -> scope.launch { jpPrefs.setJlnsPlusGhostChat(en) } },
-            onJlnsPlusStoryFontChange = { k -> scope.launch { jpPrefs.setJlnsPlusStoryFont(k) } },
-            onJlnsPlusBioFontChange = { k -> scope.launch { jpPrefs.setJlnsPlusBioFont(k) } },
-            onJlnsPlusChatFontChange = { k -> scope.launch { jpPrefs.setJlnsPlusChatFont(k) } },
-            onJlnsPlusAppIconChange = { icon ->
-                scope.launch { jpPrefs.setJlnsPlusAppIcon(icon.key) }
-                runCatching { com.example.data.AppIconManager.applyAppIcon(context.applicationContext, icon) }
-                scope.launch { snackbarHostState.showSnackbar(jpStrings.iconAppliedMsg) }
-            },
-            expiredStickyNotice = effectiveTempPerks.expiredNoticeNeeded,
-            vipActive = effectiveTempPerks.vipActive,
-            subscriptionState = effectiveSubState,
-            isPurchasing = ecoIsPurchasing,
             onDismiss = { showJlWallet = false }
         )
     }
@@ -2949,6 +2950,9 @@ private fun JlsnAuthenticatedShell(
         val targetActiveNote = remember(storyNotes, targetUid, ecoNowMs) {
             storyNotes.firstOrNull { it.authorUid == targetUid && !it.isExpired(ecoNowMs) }
         }
+        val targetPinnedCard by remember(cardsBundle.repo, targetUid) {
+            cardsBundle.repo.observePinnedCardForUser(targetUid)
+        }.collectAsStateWithLifecycle(initialValue = null)
         com.example.ui.screens.MemberProfileScreen(
             targetProfile = targetProfile,
             targetRole = targetRole,
@@ -2957,6 +2961,7 @@ private fun JlsnAuthenticatedShell(
             isTargetProJlActive = (targetUid == currentUserId) &&
                 effectivePlanTier == com.example.data.PlanTier.PRO_JL &&
                 (effectiveExpiresMs == null || effectiveExpiresMs > ecoNowMs),
+            pinnedCard = targetPinnedCard,
             isViewerVerifiedAdmin = isAdminEmail,
             adminUids = jlnsAdminUids,
             posts = targetPosts,
@@ -3125,7 +3130,13 @@ private fun JlsnAuthenticatedShell(
         onDismissTeamsCenter = { showTeamsCommandCenter = false },
         followingIds = followingIds,
         blockedUids = blockedUids,
-        drawFlags = com.example.data.DrawToggleFlags.fromSystemConfig(ecoConfig)
+        drawFlags = com.example.data.DrawToggleFlags.fromSystemConfig(ecoConfig),
+        teamPubBundle = teamPubBundle,
+        showTeamBadgeControlSheet = showTeamBadgeControlSheet,
+        activePublicTeamStory = activePublicTeamStory,
+        onOpenTeamBadgeControl = { showTeamBadgeControlSheet = true },
+        onDismissTeamBadgeControl = { showTeamBadgeControlSheet = false },
+        onDismissPublicTeamStory = { activePublicTeamStory = null }
     )
 }
 
@@ -3171,7 +3182,13 @@ private fun ExpandedFeatureOverlays(
     onDismissTeamsCenter: () -> Unit,
     followingIds: Set<String> = emptySet(),
     blockedUids: Set<String> = emptySet(),
-    drawFlags: com.example.data.DrawToggleFlags = com.example.data.DrawToggleFlags()
+    drawFlags: com.example.data.DrawToggleFlags = com.example.data.DrawToggleFlags(),
+    teamPubBundle: com.example.ui.screens.TeamPublishingBundle,
+    showTeamBadgeControlSheet: Boolean = false,
+    activePublicTeamStory: com.example.data.TeamPublicStory? = null,
+    onOpenTeamBadgeControl: () -> Unit = {},
+    onDismissTeamBadgeControl: () -> Unit = {},
+    onDismissPublicTeamStory: () -> Unit = {}
 ) {
     val scope = rememberCoroutineScope()
     val overlayContext = androidx.compose.ui.platform.LocalContext.current
@@ -3335,9 +3352,67 @@ private fun ExpandedFeatureOverlays(
                 }
             },
             onUnlockSession = onUnlockSession,
+            publicTeamStories = teamPubBundle.publicStories,
+            archiveItems = teamPubBundle.archiveItems,
+            onPublishAsTeam = { targetTeam, isStory, pubScope, caption, mediaPreset ->
+                scope.launch {
+                    val res = if (isStory) {
+                        teamPubBundle.repo.publishTeamStory24h(targetTeam.teamId, pubScope, caption, mediaPreset)
+                    } else {
+                        teamPubBundle.repo.publishTeamPost(targetTeam.teamId, pubScope, caption, mediaPreset)
+                    }
+                    res.onFailure { err ->
+                        android.widget.Toast.makeText(overlayContext, err.localizedMessage ?: "ERR_PUBLISH", android.widget.Toast.LENGTH_LONG).show()
+                    }
+                }
+            },
+            onRecordStoryView = { sid ->
+                scope.launch { teamPubBundle.repo.recordStoryView(sid, currentAthlete, currentUserRole) }
+            },
+            onLoadStoryViewers = { sid ->
+                teamPubBundle.repo.fetchStoryViewers(sid).getOrDefault(emptyList())
+            },
+            onAdminModerateTeamStory = if (isAdminEmail) { sid, action ->
+                scope.launch {
+                    teamPubBundle.repo.adminModerateTeamContent("story", sid, action, "admin_teams_center")
+                }
+            } else null,
+            onOpenAdminBadgeControl = if (isAdminEmail) onOpenTeamBadgeControl else null,
             onBack = onDismissTeamsCenter
         )
     }
+
+    com.example.ui.screens.TeamAdminBadgeSheetHost(
+        visible = showTeamBadgeControlSheet,
+        selectedLanguage = selectedLanguage,
+        isVerifiedAdmin = isAdminEmail,
+        teamsCommandState = teamsCommandState,
+        bundle = teamPubBundle,
+        onUpdateLocalTeamsState = { nextState, auditSummary ->
+            scope.launch {
+                jpPrefs.saveTeamsCommandStateRaw(com.example.data.TeamsStoreCodec.encode(nextState))
+                adminViewModel.recordCustomAudit(currentAthlete, "TEAM_VERIFY_BADGE_UPDATE", "teams", auditSummary)
+            }
+        },
+        onShowMessage = { msg ->
+            android.widget.Toast.makeText(overlayContext, msg, android.widget.Toast.LENGTH_SHORT).show()
+        },
+        onDismiss = onDismissTeamBadgeControl
+    )
+
+    com.example.ui.screens.PublicTeamStoryModalHost(
+        story = activePublicTeamStory,
+        teams = teamsCommandState.teams,
+        selectedLanguage = selectedLanguage,
+        currentAthlete = currentAthlete,
+        currentUserRole = currentUserRole,
+        isVerifiedAdmin = isAdminEmail,
+        bundle = teamPubBundle,
+        onShowMessage = { msg ->
+            android.widget.Toast.makeText(overlayContext, msg, android.widget.Toast.LENGTH_SHORT).show()
+        },
+        onDismiss = onDismissPublicTeamStory
+    )
 }
 
 @Composable
@@ -3391,6 +3466,7 @@ private fun AdminConsoleOverlayHost(
     onSetMarketReviewError: (String?) -> Unit,
     onSetMarketReviewProcessingIds: (Set<String>) -> Unit,
     onOpenBadgeStudio: () -> Unit,
+    onOpenTeamBadgeControl: () -> Unit = {},
     onOpenThemesManager: () -> Unit,
     onOpenDrawsOverview: () -> Unit,
     onOpenTeamsCenter: () -> Unit,
@@ -3782,6 +3858,7 @@ private fun AdminConsoleOverlayHost(
             }
         },
         onOpenBadgeStudio = onOpenBadgeStudio,
+        onOpenTeamBadgeControl = onOpenTeamBadgeControl,
         onOpenThemesManager = onOpenThemesManager,
         onOpenDrawsOverview = onOpenDrawsOverview,
         onOpenTeamsCenter = onOpenTeamsCenter,
@@ -3894,6 +3971,7 @@ private fun JlsnMessagesOverlayHost(
     adminReportSubmittedMsg: String,
     jpActiveNow: Boolean,
     customChatFontEffective: String,
+    customChatTextColorKey: String = "DEFAULT",
     deletedMsgIds: Set<String>,
     pinnedMessagesMap: Map<String, com.example.data.PinnedMessageRef>,
     mutedUntilMap: Map<String, Long>,
@@ -3927,11 +4005,14 @@ private fun JlsnMessagesOverlayHost(
             if (blockedUids.contains(peerUid)) {
                 scope.launch { snackbarHostState.showSnackbar(chatSessionStrings.blockedCannotSendToast) }
             } else {
+                val encodedStyle = if (jpActiveNow) {
+                    com.example.data.KairoFontColorCodec.encode(customChatFontEffective, customChatTextColorKey)
+                } else null
                 viewModel.sendDirectMessage(
                     otherUid = peerUid,
                     otherName = peerName,
                     text = text,
-                    fontStyle = if (jpActiveNow && customChatFontEffective != "DEFAULT") customChatFontEffective else null
+                    fontStyle = encodedStyle
                 )
             }
         },
@@ -3939,11 +4020,14 @@ private fun JlsnMessagesOverlayHost(
             if (blockedUids.contains(peerUid)) {
                 scope.launch { snackbarHostState.showSnackbar(chatSessionStrings.blockedCannotSendToast) }
             } else {
+                val encodedStyle = if (jpActiveNow) {
+                    com.example.data.KairoFontColorCodec.encode(customChatFontEffective, customChatTextColorKey)
+                } else null
                 viewModel.sendDirectMessage(
                     otherUid = peerUid,
                     otherName = peerName,
                     text = text,
-                    fontStyle = if (jpActiveNow && customChatFontEffective != "DEFAULT") customChatFontEffective else null,
+                    fontStyle = encodedStyle,
                     replyTo = replyTo
                 )
             }
@@ -4013,6 +4097,7 @@ private fun JlsnMessagesOverlayHost(
         jlnsPlusActive = jlnsPlusActive,
         ghostChatEnabled = ghostChatEnabled,
         chatFontKey = customChatFontEffective,
+        chatTextColorKey = customChatTextColorKey,
         adminUids = adminUids,
         chatWallpapers = chatWallpapers,
         mediaQualityKey = mediaQualityKey,
@@ -4076,5 +4161,293 @@ private fun JlsnMessagesOverlayHost(
         }
     )
 }
+
+@Composable
+private fun JlWalletOverlayHost(
+    economyStrings: com.example.localization.EconomyStrings,
+    jpStrings: com.example.localization.JlnsPlusStrings,
+    finalPkgStrings: com.example.localization.FinalPackageStrings,
+    selectedLanguage: AppLanguage,
+    currentUserId: String,
+    currentAthlete: AthleteProfile,
+    currentUserRole: JlsnRole,
+    effectiveJlBalance: Long,
+    effectivePlanTier: com.example.data.PlanTier,
+    effectiveExpiresMs: Long?,
+    effectiveSubState: com.example.data.EffectiveSubscriptionState,
+    effectiveTempPerks: com.example.data.EffectiveTemporaryPerks,
+    ecoWallet: com.example.data.JlWallet?,
+    ecoRareTokens: Long,
+    ecoDrawTickets: Long,
+    ecoNowMs: Long,
+    allClaimedTasks: Set<String>,
+    allReceipts: List<com.example.data.JlTransaction>,
+    ecoLocalReceipts: List<com.example.data.JlTransaction>,
+    ecoOwnedItems: Set<String>,
+    ecoLastDraw: com.example.data.LootDrawResult?,
+    ecoConfig: com.example.data.SystemConfig,
+    ecoIsPurchasing: Boolean,
+    displayModePaused: Boolean,
+    soundConfirmEnabled: Boolean,
+    isOnline: Boolean,
+    liveApexCustomization: com.example.ui.components.ApexCustomizationState,
+    jpGhostStory: Boolean,
+    jpGhostChat: Boolean,
+    jpStoryFont: String,
+    jpBioFont: String,
+    jpChatFont: String,
+    jpAppIconKey: String,
+    jpBadgeIconKey: String,
+    jpTextColorKey: String,
+    jpLocalExpiryMs: Long,
+    jpLocalFrozen: Boolean,
+    allStories: List<com.example.data.Story>,
+    ecoReels: List<com.example.data.ReelItem>,
+    likedIds: Set<String>,
+    ecoLikedReelIds: Set<String>,
+    savedIds: Set<String>,
+    athletes: List<AthleteProfile>,
+    followingIds: Set<String>,
+    myFollowers: List<com.example.data.FollowerEntry>,
+    economyViewModel: EconomyViewModel,
+    adminViewModel: AdminViewModel,
+    jpPrefs: PreferencesRepository,
+    snackbarHostState: SnackbarHostState,
+    onToggleDisplayModePaused: (Boolean) -> Unit,
+    onToggleSoundConfirm: (Boolean) -> Unit,
+    onSwitchApexSlot: (String) -> Unit,
+    onSaveApexPreset: (String, String, String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val ecoClaimingTaskKey by economyViewModel.claimingTaskKey.collectAsStateWithLifecycle()
+    val ecoIsTransferring by economyViewModel.isTransferring.collectAsStateWithLifecycle()
+    val ecoTransferLimits by economyViewModel.transferLimits.collectAsStateWithLifecycle()
+    val ecoAttendanceStatus by economyViewModel.todayAttendanceStatus.collectAsStateWithLifecycle()
+    val ecoTodayKey by economyViewModel.todayKey.collectAsStateWithLifecycle()
+    val ecoWeekKey by economyViewModel.weekKey.collectAsStateWithLifecycle()
+
+    val hasPublishedToday = remember(allStories, ecoReels, currentUserId, ecoTodayKey) {
+        val storyToday = allStories.any { s ->
+            s.authorUid == currentUserId &&
+                (s.createdAt?.toDate()?.time?.let { com.example.data.JlTaskId.algiersDateKey(it) == ecoTodayKey } == true)
+        }
+        val reelToday = ecoReels.any { r ->
+            !r.deleted && !r.hidden && r.resolvedAuthorUid == currentUserId &&
+                (r.createdAt?.toDate()?.time?.let { com.example.data.JlTaskId.algiersDateKey(it) == ecoTodayKey } == true)
+        }
+        storyToday || reelToday
+    }
+    val hasInteractedToday = remember(likedIds, ecoLikedReelIds, savedIds) {
+        likedIds.isNotEmpty() || ecoLikedReelIds.isNotEmpty() || savedIds.isNotEmpty()
+    }
+    val currentStreakDays = ecoWallet?.streakDays ?: 0L
+
+    val followerUidSet = remember(myFollowers) {
+        myFollowers.map { it.followerUid.ifBlank { it.id } }.filter { it.isNotBlank() }.toSet()
+    }
+    val transferCandidates = remember(athletes, followingIds, followerUidSet, currentUserId) {
+        val eligibleUids = (followingIds + followerUidSet) - currentUserId
+        eligibleUids.mapNotNull { uid ->
+            val profile = athletes.firstOrNull { it.userId.ifBlank { it.id } == uid }
+            if (profile != null) {
+                com.example.data.TransferEligibleUser(
+                    uid = uid,
+                    displayName = profile.displayName.ifBlank { profile.handle },
+                    handle = profile.handle,
+                    avatarPreset = profile.avatarPreset,
+                    roleKey = profile.role,
+                    isMutual = followingIds.contains(uid) && followerUidSet.contains(uid)
+                )
+            } else null
+        }.sortedWith(compareByDescending<com.example.data.TransferEligibleUser> { it.isMutual }.thenBy { it.displayName.lowercase() })
+    }
+    val remDailyTransfer = remember(ecoTransferLimits, ecoTodayKey, ecoLocalReceipts) {
+        economyViewModel.remainingDailyTransferJl()
+    }
+    val remWeeklyTransfer = remember(ecoTransferLimits, ecoWeekKey, ecoLocalReceipts) {
+        economyViewModel.remainingWeeklyTransferJl()
+    }
+
+    JlWalletScreen(
+        economyStrings = economyStrings,
+        language = selectedLanguage,
+        balanceJl = effectiveJlBalance,
+        rareTokens = (ecoWallet?.rareTokens ?: 0L) + ecoRareTokens,
+        drawTickets = (ecoWallet?.drawTickets ?: 0L) + ecoDrawTickets,
+        currentTier = effectivePlanTier,
+        currentRole = currentUserRole,
+        expiresAtMs = effectiveExpiresMs,
+        nowMs = ecoNowMs,
+        claimedTaskKeys = allClaimedTasks,
+        receipts = allReceipts,
+        ownedItemIds = ecoOwnedItems,
+        lastDrawResult = ecoLastDraw,
+        systemConfig = ecoConfig,
+        displayModePaused = displayModePaused,
+        soundConfirmEnabled = soundConfirmEnabled,
+        taskRewardProvider = { task -> economyViewModel.effectiveTaskReward(task, currentUserRole, effectivePlanTier) },
+        planCostProvider = { tier -> economyViewModel.effectivePlanCost(tier, currentUserRole, effectivePlanTier) },
+        planDiscountPctProvider = { tier -> economyViewModel.effectiveDiscountPct(tier, currentUserRole, effectivePlanTier) },
+        taskStatusProvider = { task ->
+            @Suppress("UNUSED_VARIABLE")
+            val attSnapshot = ecoAttendanceStatus
+            economyViewModel.resolveTaskStatus(
+                task = task,
+                claimedKeys = allClaimedTasks,
+                hasPublishedToday = hasPublishedToday,
+                hasInteractedToday = hasInteractedToday,
+                streakDays = currentStreakDays,
+                nowMs = ecoNowMs
+            )
+        },
+        claimingTaskKey = ecoClaimingTaskKey,
+        transferCandidates = transferCandidates,
+        remainingDailyTransferJl = remDailyTransfer,
+        remainingWeeklyTransferJl = remWeeklyTransfer,
+        isTransferring = ecoIsTransferring,
+        onTransferJl = { recipientUid, recipientName, amountJl, giftNote, onDone ->
+            if (!isOnline) {
+                scope.launch { snackbarHostState.showSnackbar(finalPkgStrings.offlineActionBlockedToast) }
+                onDone(false)
+            } else {
+                val isEligible = followingIds.contains(recipientUid) || followerUidSet.contains(recipientUid)
+                economyViewModel.transferJlToFollower(
+                    senderName = currentAthlete.displayName.ifBlank { currentAthlete.handle },
+                    recipientUid = recipientUid,
+                    recipientName = recipientName,
+                    isFollowEligible = isEligible,
+                    amountJl = amountJl,
+                    giftNote = giftNote,
+                    language = selectedLanguage,
+                    onComplete = onDone
+                )
+            }
+        },
+        onClaimTask = { task ->
+            if (!isOnline) {
+                scope.launch { snackbarHostState.showSnackbar(finalPkgStrings.offlineActionBlockedToast) }
+            } else {
+                economyViewModel.claimDailyTask(
+                    task = task,
+                    role = currentUserRole,
+                    successMsg = economyStrings.taskClaimedToast,
+                    alreadyDoneMsg = economyStrings.taskAlreadyDoneToast,
+                    frozenMsg = economyStrings.economyFrozenBanner,
+                    hasPublishedToday = hasPublishedToday,
+                    hasInteractedToday = hasInteractedToday,
+                    streakDays = currentStreakDays,
+                    language = selectedLanguage
+                )
+            }
+        },
+        onPurchasePlan = { tier ->
+            if (!isOnline) {
+                scope.launch { snackbarHostState.showSnackbar(finalPkgStrings.offlineActionBlockedToast) }
+            } else {
+                val missing = (economyViewModel.effectivePlanCost(tier, currentUserRole, effectivePlanTier) - effectiveJlBalance).coerceAtLeast(0L)
+                economyViewModel.purchasePlanWithJl(
+                    tier = tier,
+                    actorName = currentAthlete.displayName,
+                    role = currentUserRole,
+                    successMsg = economyStrings.purchaseSuccessToast,
+                    frozenMsg = economyStrings.economyFrozenBanner,
+                    insufficientMsg = String.format(economyStrings.insufficientJlFormat, missing),
+                    language = selectedLanguage,
+                    onAuditLog = { act, target, details ->
+                        adminViewModel.recordCustomAudit(currentAthlete, act, target, details)
+                    }
+                )
+            }
+        },
+        onToggleDisplayModePaused = { paused ->
+            onToggleDisplayModePaused(paused)
+            economyViewModel.setDisplayModePausedRemote(paused)
+        },
+        onToggleSoundConfirm = onToggleSoundConfirm,
+        onBuyCustomItem = { id, cost ->
+            if (!isOnline) {
+                scope.launch { snackbarHostState.showSnackbar(finalPkgStrings.offlineActionBlockedToast) }
+            } else {
+                economyViewModel.purchaseCustomItem(id, cost, economyStrings.ownedBadge, economyStrings.featureDisabledNotice)
+            }
+        },
+        onSpinDraw = {
+            if (!isOnline) {
+                scope.launch { snackbarHostState.showSnackbar(finalPkgStrings.offlineActionBlockedToast) }
+            } else {
+                economyViewModel.spinLootDraw(economyStrings.featureDisabledNotice, economyStrings.drawNoTickets)
+            }
+        },
+        isOnline = isOnline,
+        apexCustomization = liveApexCustomization,
+        onSwitchApexSlot = onSwitchApexSlot,
+        onSaveApexPreset = onSaveApexPreset,
+        jlnsPlusExpiresAtMs = effectiveSubState.jlnsPlusExpiresAtMs,
+        jlnsPlusFrozen = effectiveSubState.jlnsPlusFrozen,
+        jlnsPlusPriceProvider = { plan -> economyViewModel.effectiveJlnsPlusPrice(plan) },
+        jlnsPlusGhostStory = jpGhostStory,
+        jlnsPlusGhostChat = jpGhostChat,
+        jlnsPlusStoryFont = jpStoryFont,
+        jlnsPlusBioFont = jpBioFont,
+        jlnsPlusChatFont = jpChatFont,
+        jlnsPlusAppIconKey = jpAppIconKey,
+        onPurchaseJlnsPlus = { plan ->
+            if (!isOnline) {
+                scope.launch { snackbarHostState.showSnackbar(finalPkgStrings.offlineActionBlockedToast) }
+            } else {
+                economyViewModel.purchaseJlnsPlusPlan(
+                    plan = plan,
+                    actorName = currentAthlete.displayName,
+                    role = currentUserRole,
+                    localPrefExpiryMs = jpLocalExpiryMs,
+                    localPrefFrozen = jpLocalFrozen,
+                    successMsg = jpStrings.purchaseSuccessMsg,
+                    insufficientMsg = jpStrings.insufficientJlMsg,
+                    frozenMsg = jpStrings.frozenCannotPurchaseMsg,
+                    language = selectedLanguage,
+                    onLocalApplied = { expMs, frz ->
+                        scope.launch {
+                            jpPrefs.setJlnsPlusLocalExpiry(expMs)
+                            jpPrefs.setJlnsPlusLocalFrozen(frz)
+                        }
+                    },
+                    onAuditLog = { act, target, details ->
+                        adminViewModel.recordCustomAudit(currentAthlete, act, target, details)
+                    }
+                )
+            }
+        },
+        onJlnsPlusGhostStoryChange = { en -> scope.launch { jpPrefs.setJlnsPlusGhostStory(en) } },
+        onJlnsPlusGhostChatChange = { en -> scope.launch { jpPrefs.setJlnsPlusGhostChat(en) } },
+        onJlnsPlusStoryFontChange = { k -> scope.launch { jpPrefs.setJlnsPlusStoryFont(k) } },
+        onJlnsPlusBioFontChange = { k -> scope.launch { jpPrefs.setJlnsPlusBioFont(k) } },
+        onJlnsPlusChatFontChange = { k -> scope.launch { jpPrefs.setJlnsPlusChatFont(k) } },
+        onJlnsPlusAppIconChange = { icon ->
+            scope.launch { jpPrefs.setJlnsPlusAppIcon(icon.key) }
+            runCatching { com.example.data.AppIconManager.applyAppIcon(context.applicationContext, icon) }
+            scope.launch { snackbarHostState.showSnackbar(jpStrings.iconAppliedMsg) }
+        },
+        kairoBadgeIconKey = jpBadgeIconKey,
+        kairoTextColorKey = jpTextColorKey,
+        onKairoBadgeIconChange = { preset ->
+            if (effectiveSubState.isJlnsPlusActive) {
+                scope.launch { jpPrefs.setKairoBadgeIcon(preset.key) }
+            }
+        },
+        onKairoTextColorChange = { preset ->
+            if (effectiveSubState.isJlnsPlusActive || preset == com.example.data.KairoTextColorPreset.DEFAULT) {
+                scope.launch { jpPrefs.setKairoTextColor(preset.key) }
+            }
+        },
+        expiredStickyNotice = effectiveTempPerks.expiredNoticeNeeded,
+        vipActive = effectiveTempPerks.vipActive,
+        subscriptionState = effectiveSubState,
+        isPurchasing = ecoIsPurchasing,
+        onDismiss = onDismiss
+    )
+}
+
 
 

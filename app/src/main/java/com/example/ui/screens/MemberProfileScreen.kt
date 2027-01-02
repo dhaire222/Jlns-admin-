@@ -148,6 +148,7 @@ fun MemberProfileScreen(
     onAdminManageVip: (VipAdminAction, Int, String) -> Unit,
     officialBadges: List<JlnsBadgeItem> = emptyList(),
     isTargetProJlActive: Boolean = false,
+    pinnedCard: com.example.data.UserOwnedCard? = null,
     onStartCall: (AthleteProfile, CallMode, Boolean) -> Unit = { _, _, _ -> },
     onBack: () -> Unit
 ) {
@@ -469,6 +470,18 @@ fun MemberProfileScreen(
                                     targetUid = targetUid,
                                     targetRole = targetRole,
                                     viewerIsVerifiedAdmin = isViewerVerifiedAdmin
+                                )
+                            }
+
+                            if (pinnedCard != null && pinnedCard.isActive) {
+                                val cardsStrings = remember(selectedLanguage) {
+                                    com.example.localization.profileCardsStringsFor(selectedLanguage)
+                                }
+                                com.example.ui.components.PinnedProfileCardBanner(
+                                    card = pinnedCard,
+                                    profile = targetProfile,
+                                    strings = cardsStrings,
+                                    onClick = {}
                                 )
                             }
 

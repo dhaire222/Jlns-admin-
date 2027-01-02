@@ -39,6 +39,9 @@ class PreferencesRepository(private val context: Context) {
     private val keyJlnsPlusBioFont = stringPreferencesKey("jlns_plus_bio_font")
     private val keyJlnsPlusChatFont = stringPreferencesKey("jlns_plus_chat_font")
     private val keyJlnsPlusAppIcon = stringPreferencesKey("jlns_plus_app_icon")
+    private val keyKairoBadgeIcon = stringPreferencesKey("kairo_badge_icon")
+    private val keyKairoTextColor = stringPreferencesKey("kairo_text_color")
+    private val keyKairoPostColorsRaw = stringPreferencesKey("kairo_post_colors_raw")
     private val keyJlnsPlusWatchAlertUid = stringPreferencesKey("jlns_plus_watch_alert_uid")
     private val keyJlnsPlusLocalExpiresAtMs = stringPreferencesKey("jlns_plus_local_expires_ms")
     private val keyJlnsPlusLocalFrozen = booleanPreferencesKey("jlns_plus_local_frozen")
@@ -176,6 +179,26 @@ class PreferencesRepository(private val context: Context) {
 
     val jlnsPlusAppIconFlow: Flow<String> = context.jlsnPrefsDataStore.data.map { prefs ->
         prefs[keyJlnsPlusAppIcon] ?: "DEFAULT"
+    }
+
+    val kairoBadgeIconFlow: Flow<String> = context.jlsnPrefsDataStore.data.map { prefs ->
+        prefs[keyKairoBadgeIcon] ?: "NONE"
+    }
+
+    val kairoTextColorFlow: Flow<String> = context.jlsnPrefsDataStore.data.map { prefs ->
+        prefs[keyKairoTextColor] ?: "DEFAULT"
+    }
+
+    val kairoPostColorsMapFlow: Flow<Map<String, String>> = context.jlsnPrefsDataStore.data.map { prefs ->
+        prefs[keyKairoPostColorsRaw].orEmpty()
+            .split(";")
+            .mapNotNull { entry ->
+                val parts = entry.split("=")
+                if (parts.size == 2 && parts[0].isNotBlank() && parts[1].isNotBlank()) {
+                    parts[0].trim() to parts[1].trim()
+                } else null
+            }
+            .toMap()
     }
 
     val jlnsPlusWatchAlertUidFlow: Flow<String> = context.jlsnPrefsDataStore.data.map { prefs ->
@@ -408,6 +431,33 @@ class PreferencesRepository(private val context: Context) {
 
     suspend fun setJlnsPlusAppIcon(iconKey: String) {
         context.jlsnPrefsDataStore.edit { it[keyJlnsPlusAppIcon] = iconKey }
+    }
+
+    suspend fun setKairoBadgeIcon(iconKey: String) {
+        context.jlsnPrefsDataStore.edit { it[keyKairoBadgeIcon] = iconKey.trim().ifBlank { "NONE" } }
+    }
+
+    suspend fun setKairoTextColor(colorKey: String) {
+        context.jlsnPrefsDataStore.edit { it[keyKairoTextColor] = colorKey.trim().ifBlank { "DEFAULT" } }
+    }
+
+    suspend fun saveKairoPostColor(postId: String, colorKey: String) {
+        val cleanId = postId.trim()
+        if (cleanId.isBlank()) return
+        context.jlsnPrefsDataStore.edit { prefs ->
+            val map = prefs[keyKairoPostColorsRaw].orEmpty()
+                .split(";")
+                .mapNotNull { entry ->
+                    val parts = entry.split("=")
+                    if (parts.size == 2 && parts[0].isNotBlank() && parts[1].isNotBlank()) parts[0].trim() to parts[1].trim() else null
+                }
+                .toMap()
+                .toMutableMap()
+            val safeColor = colorKey.trim().ifBlank { "DEFAULT" }
+            if (safeColor == "DEFAULT") map.remove(cleanId) else map[cleanId] = safeColor
+            val bounded = map.entries.toList().takeLast(200)
+            prefs[keyKairoPostColorsRaw] = bounded.joinToString(";") { "${it.key}=${it.value}" }
+        }
     }
 
     suspend fun setJlnsPlusWatchAlertUid(uid: String) {

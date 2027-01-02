@@ -5,6 +5,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AccountStatus
 import com.example.data.ChatGroup
+import com.example.data.CloudEconomyErrorType
+import com.example.data.CloudEconomyException
 import com.example.data.CloudPurchaseErrorType
 import com.example.data.CoachInboxItem
 import com.example.data.DhaivAiRepository
@@ -13,6 +15,7 @@ import com.example.data.EconomyRepository
 import com.example.data.FirebaseAiLogicDhaivRepository
 import com.example.data.JlTaskId
 import com.example.data.JlTransaction
+import com.example.data.JlTransferLimitsState
 import com.example.data.JlWallet
 import com.example.data.JlnsPlusPlan
 import com.example.data.JlsnRole
@@ -23,10 +26,12 @@ import com.example.data.PurchasePlanException
 import com.example.data.ReelItem
 import com.example.data.ReelUploadPolicy
 import com.example.data.SystemConfig
+import com.example.data.TaskClaimStatus
 import com.example.data.UserSubscription
 import com.example.data.VerificationRequest
 import com.example.data.resolveEffectiveSubscriptionState
 import com.example.localization.AppLanguage
+import com.example.localization.economyStringsFor
 import com.example.localization.jlnsPlusStringsFor
 import com.google.firebase.Timestamp
 import kotlinx.coroutines.CancellationException
@@ -55,8 +60,11 @@ class EconomyViewModel(
     private val firebaseProjectId: String = ""
 ) : ViewModel() {
 
-    private val _todayKey = MutableStateFlow(JlTaskId.utcDateKey())
+    private val _todayKey = MutableStateFlow(JlTaskId.algiersDateKey())
     val todayKey: StateFlow<String> = _todayKey.asStateFlow()
+
+    private val _weekKey = MutableStateFlow(JlTaskId.algiersWeekKey())
+    val weekKey: StateFlow<String> = _weekKey.asStateFlow()
 
     /** Lightweight 60-second clock tick for live subscription countdown without battery drain. */
     private val _nowMs = MutableStateFlow(System.currentTimeMillis())
@@ -100,6 +108,16 @@ class EconomyViewModel(
     private val _isPurchasing = MutableStateFlow(false)
     val isPurchasing: StateFlow<Boolean> = _isPurchasing.asStateFlow()
 
+    private val _claimingTaskKey = MutableStateFlow<String?>(null)
+    val claimingTaskKey: StateFlow<String?> = _claimingTaskKey.asStateFlow()
+
+    private val _isTransferring = MutableStateFlow(false)
+    val isTransferring: StateFlow<Boolean> = _isTransferring.asStateFlow()
+
+    private val _syncedLimitsOverride = MutableStateFlow<JlTransferLimitsState?>(null)
+    private val _localDailyTransferUsed = MutableStateFlow(0L)
+    private val _localWeeklyTransferUsed = MutableStateFlow(0L)
+
     private val _dhaivResult = MutableStateFlow<DhaivAnalysisResult?>(null)
     val dhaivResult: StateFlow<DhaivAnalysisResult?> = _dhaivResult.asStateFlow()
 
@@ -124,8 +142,22 @@ class EconomyViewModel(
     val systemConfig: StateFlow<SystemConfig> = (if (isDemoSession) flowOf(SystemConfig()) else repo.observeSystemConfig())
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), SystemConfig())
 
-    val remoteClaimedTasks: StateFlow<Set<String>> = (if (isDemoSession) flowOf(emptySet()) else repo.observeMyTaskClaims(currentUserId, _todayKey.value))
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptySet())
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val remoteClaimedTasks: StateFlow<Set<String>> = (
+        if (isDemoSession) flowOf(emptySet())
+        else _todayKey.flatMapLatest { key -> repo.observeMyTaskClaims(currentUserId, key) }
+    ).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptySet())
+
+    val transferLimits: StateFlow<JlTransferLimitsState> = (
+        if (isDemoSession) flowOf(JlTransferLimitsState(userId = currentUserId))
+        else repo.observeTransferLimits(currentUserId)
+    ).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), JlTransferLimitsState(userId = currentUserId))
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val todayAttendanceStatus: StateFlow<String?> = (
+        if (isDemoSession) flowOf(null)
+        else _todayKey.flatMapLatest { key -> repo.observeTodayAttendanceStatus(currentUserId, key) }
+    ).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), null)
 
     val transactions: StateFlow<List<JlTransaction>> = (if (isDemoSession) flowOf(emptyList()) else repo.observeTransactions(currentUserId, isJlnsAdmin))
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
@@ -199,10 +231,16 @@ class EconomyViewModel(
             while (true) {
                 val now = System.currentTimeMillis()
                 _nowMs.value = now
-                val k = JlTaskId.utcDateKey(now)
+                val k = JlTaskId.algiersDateKey(now)
+                val wk = JlTaskId.algiersWeekKey(now)
                 if (k != _todayKey.value) {
                     _todayKey.value = k
                     _localClaimedTasks.value = emptySet()
+                    _localDailyTransferUsed.value = 0L
+                }
+                if (wk != _weekKey.value) {
+                    _weekKey.value = wk
+                    _localWeeklyTransferUsed.value = 0L
                 }
                 val nextExpiry = resolveEffectiveSubscriptionState(
                     sub = subscription.value,
@@ -293,21 +331,122 @@ class EconomyViewModel(
         return (tier.costJl * (100L - bestDiscount)) / 100L
     }
 
+    fun usedDailyTransferJl(): Long {
+        val dk = _todayKey.value
+        if (isDemoSession) return _localDailyTransferUsed.value.coerceAtLeast(0L)
+        return _syncedLimitsOverride.value?.usedTodayFor(dk) ?: transferLimits.value.usedTodayFor(dk)
+    }
+
+    fun usedWeeklyTransferJl(): Long {
+        val wk = _weekKey.value
+        if (isDemoSession) return _localWeeklyTransferUsed.value.coerceAtLeast(0L)
+        return _syncedLimitsOverride.value?.usedThisWeekFor(wk) ?: transferLimits.value.usedThisWeekFor(wk)
+    }
+
+    fun remainingDailyTransferJl(): Long =
+        (JlTaskId.DAILY_TRANSFER_CAP_JL - usedDailyTransferJl()).coerceIn(0L, JlTaskId.DAILY_TRANSFER_CAP_JL)
+
+    fun remainingWeeklyTransferJl(): Long =
+        (JlTaskId.WEEKLY_TRANSFER_CAP_JL - usedWeeklyTransferJl()).coerceIn(0L, JlTaskId.WEEKLY_TRANSFER_CAP_JL)
+
+    fun resolveTaskStatus(
+        task: JlTaskId,
+        claimedKeys: Set<String>,
+        hasPublishedToday: Boolean,
+        hasInteractedToday: Boolean,
+        streakDays: Long,
+        nowMs: Long = _nowMs.value
+    ): TaskClaimStatus {
+        if (systemConfig.value.economyFrozen) return TaskClaimStatus.ECONOMY_FROZEN
+        if (claimedKeys.contains(task.key)) return TaskClaimStatus.COMPLETED_TODAY
+        return when (task) {
+            JlTaskId.DAILY_LOGIN -> TaskClaimStatus.AVAILABLE
+            JlTaskId.ATTENDANCE_DONE -> {
+                if (JlTaskId.isAlgiersRestDay(nowMs)) {
+                    TaskClaimStatus.REST_DAY
+                } else {
+                    val att = todayAttendanceStatus.value
+                    if (isJlnsAdmin || isDemoSession || att == "PRESENT" || att == "LATE") {
+                        TaskClaimStatus.AVAILABLE
+                    } else {
+                        TaskClaimStatus.PENDING_COACH
+                    }
+                }
+            }
+            JlTaskId.DAILY_INTERACTION -> {
+                if (isJlnsAdmin || isDemoSession || hasInteractedToday) TaskClaimStatus.AVAILABLE
+                else TaskClaimStatus.PENDING_INTERACTION
+            }
+            JlTaskId.UPLOAD_STORY_OR_REEL -> {
+                if (isJlnsAdmin || isDemoSession || hasPublishedToday) TaskClaimStatus.AVAILABLE
+                else TaskClaimStatus.PENDING_CONTENT
+            }
+            JlTaskId.WEEKLY_STREAK_7D -> {
+                val effectiveStreak = maxOf(streakDays, wallet.value?.streakDays ?: 0L)
+                if (isJlnsAdmin || isDemoSession || effectiveStreak >= 7L) TaskClaimStatus.AVAILABLE
+                else TaskClaimStatus.PENDING_STREAK
+            }
+        }
+    }
+
+    private fun formatEconomyError(
+        err: Throwable,
+        language: AppLanguage,
+        alreadyDoneMsg: String = "",
+        frozenMsg: String = ""
+    ): String {
+        val es = economyStringsFor(language)
+        val js = jlnsPlusStringsFor(language)
+        if (err is CloudEconomyException) {
+            return when (err.type) {
+                CloudEconomyErrorType.NETWORK -> js.errNetwork
+                CloudEconomyErrorType.FUNCTION_NOT_DEPLOYED -> js.errFunctionNotDeployed
+                CloudEconomyErrorType.UNAUTHENTICATED,
+                CloudEconomyErrorType.PERMISSION_DENIED -> js.errPermissionDenied
+                CloudEconomyErrorType.FOLLOW_REQUIRED -> es.transferErrFollowRequired
+                CloudEconomyErrorType.INVALID_RECIPIENT -> es.transferErrInvalidRecipient
+                CloudEconomyErrorType.INVALID_AMOUNT -> es.transferErrInvalidAmount
+                CloudEconomyErrorType.DAILY_CAP_EXCEEDED -> es.transferErrDailyCap
+                CloudEconomyErrorType.WEEKLY_CAP_EXCEEDED -> es.transferErrWeeklyCap
+                CloudEconomyErrorType.INSUFFICIENT_JL -> es.transferErrInsufficient
+                CloudEconomyErrorType.ALREADY_CLAIMED -> alreadyDoneMsg.ifBlank { es.taskAlreadyDoneToast }
+                CloudEconomyErrorType.REST_DAY_ALGIERS -> es.taskStatusRestDay
+                CloudEconomyErrorType.PENDING_COACH -> es.taskStatusPendingCoach
+                CloudEconomyErrorType.PENDING_CONTENT -> es.taskStatusPendingContent
+                CloudEconomyErrorType.PENDING_INTERACTION -> es.taskStatusPendingInteraction
+                CloudEconomyErrorType.STREAK_NOT_REACHED -> es.taskStatusPendingStreak
+                CloudEconomyErrorType.FROZEN -> frozenMsg.ifBlank { es.economyFrozenBanner }
+                CloudEconomyErrorType.DUPLICATE_TX -> js.errDuplicateTx
+                CloudEconomyErrorType.UNKNOWN -> err.message.ifBlank { js.errNetwork }
+            }
+        }
+        return err.localizedMessage ?: js.errNetwork
+    }
+
     fun claimDailyTask(
         task: JlTaskId,
         role: JlsnRole,
         successMsg: String,
         alreadyDoneMsg: String,
-        frozenMsg: String
+        frozenMsg: String,
+        hasPublishedToday: Boolean = false,
+        hasInteractedToday: Boolean = false,
+        streakDays: Long = 0L,
+        language: AppLanguage = AppLanguage.AR
     ) {
-        if (systemConfig.value.economyFrozen) {
-            _toast.value = frozenMsg
-            return
-        }
+        if (_claimingTaskKey.value != null) return
         val done = remoteClaimedTasks.value + _localClaimedTasks.value
-        if (done.contains(task.key)) {
-            _toast.value = alreadyDoneMsg
-            return
+        val status = resolveTaskStatus(task, done, hasPublishedToday, hasInteractedToday, streakDays)
+        val es = economyStringsFor(language)
+        when (status) {
+            TaskClaimStatus.ECONOMY_FROZEN -> { _toast.value = frozenMsg; return }
+            TaskClaimStatus.COMPLETED_TODAY -> { _toast.value = alreadyDoneMsg; return }
+            TaskClaimStatus.REST_DAY -> { _toast.value = es.taskStatusRestDay; return }
+            TaskClaimStatus.PENDING_COACH -> { _toast.value = es.taskStatusPendingCoach; return }
+            TaskClaimStatus.PENDING_CONTENT -> { _toast.value = es.taskStatusPendingContent; return }
+            TaskClaimStatus.PENDING_INTERACTION -> { _toast.value = es.taskStatusPendingInteraction; return }
+            TaskClaimStatus.PENDING_STREAK -> { _toast.value = es.taskStatusPendingStreak; return }
+            TaskClaimStatus.AVAILABLE -> Unit
         }
         val reward = effectiveTaskReward(task, role, effectiveTier())
         val dateKey = _todayKey.value
@@ -315,14 +454,73 @@ class EconomyViewModel(
             recordLocalTaskClaim(task, dateKey, reward, successMsg)
             return
         }
+        val idempotencyKey = JlTaskId.claimDocId(currentUserId, task, dateKey)
         viewModelScope.launch {
-            repo.createIdempotentTaskClaim(currentUserId, task, dateKey, reward)
-                .onSuccess {
-                    recordLocalTaskClaim(task, dateKey, reward, successMsg)
+            _claimingTaskKey.value = task.key
+            try {
+                repo.callClaimDailyTaskFunction(
+                    projectId = firebaseProjectId,
+                    taskId = task.key,
+                    hasInteractedToday = hasInteractedToday,
+                    idempotencyKey = idempotencyKey
+                ).onSuccess { res ->
+                    _localClaimedTasks.update { it + task.key }
+                    _syncedBalanceOverride.value = res.balance
+                    repo.fetchWalletOnce(currentUserId)?.let { _syncedBalanceOverride.value = it.balance }
+                    _localReceipts.update {
+                        listOf(
+                            JlTransaction(
+                                id = UUID.randomUUID().toString(),
+                                team = "JLSN",
+                                userId = currentUserId,
+                                actorUid = currentUserId,
+                                type = "TASK_REWARD",
+                                delta = res.awarded,
+                                reason = "Task ${task.key} (${res.dateKey})",
+                                referenceId = res.referenceId,
+                                idempotencyKey = res.claimId,
+                                createdAt = Timestamp.now()
+                            )
+                        ) + it
+                    }
+                    _toast.value = "$successMsg (+${res.awarded} JL)"
+                }.onFailure { err ->
+                    Log.w("EconomyViewModel", "claimDailyTask Cloud Function failed", err)
+                    val isNotDeployed = err is CloudEconomyException && err.type == CloudEconomyErrorType.FUNCTION_NOT_DEPLOYED
+                    if (isJlnsAdmin && isNotDeployed) {
+                        // Admin-only atomic Firestore fallback (permitted strictly by firestore.rules)
+                        repo.adminClaimDailyTaskTransaction(currentUserId, task, dateKey, reward)
+                            .onSuccess { res ->
+                                _localClaimedTasks.update { it + task.key }
+                                _syncedBalanceOverride.value = res.balance
+                                _localReceipts.update {
+                                    listOf(
+                                        JlTransaction(
+                                            id = UUID.randomUUID().toString(),
+                                            team = "JLSN",
+                                            userId = currentUserId,
+                                            actorUid = currentUserId,
+                                            type = "TASK_REWARD",
+                                            delta = res.awarded,
+                                            reason = "Task ${task.key} (${res.dateKey})",
+                                            referenceId = res.referenceId,
+                                            idempotencyKey = res.claimId,
+                                            createdAt = Timestamp.now()
+                                        )
+                                    ) + it
+                                }
+                                _toast.value = "$successMsg (+${res.awarded} JL)"
+                            }
+                            .onFailure { txErr ->
+                                _toast.value = formatEconomyError(txErr, language, alreadyDoneMsg, frozenMsg)
+                            }
+                    } else {
+                        _toast.value = formatEconomyError(err, language, alreadyDoneMsg, frozenMsg)
+                    }
                 }
-                .onFailure {
-                    _toast.value = alreadyDoneMsg
-                }
+            } finally {
+                _claimingTaskKey.value = null
+            }
         }
     }
 
@@ -347,6 +545,191 @@ class EconomyViewModel(
             ) + it
         }
         _toast.value = "$successMsg (+$reward JL)"
+    }
+
+    /**
+     * Follower-to-follower personal JL transfer / gift.
+     * Strictly isolated from `teamTreasuryJL` and `teamTreasuryApexTkn`.
+     * Enforces: follow link, non-self, 400 JL/day, 1600 JL/week (Africa/Algiers),
+     * sufficient personal balance, idempotencyKey, and immutable sender/recipient receipts.
+     */
+    fun transferJlToFollower(
+        senderName: String,
+        recipientUid: String,
+        recipientName: String,
+        isFollowEligible: Boolean,
+        amountJl: Long,
+        giftNote: String,
+        language: AppLanguage = AppLanguage.AR,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        if (_isTransferring.value) return
+        val es = economyStringsFor(language)
+        if (systemConfig.value.economyFrozen) {
+            _toast.value = es.economyFrozenBanner
+            onComplete(false)
+            return
+        }
+        if (recipientUid.isBlank() || recipientUid == currentUserId) {
+            _toast.value = es.transferErrInvalidRecipient
+            onComplete(false)
+            return
+        }
+        if (!isFollowEligible) {
+            _toast.value = es.transferErrFollowRequired
+            onComplete(false)
+            return
+        }
+        if (amountJl <= 0L) {
+            _toast.value = es.transferErrInvalidAmount
+            onComplete(false)
+            return
+        }
+        if (amountJl > remainingDailyTransferJl()) {
+            _toast.value = es.transferErrDailyCap
+            onComplete(false)
+            return
+        }
+        if (amountJl > remainingWeeklyTransferJl()) {
+            _toast.value = es.transferErrWeeklyCap
+            onComplete(false)
+            return
+        }
+        if (amountJl > effectiveBalance()) {
+            _toast.value = es.transferErrInsufficient
+            onComplete(false)
+            return
+        }
+
+        val cleanNote = giftNote.trim().take(120)
+        val idempotencyKey = "tr_${currentUserId}_${recipientUid}_${UUID.randomUUID().toString().replace("-", "").take(12)}"
+
+        if (isDemoSession) {
+            val refId = UUID.randomUUID().toString().take(8).uppercase()
+            val noteSuffix = if (cleanNote.isNotBlank()) " — \"$cleanNote\"" else ""
+            _localBonusBalance.update { (it - amountJl).coerceAtLeast(0L) }
+            _localDailyTransferUsed.update { it + amountJl }
+            _localWeeklyTransferUsed.update { it + amountJl }
+            _localReceipts.update {
+                listOf(
+                    JlTransaction(
+                        id = UUID.randomUUID().toString(),
+                        team = "JLSN",
+                        userId = currentUserId,
+                        actorUid = currentUserId,
+                        counterpartyUid = recipientUid,
+                        type = "GIFT_SENT",
+                        delta = -amountJl,
+                        reason = "تحويل/إهداء إلى $recipientName$noteSuffix [DEMO]",
+                        note = cleanNote,
+                        referenceId = refId,
+                        idempotencyKey = "${idempotencyKey}_out",
+                        createdAt = Timestamp.now()
+                    )
+                ) + it
+            }
+            _toast.value = "${es.transferSuccessToast} (#$refId)"
+            onComplete(true)
+            return
+        }
+
+        viewModelScope.launch {
+            _isTransferring.value = true
+            try {
+                repo.callTransferJlToFollowerFunction(
+                    projectId = firebaseProjectId,
+                    recipientUid = recipientUid,
+                    amountJl = amountJl,
+                    giftNote = cleanNote,
+                    recipientName = recipientName,
+                    idempotencyKey = idempotencyKey
+                ).onSuccess { res ->
+                    _syncedBalanceOverride.value = res.remainingBalance
+                    _syncedLimitsOverride.value = JlTransferLimitsState(
+                        userId = currentUserId,
+                        dayKey = res.dayKey,
+                        dailyUsed = res.dailyUsed,
+                        weekKey = res.weekKey,
+                        weeklyUsed = res.weeklyUsed
+                    )
+                    repo.fetchWalletOnce(currentUserId)?.let { _syncedBalanceOverride.value = it.balance }
+                    repo.fetchTransferLimitsOnce(currentUserId)?.let { _syncedLimitsOverride.value = it }
+                    val noteSuffix = if (cleanNote.isNotBlank()) " — \"$cleanNote\"" else ""
+                    _localReceipts.update {
+                        listOf(
+                            JlTransaction(
+                                id = UUID.randomUUID().toString(),
+                                team = "JLSN",
+                                userId = currentUserId,
+                                actorUid = currentUserId,
+                                counterpartyUid = recipientUid,
+                                type = "GIFT_SENT",
+                                delta = -res.amountJl,
+                                reason = "تحويل/إهداء إلى $recipientName$noteSuffix",
+                                note = cleanNote,
+                                referenceId = res.referenceId,
+                                idempotencyKey = "${res.idempotencyKey}_out",
+                                createdAt = Timestamp.now()
+                            )
+                        ) + it
+                    }
+                    _toast.value = "${es.transferSuccessToast} (#${res.referenceId})"
+                    onComplete(true)
+                }.onFailure { err ->
+                    Log.w("EconomyViewModel", "transferJlToFollower Cloud Function failed", err)
+                    val isNotDeployed = err is CloudEconomyException && err.type == CloudEconomyErrorType.FUNCTION_NOT_DEPLOYED
+                    if (isJlnsAdmin && isNotDeployed) {
+                        repo.adminTransferJlTransaction(
+                            senderUid = currentUserId,
+                            senderName = senderName,
+                            recipientUid = recipientUid,
+                            recipientName = recipientName,
+                            amountJl = amountJl,
+                            giftNote = cleanNote,
+                            idempotencyKey = idempotencyKey
+                        ).onSuccess { res ->
+                            _syncedBalanceOverride.value = res.remainingBalance
+                            _syncedLimitsOverride.value = JlTransferLimitsState(
+                                userId = currentUserId,
+                                dayKey = res.dayKey,
+                                dailyUsed = res.dailyUsed,
+                                weekKey = res.weekKey,
+                                weeklyUsed = res.weeklyUsed
+                            )
+                            val noteSuffix = if (cleanNote.isNotBlank()) " — \"$cleanNote\"" else ""
+                            _localReceipts.update {
+                                listOf(
+                                    JlTransaction(
+                                        id = UUID.randomUUID().toString(),
+                                        team = "JLSN",
+                                        userId = currentUserId,
+                                        actorUid = currentUserId,
+                                        counterpartyUid = recipientUid,
+                                        type = "GIFT_SENT",
+                                        delta = -res.amountJl,
+                                        reason = "تحويل/إهداء إلى $recipientName$noteSuffix",
+                                        note = cleanNote,
+                                        referenceId = res.referenceId,
+                                        idempotencyKey = "${res.idempotencyKey}_out",
+                                        createdAt = Timestamp.now()
+                                    )
+                                ) + it
+                            }
+                            _toast.value = "${es.transferSuccessToast} (#${res.referenceId})"
+                            onComplete(true)
+                        }.onFailure { txErr ->
+                            _toast.value = formatEconomyError(txErr, language, frozenMsg = es.economyFrozenBanner)
+                            onComplete(false)
+                        }
+                    } else {
+                        _toast.value = formatEconomyError(err, language, frozenMsg = es.economyFrozenBanner)
+                        onComplete(false)
+                    }
+                }
+            } finally {
+                _isTransferring.value = false
+            }
+        }
     }
 
     private fun formatPurchaseError(

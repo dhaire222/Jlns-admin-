@@ -1745,5 +1745,215 @@ service cloud.firestore {
     match /idempotency_keys/{keyId} {
       allow read, write: if false;
     }
+
+    // --- Helper: checks active same-team membership for private team_only content ---
+    function isActiveTeamMemberOrStaff(teamId) {
+      return isSignedIn() &&
+             teamId is string &&
+             exists(/databases/$(database)/documents/teams/$(teamId)) &&
+             get(/databases/$(database)/documents/teams/$(teamId)).data.isTeamClosed == false &&
+             (
+               get(/databases/$(database)/documents/teams/$(teamId)).data.teamManagerUid == request.auth.uid ||
+               (request.auth.uid in get(/databases/$(database)/documents/teams/$(teamId)).data.coachUids) ||
+               (request.auth.uid in get(/databases/$(database)/documents/teams/$(teamId)).data.athleteUids)
+             );
+    }
+
+    function isActiveTeamStaff(teamId) {
+      return isSignedIn() &&
+             teamId is string &&
+             exists(/databases/$(database)/documents/teams/$(teamId)) &&
+             get(/databases/$(database)/documents/teams/$(teamId)).data.isTeamClosed == false &&
+             (
+               get(/databases/$(database)/documents/teams/$(teamId)).data.teamManagerUid == request.auth.uid ||
+               (request.auth.uid in get(/databases/$(database)/documents/teams/$(teamId)).data.coachUids)
+             );
+    }
+
+    // --- /team_public_posts/{postId} (Public & Team-Only Posts — writes strictly server-side) ---
+    // Server Cloud Functions verify team_manager/coach membership, active team, allowPublicPosts,
+    // and lock createdAt / teamId / authorTeamGuid against tampering.
+    match /team_public_posts/{postId} {
+      allow get: if isSignedIn() && isValidId(postId) && (
+        isJlnsAdmin() ||
+        (
+          existing().hidden != true &&
+          existing().archived != true &&
+          (
+            existing().visibility == 'public' ||
+            isActiveTeamMemberOrStaff(existing().teamId)
+          )
+        )
+      );
+      allow list: if isSignedIn() && (
+        isJlnsAdmin() ||
+        (
+          resource.data.hidden != true &&
+          resource.data.archived != true &&
+          (
+            resource.data.visibility == 'public' ||
+            isActiveTeamMemberOrStaff(resource.data.teamId)
+          )
+        )
+      );
+      allow create, update, delete: if false;
+    }
+
+    // --- /team_public_stories/{storyId} (24h Server-Timed Stories + Private Viewer Log) ---
+    // Expired (expiresAt <= request.time), hidden, and archived stories are strictly hidden from clients.
+    match /team_public_stories/{storyId} {
+      allow get: if isSignedIn() && isValidId(storyId) && (
+        isJlnsAdmin() ||
+        (
+          existing().hidden != true &&
+          existing().archived != true &&
+          existing().expiresAt > request.time &&
+          (
+            existing().visibility == 'public' ||
+            isActiveTeamMemberOrStaff(existing().teamId)
+          )
+        )
+      );
+      allow list: if isSignedIn() && (
+        isJlnsAdmin() ||
+        (
+          resource.data.hidden != true &&
+          resource.data.archived != true &&
+          resource.data.expiresAt > request.time &&
+          (
+            resource.data.visibility == 'public' ||
+            isActiveTeamMemberOrStaff(resource.data.teamId)
+          )
+        )
+      );
+      // Created strictly via publishTeamStory24h (computes expiresAt = request.time + 86400s).
+      allow create, update, delete: if false;
+
+      // Viewer log: ONLY story author / same-team staff / jlns-admin can read viewers.
+      // Each viewer can create ONLY their own record while the story is active (no update/delete).
+      match /views/{viewerUid} {
+        allow get, list: if isSignedIn() && isValidId(storyId) && (
+          isJlnsAdmin() ||
+          (
+            exists(/databases/$(database)/documents/team_public_stories/$(storyId)) &&
+            (
+              get(/databases/$(database)/documents/team_public_stories/$(storyId)).data.authorUid == request.auth.uid ||
+              isActiveTeamStaff(get(/databases/$(database)/documents/team_public_stories/$(storyId)).data.teamId)
+            )
+          )
+        );
+        allow create: if isSignedIn() &&
+                         isValidId(storyId) &&
+                         viewerUid == request.auth.uid &&
+                         exists(/databases/$(database)/documents/team_public_stories/$(storyId)) &&
+                         get(/databases/$(database)/documents/team_public_stories/$(storyId)).data.hidden != true &&
+                         get(/databases/$(database)/documents/team_public_stories/$(storyId)).data.archived != true &&
+                         get(/databases/$(database)/documents/team_public_stories/$(storyId)).data.expiresAt > request.time &&
+                         incoming().viewerUid == request.auth.uid &&
+                         isValidTimestamp(incoming().viewedAt);
+        allow update, delete: if false;
+      }
+    }
+
+    // --- /team_stories_archive/{storyId} (Private archive after 24h — server writes only) ---
+    match /team_stories_archive/{storyId} {
+      allow get: if isSignedIn() && isValidId(storyId) && (
+        isJlnsAdmin() ||
+        isActiveTeamStaff(existing().teamId)
+      );
+      allow list: if isSignedIn() && (
+        isJlnsAdmin() ||
+        isActiveTeamStaff(resource.data.teamId)
+      );
+      allow write: if false;
+    }
+
+    // --- /badge_config/{configId} (Global role badge inherit-then-override — admin writes via CF only) ---
+    match /badge_config/{configId} {
+      allow get, list: if isSignedIn();
+      allow write: if false;
+    }
+
+    // --- /profile_cards_catalog/{cardId} (Admin-Managed Sports Cards Store — ZERO hardcoded defaults) ---
+    match /profile_cards_catalog/{cardId} {
+      allow get: if isSignedIn() && isValidId(cardId) && (
+        isJlnsAdmin() ||
+        (existing().isPublished == true && existing().isHidden != true)
+      );
+      allow list: if isSignedIn() && (
+        isJlnsAdmin() ||
+        (resource.data.isPublished == true && resource.data.isHidden != true)
+      );
+      allow create, update: if isSignedIn() &&
+                               isJlnsAdmin() &&
+                               isValidId(cardId) &&
+                               incoming().team == 'JLSN' &&
+                               incoming().title is string && incoming().title.size() >= 2 && incoming().title.size() <= 60 &&
+                               incoming().priceJl is int && incoming().priceJl >= 0 && incoming().priceJl <= 1000000 &&
+                               incoming().maxSupply is int && incoming().maxSupply >= 0 && incoming().maxSupply <= 1000000 &&
+                               incoming().mintedCount is int && incoming().mintedCount >= 0 &&
+                               incoming().rarity in ['basic', 'rare', 'epic', 'seasonal_limited'] &&
+                               incoming().category in ['performance_identity', 'season', 'team', 'achievement', 'display_frame'] &&
+                               incoming().editionStamp is string && incoming().editionStamp.size() >= 2 && incoming().editionStamp.size() <= 24 &&
+                               incoming().isPublished is bool &&
+                               incoming().isHidden is bool &&
+                               incoming().updatedReason is string && incoming().updatedReason.size() >= 3 && incoming().updatedReason.size() <= 240 &&
+                               isValidTimestamp(incoming().updatedAt);
+      allow delete: if isSignedIn() && isJlnsAdmin() && isValidId(cardId);
+    }
+
+    // --- /user_owned_cards/{ownershipId} (Profile-Linked Cards — No client transfers or JL/status tampering) ---
+    // Ownership creation for purchases MUST execute via purchaseProfileCardWithJl Cloud Function (Admin SDK).
+    // Regular users may ONLY toggle `isPinned` on their own ACTIVE card.
+    match /user_owned_cards/{ownershipId} {
+      allow get: if isSignedIn() && isValidId(ownershipId) && (
+        isJlnsAdmin() ||
+        existing().ownerUid == request.auth.uid ||
+        (existing().status == 'ACTIVE' && existing().isPinned == true)
+      );
+      allow list: if isSignedIn() && (
+        isJlnsAdmin() ||
+        resource.data.ownerUid == request.auth.uid ||
+        (resource.data.status == 'ACTIVE' && resource.data.isPinned == true)
+      );
+      allow create: if isSignedIn() &&
+                       isJlnsAdmin() &&
+                       isValidId(ownershipId) &&
+                       incoming().team == 'JLSN' &&
+                       incoming().ownerUid is string &&
+                       incoming().cardId is string &&
+                       ownershipId == (incoming().ownerUid + '_' + incoming().cardId) &&
+                       incoming().serialNumber is int && incoming().serialNumber >= 1 &&
+                       incoming().verificationId is string && incoming().verificationId.size() >= 6 &&
+                       incoming().status in ['ACTIVE', 'FROZEN', 'REVOKED'] &&
+                       incoming().adminReason is string && incoming().adminReason.size() >= 3 && incoming().adminReason.size() <= 240 &&
+                       isValidTimestamp(incoming().acquiredAt);
+      allow update: if isSignedIn() &&
+                       isValidId(ownershipId) &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().cardId == existing().cardId &&
+                       incoming().serialNumber == existing().serialNumber &&
+                       incoming().verificationId == existing().verificationId &&
+                       incoming().editionStamp == existing().editionStamp &&
+                       incoming().paidJl == existing().paidJl && (
+                         // Owner may strictly pin/unpin their own ACTIVE card only
+                         (
+                           request.auth.uid == existing().ownerUid &&
+                           existing().status == 'ACTIVE' &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['isPinned', 'updatedAt']) &&
+                           incoming().isPinned is bool &&
+                           isValidTimestamp(incoming().updatedAt)
+                         ) ||
+                         // Exclusive jlns-admin may freeze/unfreeze/revoke with mandatory reason
+                         (
+                           isJlnsAdmin() &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'isPinned', 'adminReason', 'updatedAt']) &&
+                           incoming().status in ['ACTIVE', 'FROZEN', 'REVOKED'] &&
+                           incoming().adminReason is string && incoming().adminReason.size() >= 3 && incoming().adminReason.size() <= 240 &&
+                           isValidTimestamp(incoming().updatedAt)
+                         )
+                       );
+      allow delete: if false;
+    }
   }
 }

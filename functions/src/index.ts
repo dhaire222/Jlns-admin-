@@ -80,16 +80,62 @@ function requireJlnsAdmin(request: { auth?: { uid: string; token: Record<string,
   return auth;
 }
 
+const DAILY_TRANSFER_CAP_JL = 400;
+const WEEKLY_TRANSFER_CAP_JL = 1600;
+
 function serverDateKey(now: Date): string {
-  return now.toISOString().slice(0, 10); // YYYY-MM-DD UTC
+  return algiersDateKey(now);
+}
+
+function algiersDateKey(now: Date = new Date()): string {
+  // Formats strictly as YYYY-MM-DD in Africa/Algiers timezone
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Africa/Algiers",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(now);
+}
+
+function algiersWeekKey(now: Date = new Date()): string {
+  // ISO-8601 week key (YYYY-Www) computed from Africa/Algiers calendar date
+  const dateStr = algiersDateKey(now);
+  const [y, m, d] = dateStr.split("-").map((n) => Number(n));
+  const dt = new Date(Date.UTC(y, (m || 1) - 1, d || 1));
+  const dayNum = dt.getUTCDay() || 7;
+  dt.setUTCDate(dt.getUTCDate() + 4 - dayNum);
+  const yearStart = new Date(Date.UTC(dt.getUTCFullYear(), 0, 1));
+  const weekNo = Math.ceil((((dt.getTime() - yearStart.getTime()) / DAY_MS) + 1) / 7);
+  return `${dt.getUTCFullYear()}-W${String(weekNo).padStart(2, "0")}`;
+}
+
+function isRestDayAlgiers(now: Date = new Date()): boolean {
+  const wd = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Africa/Algiers",
+    weekday: "short",
+  }).format(now);
+  return wd === "Fri" || wd === "Sat";
+}
+
+function normalizeRoleUpper(raw: unknown): string {
+  const s = String(raw || "member").trim().toLowerCase();
+  if (s === "jlns-admin" || s === "admin") return "ADMIN";
+  if (s === "moderator") return "MODERATOR";
+  if (s === "team_manager" || s === "team-manager") return "TEAM_MANAGER";
+  if (s === "coach") return "COACH";
+  if (s === "athlete") return "ATHLETE";
+  return "MEMBER";
 }
 
 /**
- * 1. claimDailyTask — Idempotent daily reward with server timestamp & role multiplier caps
+ * 1. claimDailyTask — Idempotent daily reward with Africa/Algiers date keys,
+ *    Fri/Sat rest-day guard on attendance, verification checks, and role multiplier caps
+ *    for ALL 5 approved roles (member, athlete, coach, team_manager, moderator) + jlns-admin.
  */
-export const claimDailyTask = onCall(async (request) => {
+export const claimDailyTask = onCall({ region: FUNCTIONS_REGION }, async (request) => {
   const auth = requireAuth(request);
-  const taskId = String(request.data?.taskId || "");
+  const taskId = String(request.data?.taskId || "").trim().toUpperCase();
+  const hasInteractedHint = request.data?.hasInteractedToday === true;
   const taskRewards: Record<string, number> = {
     DAILY_LOGIN: 10,
     ATTENDANCE_DONE: 15,
@@ -99,43 +145,95 @@ export const claimDailyTask = onCall(async (request) => {
   };
   const baseReward = taskRewards[taskId];
   if (!baseReward) {
-    throw new HttpsError("invalid-argument", "Unknown task ID.");
+    throw new HttpsError("invalid-argument", "UNKNOWN_TASK_ID");
   }
 
   const now = new Date();
-  const dateKey = serverDateKey(now);
+  const dateKey = algiersDateKey(now);
+  const isAdminCaller =
+    auth.uid === JLNS_ADMIN_UID ||
+    String(auth.token.email || "").toLowerCase() === JLNS_ADMIN_EMAIL;
+
+  // Task pre-condition: Fri/Sat rest day for attendance in Africa/Algiers
+  if (taskId === "ATTENDANCE_DONE" && isRestDayAlgiers(now)) {
+    throw new HttpsError("failed-precondition", "REST_DAY_ALGIERS");
+  }
+
+  // Pre-transaction content verification for UPLOAD_STORY_OR_REEL
+  let hasPublishedToday = false;
+  if (taskId === "UPLOAD_STORY_OR_REEL") {
+    const [storiesSnap, reelsSnap] = await Promise.all([
+      db.collection("stories").where("authorUid", "==", auth.uid).limit(20).get(),
+      db.collection("reels").where("authorUid", "==", auth.uid).limit(20).get(),
+    ]);
+    hasPublishedToday =
+      storiesSnap.docs.some((d) => {
+        const ms = tsToMillis(d.data()?.createdAt);
+        return ms > 0 && algiersDateKey(new Date(ms)) === dateKey;
+      }) ||
+      reelsSnap.docs.some((d) => {
+        const data = d.data() || {};
+        if (data.deleted === true || data.hidden === true) return false;
+        const ms = tsToMillis(data.createdAt);
+        return ms > 0 && algiersDateKey(new Date(ms)) === dateKey;
+      });
+    if (!hasPublishedToday && !isAdminCaller) {
+      throw new HttpsError("failed-precondition", "PENDING_CONTENT_UPLOAD");
+    }
+  }
+
+  // Deterministic idempotency lock per (uid, taskId, Africa/Algiers dateKey)
   const claimId = `${auth.uid}_${taskId}_${dateKey}`;
   const claimRef = db.collection("jl_task_claims").doc(claimId);
   const walletRef = db.collection("jl_wallets").doc(auth.uid);
   const subRef = db.collection("subscriptions").doc(auth.uid);
   const roleRef = db.collection("roles").doc(auth.uid);
   const sysRef = db.collection("system_config").doc("jlsn");
+  const attendanceRef = db.collection("attendance").doc(dateKey);
 
   return db.runTransaction(async (tx) => {
-    const [claimSnap, walletSnap, subSnap, roleSnap, sysSnap] = await Promise.all([
+    const [claimSnap, walletSnap, subSnap, roleSnap, sysSnap, attendanceSnap] = await Promise.all([
       tx.get(claimRef),
       tx.get(walletRef),
       tx.get(subRef),
       tx.get(roleRef),
       tx.get(sysRef),
+      taskId === "ATTENDANCE_DONE" ? tx.get(attendanceRef) : Promise.resolve(null),
     ]);
 
     if (sysSnap.data()?.economyFrozen === true) {
-      throw new HttpsError("failed-precondition", "JL economy is temporarily frozen.");
+      throw new HttpsError("failed-precondition", "ECONOMY_FROZEN");
     }
     if (claimSnap.exists) {
-      throw new HttpsError("already-exists", "Completed today.");
+      throw new HttpsError("already-exists", "ALREADY_CLAIMED_TODAY");
     }
 
-    const role = String(roleSnap.data()?.role || "MEMBER");
+    const roleUpper = normalizeRoleUpper(roleSnap.data()?.role);
     const tier = resolveEffectiveBaseTier(subSnap.data(), now.getTime());
     const wallet = walletSnap.data() || { balance: 0, dailyEarned: 0, lastTaskDate: "", streakDays: 0 };
 
-    // Calculate server-capped multiplier
+    // Verify coach-logged attendance on non-rest days
+    if (taskId === "ATTENDANCE_DONE" && !isAdminCaller) {
+      const records = (attendanceSnap?.data()?.records || {}) as Record<string, unknown>;
+      const status = String(records[auth.uid] || "").toUpperCase();
+      if (status !== "PRESENT" && status !== "LATE") {
+        throw new HttpsError("failed-precondition", "PENDING_COACH_VERIFICATION");
+      }
+    }
+
+    if (taskId === "DAILY_INTERACTION" && !hasInteractedHint && !isAdminCaller) {
+      throw new HttpsError("failed-precondition", "PENDING_INTERACTION");
+    }
+
+    if (taskId === "WEEKLY_STREAK_7D" && Number(wallet.streakDays || 0) < 7 && !isAdminCaller) {
+      throw new HttpsError("failed-precondition", "STREAK_NOT_REACHED");
+    }
+
+    // Calculate server-capped multiplier (supports all 5 approved roles + jlns-admin)
     let effectiveReward = baseReward;
     if (taskId === "WEEKLY_STREAK_7D" && tier === "PRO_JL") {
       effectiveReward = 50;
-    } else if (role === "MODERATOR") {
+    } else if (roleUpper === "MODERATOR") {
       effectiveReward = Math.round(baseReward * MOD_MULTIPLIER);
     } else if (tier === "PRO_JL") {
       effectiveReward = Math.round(baseReward * PRO_JL_MULTIPLIER);
@@ -144,7 +242,7 @@ export const claimDailyTask = onCall(async (request) => {
     const isStreakBonus = taskId === "WEEKLY_STREAK_7D";
     const earnedToday = wallet.lastTaskDate === dateKey ? Number(wallet.dailyEarned || 0) : 0;
     const effectiveCap =
-      role === "MODERATOR"
+      roleUpper === "MODERATOR"
         ? Math.round(BASE_DAILY_CAP * MOD_MULTIPLIER)
         : tier === "PRO_JL"
           ? Math.round(BASE_DAILY_CAP * PRO_JL_MULTIPLIER)
@@ -154,15 +252,17 @@ export const claimDailyTask = onCall(async (request) => {
       effectiveReward = Math.max(0, effectiveCap - earnedToday);
     }
     if (effectiveReward <= 0) {
-      throw new HttpsError("resource-exhausted", "Daily JL cap reached.");
+      throw new HttpsError("resource-exhausted", "DAILY_CAP_REACHED");
     }
 
+    const nextBalance = Number(wallet.balance || 0) + effectiveReward;
     tx.create(claimRef, {
       team: "JLSN",
       userId: auth.uid,
       taskId,
       dateKey,
       amount: effectiveReward,
+      role: roleUpper.toLowerCase(),
       claimedAt: admin.firestore.FieldValue.serverTimestamp(),
     });
 
@@ -171,9 +271,10 @@ export const claimDailyTask = onCall(async (request) => {
       {
         team: "JLSN",
         userId: auth.uid,
-        balance: Number(wallet.balance || 0) + effectiveReward,
+        balance: nextBalance,
         dailyEarned: isStreakBonus ? earnedToday : earnedToday + effectiveReward,
         lastTaskDate: dateKey,
+        // Preserve existing streak increment behavior without altering streak logic
         streakDays: taskId === "DAILY_LOGIN" ? Number(wallet.streakDays || 0) + 1 : Number(wallet.streakDays || 0),
         updatedAt: admin.firestore.FieldValue.serverTimestamp(),
       },
@@ -181,6 +282,7 @@ export const claimDailyTask = onCall(async (request) => {
     );
 
     const txRef = db.collection("jl_transactions").doc();
+    const referenceId = txRef.id.slice(0, 10).toUpperCase();
     tx.set(txRef, {
       team: "JLSN",
       userId: auth.uid,
@@ -189,35 +291,280 @@ export const claimDailyTask = onCall(async (request) => {
       delta: effectiveReward,
       reason: `Task ${taskId} (${dateKey})`,
       idempotencyKey: claimId,
-      referenceId: txRef.id.slice(0, 10).toUpperCase(),
+      referenceId,
       createdAt: admin.firestore.FieldValue.serverTimestamp(),
     });
 
-    return { awarded: effectiveReward, claimId };
+    return {
+      ok: true,
+      awarded: effectiveReward,
+      claimId,
+      dateKey,
+      referenceId,
+      balance: nextBalance,
+      dailyEarned: isStreakBonus ? earnedToday : earnedToday + effectiveReward,
+    };
   });
 });
 
 /**
- * 2. giftJlCoins — Strictly forbidden for COACH accounts; daily capped for PRO_JL/teammates
+ * Shared atomic handler for follower-to-follower personal JL transfer / gifting.
+ * Strictly isolated from teamTreasuryJL and teamTreasuryApexTkn.
+ * Enforces:
+ *  - Active follow relationship (one-way OR mutual)
+ *  - Sender != recipient
+ *  - Positive integer amount
+ *  - Personal daily outgoing limit: 400 JL (Africa/Algiers day key)
+ *  - Personal weekly outgoing limit: 1600 JL (Africa/Algiers ISO week key)
+ *  - Sufficient personal balance (no negative balance)
+ *  - Idempotency key lock to prevent double debit
+ *  - Immutable sender (GIFT_SENT) & recipient (GIFT_RECEIVED) receipts + inbox notice
  */
-export const giftJlCoins = onCall(async (request) => {
+async function executeFollowerJlTransfer(
+  request: { auth?: { uid: string; token: Record<string, unknown> }; data?: Record<string, unknown> }
+) {
   const auth = requireAuth(request);
-  const toUid = String(request.data?.toUid || "");
-  const amount = Math.floor(Number(request.data?.amount || 0));
-  if (!toUid || toUid === auth.uid || amount <= 0 || amount > 50) {
-    throw new HttpsError("invalid-argument", "Invalid gift parameters (max 50 JL/day).");
+  const senderUid = auth.uid;
+  const recipientUid = String(request.data?.recipientUid || request.data?.toUid || "").trim();
+  const rawAmount = Number(request.data?.amountJl ?? request.data?.amount ?? 0);
+  const amountJl = Math.floor(rawAmount);
+  const giftNote = String(request.data?.giftNote || request.data?.note || "").trim().slice(0, 120);
+  const idempotencyKey = String(request.data?.idempotencyKey || "").trim();
+
+  if (!recipientUid || recipientUid === senderUid) {
+    throw new HttpsError("invalid-argument", "INVALID_RECIPIENT");
+  }
+  if (!Number.isFinite(rawAmount) || amountJl <= 0 || amountJl !== rawAmount) {
+    throw new HttpsError("invalid-argument", "INVALID_AMOUNT");
+  }
+  if (amountJl > DAILY_TRANSFER_CAP_JL) {
+    throw new HttpsError("resource-exhausted", "DAILY_TRANSFER_CAP_EXCEEDED");
+  }
+  if (!idempotencyKey || idempotencyKey.length < 6 || idempotencyKey.length > 160) {
+    throw new HttpsError("invalid-argument", "IDEMPOTENCY_KEY_REQUIRED");
   }
 
-  const roleSnap = await db.collection("roles").doc(auth.uid).get();
-  if (roleSnap.data()?.role === "COACH") {
-    throw new HttpsError("permission-denied", "Coaches are strictly prohibited from transferring JL.");
-  }
-  const sysSnap = await db.collection("system_config").doc("jlsn").get();
-  if (sysSnap.data()?.economyFrozen === true) {
-    throw new HttpsError("failed-precondition", "JL economy is frozen.");
-  }
-  // Transactionally debit sender, credit receiver, record immutable jl_transactions receipt & audit log
-  return { status: "ok", toUid, amount };
+  const now = new Date();
+  const dayKey = algiersDateKey(now);
+  const weekKey = algiersWeekKey(now);
+
+  const idemRef = db.collection("idempotency_keys").doc(idempotencyKey);
+  const sysRef = db.collection("system_config").doc("jlsn");
+  const senderWalletRef = db.collection("jl_wallets").doc(senderUid);
+  const recipientWalletRef = db.collection("jl_wallets").doc(recipientUid);
+  const limitsRef = db.collection("jl_transfer_limits").doc(senderUid);
+  const senderProfileRef = db.collection("athletes").doc(senderUid);
+  const recipientProfileRef = db.collection("athletes").doc(recipientUid);
+
+  const followRefA = db.collection("users").doc(senderUid).collection("following").doc(recipientUid);
+  const followRefB = db.collection("users").doc(recipientUid).collection("following").doc(senderUid);
+  const followerRefA = db.collection("users").doc(senderUid).collection("followers").doc(recipientUid);
+  const followerRefB = db.collection("users").doc(recipientUid).collection("followers").doc(senderUid);
+
+  return db.runTransaction(async (tx) => {
+    const [
+      idemSnap,
+      sysSnap,
+      senderWalletSnap,
+      recipientWalletSnap,
+      limitsSnap,
+      senderProfileSnap,
+      recipientProfileSnap,
+      followSnapA,
+      followSnapB,
+      followerSnapA,
+      followerSnapB,
+    ] = await Promise.all([
+      tx.get(idemRef),
+      tx.get(sysRef),
+      tx.get(senderWalletRef),
+      tx.get(recipientWalletRef),
+      tx.get(limitsRef),
+      tx.get(senderProfileRef),
+      tx.get(recipientProfileRef),
+      tx.get(followRefA),
+      tx.get(followRefB),
+      tx.get(followerRefA),
+      tx.get(followerRefB),
+    ]);
+
+    if (idemSnap.exists) {
+      throw new HttpsError("already-exists", "DUPLICATE_TX");
+    }
+    if (sysSnap.data()?.economyFrozen === true) {
+      throw new HttpsError("failed-precondition", "ECONOMY_FROZEN");
+    }
+
+    const hasFollowRelation =
+      followSnapA.exists || followSnapB.exists || followerSnapA.exists || followerSnapB.exists;
+    if (!hasFollowRelation) {
+      throw new HttpsError("permission-denied", "FOLLOW_REQUIRED");
+    }
+
+    const limits = limitsSnap.data() || {};
+    const dailyUsed = limits.dayKey === dayKey ? Math.max(0, Number(limits.dailyUsed || 0)) : 0;
+    const weeklyUsed = limits.weekKey === weekKey ? Math.max(0, Number(limits.weeklyUsed || 0)) : 0;
+
+    if (dailyUsed + amountJl > DAILY_TRANSFER_CAP_JL) {
+      throw new HttpsError("resource-exhausted", "DAILY_TRANSFER_CAP_EXCEEDED");
+    }
+    if (weeklyUsed + amountJl > WEEKLY_TRANSFER_CAP_JL) {
+      throw new HttpsError("resource-exhausted", "WEEKLY_TRANSFER_CAP_EXCEEDED");
+    }
+
+    const senderWallet = senderWalletSnap.data() || {};
+    const recipientWallet = recipientWalletSnap.data() || {};
+    const senderBalance = Math.max(0, Math.floor(Number(senderWallet.balance || 0)));
+    const recipientBalance = Math.max(0, Math.floor(Number(recipientWallet.balance || 0)));
+
+    if (senderBalance < amountJl) {
+      throw new HttpsError("failed-precondition", "INSUFFICIENT_JL");
+    }
+
+    const nextSenderBalance = senderBalance - amountJl;
+    const nextRecipientBalance = recipientBalance + amountJl;
+    const nextDailyUsed = dailyUsed + amountJl;
+    const nextWeeklyUsed = weeklyUsed + amountJl;
+
+    const senderName = String(
+      senderProfileSnap.data()?.displayName ||
+      auth.token.name ||
+      senderUid.slice(0, 8)
+    ).trim().slice(0, 50);
+    const recipientName = String(
+      recipientProfileSnap.data()?.displayName ||
+      request.data?.recipientName ||
+      recipientUid.slice(0, 8)
+    ).trim().slice(0, 50);
+
+    const outTxRef = db.collection("jl_transactions").doc();
+    const inTxRef = db.collection("jl_transactions").doc();
+    const referenceId = outTxRef.id.slice(0, 10).toUpperCase();
+    const noteSuffix = giftNote ? ` — "${giftNote}"` : "";
+
+    // Strictly personal wallets ONLY (never touches teams/*, teamTreasuryJL, or teamTreasuryApexTkn)
+    tx.set(
+      senderWalletRef,
+      {
+        team: "JLSN",
+        userId: senderUid,
+        balance: nextSenderBalance,
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      },
+      { merge: true }
+    );
+    tx.set(
+      recipientWalletRef,
+      {
+        team: "JLSN",
+        userId: recipientUid,
+        balance: nextRecipientBalance,
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      },
+      { merge: true }
+    );
+    tx.set(
+      limitsRef,
+      {
+        team: "JLSN",
+        userId: senderUid,
+        dayKey,
+        dailyUsed: nextDailyUsed,
+        weekKey,
+        weeklyUsed: nextWeeklyUsed,
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      },
+      { merge: true }
+    );
+    tx.set(idemRef, {
+      actorUid: senderUid,
+      action: "FOLLOWER_JL_TRANSFER",
+      recipientUid,
+      amountJl,
+      referenceId,
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+
+    // Immutable outgoing receipt (sender)
+    tx.set(outTxRef, {
+      team: "JLSN",
+      userId: senderUid,
+      actorUid: senderUid,
+      counterpartyUid: recipientUid,
+      type: "GIFT_SENT",
+      delta: -amountJl,
+      reason: `تحويل/إهداء إلى ${recipientName}${noteSuffix}`,
+      note: giftNote,
+      referenceId,
+      idempotencyKey: `${idempotencyKey}_out`,
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+
+    // Immutable incoming receipt (recipient)
+    tx.set(inTxRef, {
+      team: "JLSN",
+      userId: recipientUid,
+      actorUid: senderUid,
+      counterpartyUid: senderUid,
+      type: "GIFT_RECEIVED",
+      delta: amountJl,
+      reason: `إهداء/تحويل من ${senderName}${noteSuffix}`,
+      note: giftNote,
+      referenceId,
+      idempotencyKey: `${idempotencyKey}_in`,
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+
+    // Optional internal recipient notification in coach_inbox
+    tx.set(db.collection("users").doc(recipientUid).collection("coach_inbox").doc(inTxRef.id), {
+      fromUid: senderUid,
+      fromName: senderName,
+      title: `+${amountJl} JL`,
+      body: giftNote ? `${senderName}: ${giftNote} (#${referenceId})` : `${senderName} (#${referenceId})`,
+      read: false,
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+
+    tx.set(db.collection("audit_logs").doc(), {
+      team: "JLSN",
+      actorUid: senderUid,
+      actorName: senderName,
+      actorRole: "USER",
+      actionType: "FOLLOWER_JL_TRANSFER",
+      targetLabel: recipientUid,
+      details: `amount=${amountJl} JL day=${dayKey}(${nextDailyUsed}/${DAILY_TRANSFER_CAP_JL}) week=${weekKey}(${nextWeeklyUsed}/${WEEKLY_TRANSFER_CAP_JL}) ref=#${referenceId}`,
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+
+    return {
+      ok: true,
+      recipientUid,
+      amountJl,
+      remainingBalance: nextSenderBalance,
+      dailyUsed: nextDailyUsed,
+      weeklyUsed: nextWeeklyUsed,
+      remainingDaily: Math.max(0, DAILY_TRANSFER_CAP_JL - nextDailyUsed),
+      remainingWeekly: Math.max(0, WEEKLY_TRANSFER_CAP_JL - nextWeeklyUsed),
+      dayKey,
+      weekKey,
+      referenceId,
+      idempotencyKey,
+    };
+  });
+}
+
+/**
+ * 2. transferJlToFollower — Primary callable endpoint for follower JL transfers/gifting
+ */
+export const transferJlToFollower = onCall({ region: FUNCTIONS_REGION }, async (request) => {
+  return executeFollowerJlTransfer(request);
+});
+
+/**
+ * 2b. giftJlCoins — Legacy alias delegating strictly to executeFollowerJlTransfer
+ */
+export const giftJlCoins = onCall({ region: FUNCTIONS_REGION }, async (request) => {
+  return executeFollowerJlTransfer(request);
 });
 
 /**
@@ -1557,6 +1904,551 @@ export const claimWeeklyGameTicketReward = onCall({ region: FUNCTIONS_REGION }, 
     return { ok: true, section, pool, amount };
   });
 });
+
+// ============================================================================
+// Private Team Public Publishing (Posts & 24h Stories), Archive,
+// Dynamic Team Verification Badges & Role Badges (Inherit-then-Override)
+// ============================================================================
+
+const TEAM_VERIFIED_BADGE_STYLES = new Set([
+  "shield_orange_gold",
+  "hexagon_medal",
+  "guid_capsule",
+  "double_check_platinum",
+  "minimal_white_shield",
+]);
+
+const ROLE_BADGE_OPTIONS: Record<string, Set<string>> = {
+  moderator: new Set([
+    "blue_verified_standard", "mod_scale_flame", "mod_shield_cobalt",
+    "mod_watch_hex", "mod_sentinel_ring", "mod_crest_mono",
+  ]),
+  team_manager: new Set([
+    "blue_verified_standard", "mgr_crown_orange", "mgr_vault_shield",
+    "mgr_guid_tag", "mgr_hex_command", "mgr_dual_check",
+  ]),
+  coach: new Set([
+    "blue_verified_standard", "coach_whistle_check", "coach_track_shield",
+    "coach_hex_pro", "coach_bar_stripe", "coach_silver_seal",
+  ]),
+  athlete: new Set([
+    "blue_verified_standard", "ath_bolt_check", "ath_lane_badge",
+    "ath_crest_gold", "ath_pulse_ring", "ath_carbon_check",
+  ]),
+  member: new Set([
+    "blue_verified_standard", "mem_circle_check", "mem_frost_tag",
+    "mem_outline_tick", "mem_quiet_pill", "mem_slate_seal",
+  ]),
+};
+
+const ALL_ROLE_BADGE_KEYS = new Set<string>(
+  Object.values(ROLE_BADGE_OPTIONS).flatMap((s) => Array.from(s)),
+);
+
+async function assertTeamPublisher(uid: string, teamId: string, isAdmin: boolean) {
+  const teamRef = db.collection("teams").doc(teamId);
+  const snap = await teamRef.get();
+  if (!snap.exists) throw new HttpsError("not-found", "TEAM_NOT_FOUND");
+  const t = snap.data() || {};
+  if (t.isTeamClosed === true) throw new HttpsError("failed-precondition", "TEAM_CLOSED");
+  if (!isAdmin) {
+    const roleSnap = await db.collection("roles").doc(uid).get();
+    const role = String(roleSnap.data()?.role || "member").toLowerCase();
+    const coaches = Array.isArray(t.coachUids) ? t.coachUids.map(String) : [];
+    const isMgr = role === "team_manager" && String(t.teamManagerUid || "") === uid;
+    const isCoach = role === "coach" && coaches.includes(uid);
+    if (!isMgr && !isCoach) {
+      throw new HttpsError("permission-denied", "TEAM_STAFF_ONLY");
+    }
+  }
+  return { teamRef, teamData: t };
+}
+
+/**
+ * 18. publishTeamPost — Public or Team-Only post authored strictly by active team_manager/coach.
+ */
+export const publishTeamPost = onCall({ region: FUNCTIONS_REGION }, async (request) => {
+  const auth = requireAuth(request);
+  const isAdmin =
+    auth.uid === JLNS_ADMIN_UID &&
+    auth.token.email_verified === true &&
+    String(auth.token.email || "").toLowerCase() === JLNS_ADMIN_EMAIL;
+  const teamId = String(request.data?.teamId || "").trim();
+  const visibility = String(request.data?.visibility || "team_only").trim().toLowerCase();
+  const caption = String(request.data?.caption || "").trim().slice(0, 600);
+  const mediaPreset = String(request.data?.mediaPreset || "ember").trim().slice(0, 32);
+  const idempotencyKey = String(request.data?.idempotencyKey || "").trim();
+  if (!teamId || (visibility !== "public" && visibility !== "team_only") || caption.length < 1) {
+    throw new HttpsError("invalid-argument", "INVALID_TEAM_POST");
+  }
+  if (idempotencyKey.length < 6 || idempotencyKey.length > 160) {
+    throw new HttpsError("invalid-argument", "INVALID_IDEMPOTENCY_KEY");
+  }
+  const { teamData } = await assertTeamPublisher(auth.uid, teamId, isAdmin);
+  if (visibility === "public" && !isAdmin && teamData.allowPublicPosts === false) {
+    throw new HttpsError("permission-denied", "PUBLIC_POSTS_DISABLED");
+  }
+  const idemRef = db.collection("idempotency_keys").doc(idempotencyKey);
+  const postRef = db.collection("team_public_posts").doc();
+  return db.runTransaction(async (tx) => {
+    if ((await tx.get(idemRef)).exists) return { ok: true, idempotent: true };
+    tx.set(postRef, {
+      team: "JLSN",
+      teamId,
+      authorTeamGuid: String(teamData.guid || "").padStart(2, "0"),
+      teamName: String(teamData.name || "Team").slice(0, 48),
+      authorUid: auth.uid,
+      authorName: String(auth.token.name || auth.uid.slice(0, 8)).slice(0, 48),
+      visibility,
+      caption,
+      mediaPreset,
+      hidden: false,
+      archived: false,
+      reviewedFlag: false,
+      isTeamVerifiedSnapshot: teamData.isTeamVerified === true,
+      teamBadgeStyleSnapshot: String(teamData.teamVerifiedBadgeStyle || "shield_orange_gold"),
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+    tx.set(idemRef, { actorUid: auth.uid, action: "PUBLISH_TEAM_POST", teamId, createdAt: admin.firestore.FieldValue.serverTimestamp() });
+    return { ok: true, postId: postRef.id, visibility };
+  });
+});
+
+/**
+ * 19. publishTeamStory24h — Server computes expiresAt = now + 86400s strictly.
+ */
+export const publishTeamStory24h = onCall({ region: FUNCTIONS_REGION }, async (request) => {
+  const auth = requireAuth(request);
+  const isAdmin =
+    auth.uid === JLNS_ADMIN_UID &&
+    auth.token.email_verified === true &&
+    String(auth.token.email || "").toLowerCase() === JLNS_ADMIN_EMAIL;
+  const teamId = String(request.data?.teamId || "").trim();
+  const visibility = String(request.data?.visibility || "team_only").trim().toLowerCase();
+  const caption = String(request.data?.caption || "").trim().slice(0, 300);
+  const mediaPreset = String(request.data?.mediaPreset || "gold").trim().slice(0, 32);
+  const idempotencyKey = String(request.data?.idempotencyKey || "").trim();
+  if (!teamId || (visibility !== "public" && visibility !== "team_only") || caption.length < 1) {
+    throw new HttpsError("invalid-argument", "INVALID_TEAM_STORY");
+  }
+  if (idempotencyKey.length < 6 || idempotencyKey.length > 160) {
+    throw new HttpsError("invalid-argument", "INVALID_IDEMPOTENCY_KEY");
+  }
+  const { teamData } = await assertTeamPublisher(auth.uid, teamId, isAdmin);
+  if (visibility === "public" && !isAdmin && teamData.allowPublicStories === false) {
+    throw new HttpsError("permission-denied", "PUBLIC_STORIES_DISABLED");
+  }
+  const nowMs = Date.now();
+  const createdTs = admin.firestore.Timestamp.fromMillis(nowMs);
+  const expiresTs = admin.firestore.Timestamp.fromMillis(nowMs + DAY_MS);
+  const idemRef = db.collection("idempotency_keys").doc(idempotencyKey);
+  const storyRef = db.collection("team_public_stories").doc();
+  return db.runTransaction(async (tx) => {
+    if ((await tx.get(idemRef)).exists) return { ok: true, idempotent: true };
+    tx.set(storyRef, {
+      team: "JLSN",
+      teamId,
+      authorTeamGuid: String(teamData.guid || "").padStart(2, "0"),
+      teamName: String(teamData.name || "Team").slice(0, 48),
+      authorUid: auth.uid,
+      authorName: String(auth.token.name || auth.uid.slice(0, 8)).slice(0, 48),
+      visibility,
+      caption,
+      mediaPreset,
+      hidden: false,
+      archived: false,
+      reviewedFlag: false,
+      viewsCount: 0,
+      isTeamVerifiedSnapshot: teamData.isTeamVerified === true,
+      teamBadgeStyleSnapshot: String(teamData.teamVerifiedBadgeStyle || "shield_orange_gold"),
+      createdAt: createdTs,
+      expiresAt: expiresTs,
+    });
+    tx.set(idemRef, { actorUid: auth.uid, action: "PUBLISH_TEAM_STORY", teamId, createdAt: createdTs });
+    return { ok: true, storyId: storyRef.id, expiresAtMs: nowMs + DAY_MS };
+  });
+});
+
+/**
+ * 20. archiveExpiredTeamStories — Scheduled job moving expired 24h stories to private archive.
+ */
+export const archiveExpiredTeamStories = onSchedule("every 15 minutes", async () => {
+  const nowTs = admin.firestore.Timestamp.now();
+  const expiredSnap = await db.collection("team_public_stories")
+    .where("archived", "==", false)
+    .where("expiresAt", "<=", nowTs)
+    .limit(150)
+    .get();
+  if (expiredSnap.empty) return;
+  const batch = db.batch();
+  for (const docSnap of expiredSnap.docs) {
+    const data = docSnap.data();
+    const archiveRef = db.collection("team_stories_archive").doc(docSnap.id);
+    batch.set(archiveRef, {
+      originalStoryId: docSnap.id,
+      teamId: data.teamId || "",
+      authorTeamGuid: data.authorTeamGuid || "",
+      teamName: data.teamName || "",
+      authorUid: data.authorUid || "",
+      authorName: data.authorName || "",
+      visibility: data.visibility || "public",
+      caption: data.caption || "",
+      mediaPreset: data.mediaPreset || "gold",
+      viewsCount: Number(data.viewsCount || 0),
+      archivedReason: "expired_24h",
+      createdAt: data.createdAt || nowTs,
+      expiresAt: data.expiresAt || nowTs,
+      archivedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+    batch.update(docSnap.ref, {
+      archived: true,
+      archivedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+  }
+  await batch.commit();
+});
+
+/**
+ * 21. adminUpdateTeamVerification — Exclusive jlns-admin control over dynamic team badges & flags.
+ */
+export const adminUpdateTeamVerification = onCall({ region: FUNCTIONS_REGION }, async (request) => {
+  const adminAuth = requireVerifiedJlnsAdmin(request);
+  const teamId = String(request.data?.teamId || "").trim();
+  const isTeamVerified = Boolean(request.data?.isTeamVerified);
+  const style = String(request.data?.teamVerifiedBadgeStyle || "shield_orange_gold").trim().toLowerCase();
+  const allowPublicPosts = request.data?.allowPublicPosts !== false;
+  const allowPublicStories = request.data?.allowPublicStories !== false;
+  const { adminReason, idempotencyKey } = requireReasonAndIdempotency(request.data || {});
+  if (!teamId || !TEAM_VERIFIED_BADGE_STYLES.has(style)) {
+    throw new HttpsError("invalid-argument", "INVALID_TEAM_VERIFICATION");
+  }
+  const teamRef = db.collection("teams").doc(teamId);
+  const idemRef = db.collection("idempotency_keys").doc(idempotencyKey);
+  return db.runTransaction(async (tx) => {
+    if ((await tx.get(idemRef)).exists) return { ok: true, idempotent: true };
+    const snap = await tx.get(teamRef);
+    if (!snap.exists) throw new HttpsError("not-found", "TEAM_NOT_FOUND");
+    const prev = snap.data() || {};
+    tx.update(teamRef, {
+      isTeamVerified,
+      teamVerifiedBadgeStyle: style,
+      teamVerifiedReason: adminReason,
+      teamVerifiedAt: admin.firestore.FieldValue.serverTimestamp(),
+      teamVerifiedBy: adminAuth.uid,
+      allowPublicPosts,
+      allowPublicStories,
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+    tx.set(idemRef, { actorUid: adminAuth.uid, action: "TEAM_VERIFICATION", teamId, createdAt: admin.firestore.FieldValue.serverTimestamp() });
+    tx.set(db.collection("audit_logs").doc(), {
+      team: "JLSN",
+      teamId,
+      teamGuid: String(prev.guid || ""),
+      actorUid: adminAuth.uid,
+      actorName: "jlns-admin",
+      actorRole: "ADMIN",
+      actionType: "TEAM_VERIFICATION_UPDATED",
+      previousStyle: String(prev.teamVerifiedBadgeStyle || ""),
+      newStyle: isTeamVerified ? style : "none",
+      reviewedBy: adminAuth.uid,
+      adminReason,
+      details: `verified=${isTeamVerified} posts=${allowPublicPosts} stories=${allowPublicStories} idem=${idempotencyKey}`,
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+    return { ok: true, teamId, isTeamVerified, style, allowPublicPosts, allowPublicStories };
+  });
+});
+
+/**
+ * 22. adminUpdateBadgeConfig — Inherit-then-Override role badge controller (jlns-admin only).
+ * Supports modes: `set_default` (grant all inheriting roles), `set_role`, `inherit_default`.
+ */
+export const adminUpdateBadgeConfig = onCall({ region: FUNCTIONS_REGION }, async (request) => {
+  const adminAuth = requireVerifiedJlnsAdmin(request);
+  const mode = String(request.data?.mode || "").trim().toLowerCase();
+  const roleKey = String(request.data?.role || "").trim().toLowerCase();
+  const badgeKey = String(request.data?.badgeKey || "blue_verified_standard").trim().toLowerCase();
+  const { adminReason, idempotencyKey } = requireReasonAndIdempotency(request.data || {});
+
+  const configRef = db.collection("badge_config").doc("global");
+  const idemRef = db.collection("idempotency_keys").doc(idempotencyKey);
+  return db.runTransaction(async (tx) => {
+    if ((await tx.get(idemRef)).exists) return { ok: true, idempotent: true };
+    const snap = await tx.get(configRef);
+    const cur = snap.data() || {};
+    let defaultBadge = String(cur.defaultBadge || "blue_verified_standard");
+    const roleBadges: Record<string, string> = { ...(cur.roleBadges || {}) };
+    const roleModes: Record<string, string> = { ...(cur.roleModes || {}) };
+    let prevStyle = "";
+    let newStyle = badgeKey;
+    let inheritMode = "inherit_default";
+
+    if (mode === "set_default") {
+      if (!ALL_ROLE_BADGE_KEYS.has(badgeKey)) throw new HttpsError("invalid-argument", "INVALID_BADGE_KEY");
+      prevStyle = defaultBadge;
+      defaultBadge = badgeKey;
+      newStyle = badgeKey;
+      inheritMode = "inherit_default";
+    } else if (mode === "set_role") {
+      const allowed = ROLE_BADGE_OPTIONS[roleKey];
+      if (!allowed || !allowed.has(badgeKey)) throw new HttpsError("invalid-argument", "INVALID_ROLE_BADGE");
+      prevStyle = String(roleBadges[roleKey] || defaultBadge);
+      roleBadges[roleKey] = badgeKey;
+      roleModes[roleKey] = "custom";
+      inheritMode = "custom";
+    } else if (mode === "inherit_default") {
+      if (!ROLE_BADGE_OPTIONS[roleKey]) throw new HttpsError("invalid-argument", "INVALID_ROLE");
+      prevStyle = String(roleBadges[roleKey] || defaultBadge);
+      delete roleBadges[roleKey];
+      roleModes[roleKey] = "inherit_default";
+      newStyle = defaultBadge;
+      inheritMode = "inherit_default";
+    } else {
+      throw new HttpsError("invalid-argument", "INVALID_MODE");
+    }
+
+    tx.set(configRef, {
+      defaultBadge,
+      roleBadges,
+      roleModes,
+      updatedBy: adminAuth.uid,
+      updatedReason: adminReason,
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    }, { merge: true });
+    tx.set(idemRef, { actorUid: adminAuth.uid, action: `BADGE_${mode.toUpperCase()}`, createdAt: admin.firestore.FieldValue.serverTimestamp() });
+    tx.set(db.collection("audit_logs").doc(), {
+      team: "JLSN",
+      role: roleKey || "all",
+      previousStyle: prevStyle,
+      newStyle,
+      inheritanceMode: inheritMode,
+      actorUid: adminAuth.uid,
+      actorName: "jlns-admin",
+      actorRole: "ADMIN",
+      actionType: `ROLE_BADGE_${mode.toUpperCase()}`,
+      reviewedBy: adminAuth.uid,
+      adminReason,
+      details: `mode=${mode} role=${roleKey || "all"} ${prevStyle}->${newStyle} idem=${idempotencyKey}`,
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+    return { ok: true, defaultBadge, roleBadges, roleModes };
+  });
+});
+
+/**
+ * 23. adminModerateTeamContent — Hide / Archive / Delete any public team post or story.
+ */
+export const adminModerateTeamContent = onCall({ region: FUNCTIONS_REGION }, async (request) => {
+  const adminAuth = requireVerifiedJlnsAdmin(request);
+  const contentType = String(request.data?.contentType || "").trim().toLowerCase(); // "post" | "story"
+  const targetId = String(request.data?.targetId || "").trim();
+  const action = String(request.data?.action || "").trim().toLowerCase(); // "hide" | "archive" | "delete"
+  const { adminReason, idempotencyKey } = requireReasonAndIdempotency(request.data || {});
+  if (!targetId || (contentType !== "post" && contentType !== "story") || !["hide", "archive", "delete"].includes(action)) {
+    throw new HttpsError("invalid-argument", "INVALID_MODERATION_REQUEST");
+  }
+  const col = contentType === "story" ? "team_public_stories" : "team_public_posts";
+  const docRef = db.collection(col).doc(targetId);
+  const idemRef = db.collection("idempotency_keys").doc(idempotencyKey);
+  return db.runTransaction(async (tx) => {
+    if ((await tx.get(idemRef)).exists) return { ok: true, idempotent: true };
+    const snap = await tx.get(docRef);
+    if (!snap.exists) throw new HttpsError("not-found", "TARGET_NOT_FOUND");
+    const data = snap.data() || {};
+    if (action === "delete") {
+      tx.delete(docRef);
+    } else if (action === "archive") {
+      if (contentType === "story") {
+        tx.set(db.collection("team_stories_archive").doc(targetId), {
+          originalStoryId: targetId,
+          teamId: data.teamId || "",
+          authorTeamGuid: data.authorTeamGuid || "",
+          teamName: data.teamName || "",
+          authorUid: data.authorUid || "",
+          authorName: data.authorName || "",
+          visibility: data.visibility || "public",
+          caption: data.caption || "",
+          mediaPreset: data.mediaPreset || "gold",
+          viewsCount: Number(data.viewsCount || 0),
+          archivedReason: `admin_archive: ${adminReason}`,
+          createdAt: data.createdAt || admin.firestore.FieldValue.serverTimestamp(),
+          expiresAt: data.expiresAt || admin.firestore.FieldValue.serverTimestamp(),
+          archivedAt: admin.firestore.FieldValue.serverTimestamp(),
+        });
+      }
+      tx.update(docRef, {
+        archived: true,
+        reviewedFlag: true,
+        reviewedBy: adminAuth.uid,
+        reviewNote: adminReason,
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+    } else {
+      tx.update(docRef, {
+        hidden: true,
+        reviewedFlag: true,
+        reviewedBy: adminAuth.uid,
+        reviewNote: adminReason,
+        updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+    }
+    tx.set(idemRef, { actorUid: adminAuth.uid, action: `MODERATE_${contentType.toUpperCase()}_${action.toUpperCase()}`, targetId, createdAt: admin.firestore.FieldValue.serverTimestamp() });
+    tx.set(db.collection("audit_logs").doc(), {
+      team: "JLSN",
+      teamId: String(data.teamId || ""),
+      teamGuid: String(data.authorTeamGuid || ""),
+      targetPostId: targetId,
+      actorUid: adminAuth.uid,
+      actorName: "jlns-admin",
+      actorRole: "ADMIN",
+      actionType: `TEAM_${contentType.toUpperCase()}_${action.toUpperCase()}`,
+      reviewedBy: adminAuth.uid,
+      adminReason,
+      details: `target=${targetId} action=${action} idem=${idempotencyKey}`,
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+    return { ok: true, targetId, action };
+  });
+});
+
+/**
+ * 24. purchaseProfileCardWithJl — Atomic JL purchase minting a Profile-ID-linked card
+ * with sequential serialNumber, SHA-256 verificationId, idempotencyKey, receipt & audit log.
+ */
+export const purchaseProfileCardWithJl = onCall({ region: FUNCTIONS_REGION }, async (request) => {
+  const auth = requireAuth(request);
+  const cardId = String(request.data?.cardId || "").trim();
+  const idempotencyKey = String(request.data?.idempotencyKey || "").trim();
+  if (!cardId || idempotencyKey.length < 6 || idempotencyKey.length > 160) {
+    throw new HttpsError("invalid-argument", "INVALID_CARD_PURCHASE");
+  }
+  const ownershipId = `${auth.uid}_${cardId}`;
+  const cardRef = db.collection("profile_cards_catalog").doc(cardId);
+  const walletRef = db.collection("jl_wallets").doc(auth.uid);
+  const ownedRef = db.collection("user_owned_cards").doc(ownershipId);
+  const idemRef = db.collection("idempotency_keys").doc(idempotencyKey);
+  const txRef = db.collection("jl_transactions").doc();
+  const auditRef = db.collection("audit_logs").doc();
+  const crypto = await import("crypto");
+
+  return db.runTransaction(async (tx) => {
+    const [idemSnap, cardSnap, walletSnap, ownedSnap] = await Promise.all([
+      tx.get(idemRef),
+      tx.get(cardRef),
+      tx.get(walletRef),
+      tx.get(ownedRef),
+    ]);
+    if (idemSnap.exists) {
+      throw new HttpsError("already-exists", "DUPLICATE_TX");
+    }
+    if (ownedSnap.exists) {
+      throw new HttpsError("already-exists", "CARD_ALREADY_OWNED");
+    }
+    if (!cardSnap.exists) {
+      throw new HttpsError("not-found", "CARD_NOT_FOUND");
+    }
+    const card = cardSnap.data() || {};
+    if (card.isPublished !== true || card.isHidden === true) {
+      throw new HttpsError("failed-precondition", "CARD_UNAVAILABLE");
+    }
+    const maxSupply = Math.max(0, Math.floor(Number(card.maxSupply || 0)));
+    const mintedCount = Math.max(0, Math.floor(Number(card.mintedCount || 0)));
+    if (maxSupply > 0 && mintedCount >= maxSupply) {
+      throw new HttpsError("resource-exhausted", "CARD_SOLD_OUT");
+    }
+    const priceJl = Math.max(0, Math.floor(Number(card.priceJl || 0)));
+    const wallet = walletSnap.data() || {};
+    if (wallet.frozen === true) {
+      throw new HttpsError("failed-precondition", "WALLET_FROZEN");
+    }
+    const balance = Math.max(0, Math.floor(Number(wallet.balance || 0)));
+    if (balance < priceJl) {
+      throw new HttpsError("failed-precondition", "INSUFFICIENT_JL");
+    }
+
+    const nextBalance = balance - priceJl;
+    const serialNumber = mintedCount + 1;
+    const editionStamp = String(card.editionStamp || "S27-V1").slice(0, 24);
+    const hashRaw = `JLSN-CARD|${auth.uid}|${cardId}|${editionStamp}|${serialNumber}`;
+    const hex = crypto.createHash("sha256").update(hashRaw).digest("hex").toUpperCase();
+    const verificationId = `JL-${hex.slice(0, 4)}-${hex.slice(4, 8)}`;
+    const referenceId = txRef.id.slice(0, 8).toUpperCase();
+
+    tx.set(walletRef, {
+      team: "JLSN",
+      userId: auth.uid,
+      balance: nextBalance,
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    }, { merge: true });
+    tx.update(cardRef, {
+      mintedCount: serialNumber,
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+    tx.set(ownedRef, {
+      team: "JLSN",
+      ownerUid: auth.uid,
+      cardId,
+      cardTitle: String(card.title || "").slice(0, 60),
+      cardSubtitle: String(card.subtitle || "").slice(0, 120),
+      category: String(card.category || "performance_identity"),
+      rarity: String(card.rarity || "basic"),
+      seasonTag: String(card.seasonTag || "2027"),
+      editionStamp,
+      serialNumber,
+      verificationId,
+      accentHex: String(card.accentHex || "FF6B2C"),
+      secondaryHex: String(card.secondaryHex || "FFB74D"),
+      emblemKey: String(card.emblemKey || "flame"),
+      status: "ACTIVE",
+      isPinned: false,
+      paidJl: priceJl,
+      referenceId,
+      idempotencyKey,
+      grantedByAdmin: false,
+      adminReason: "",
+      acquiredAt: admin.firestore.FieldValue.serverTimestamp(),
+      updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+    tx.set(idemRef, { actorUid: auth.uid, action: "CARD_PURCHASE", cardId, createdAt: admin.firestore.FieldValue.serverTimestamp() });
+    tx.set(txRef, {
+      team: "JLSN",
+      userId: auth.uid,
+      actorUid: auth.uid,
+      type: "CARD_PURCHASE",
+      delta: -priceJl,
+      reason: `Card purchase: ${String(card.title || cardId).slice(0, 48)} (#${String(serialNumber).padStart(4, "0")})`,
+      referenceId,
+      idempotencyKey,
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+    tx.set(auditRef, {
+      team: "JLSN",
+      actorUid: auth.uid,
+      actorName: String(auth.token.name || auth.uid.slice(0, 8)),
+      actorRole: "USER",
+      actionType: "CARD_PURCHASE",
+      targetLabel: `${cardId}#${serialNumber}`,
+      details: `paid=${priceJl} JL verify=${verificationId} ref=${referenceId} idem=${idempotencyKey}`,
+      createdAt: admin.firestore.FieldValue.serverTimestamp(),
+    });
+
+    return {
+      ok: true,
+      ownershipId,
+      cardId,
+      cardTitle: String(card.title || ""),
+      serialNumber,
+      verificationId,
+      editionStamp,
+      paidJl: priceJl,
+      remainingJl: nextBalance,
+      referenceId,
+      idempotencyKey,
+    };
+  });
+});
+
 
 
 

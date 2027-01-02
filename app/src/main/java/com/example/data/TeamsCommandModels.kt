@@ -53,7 +53,15 @@ data class TeamRecord(
     val picodeVersion: Int = 1,
     val failedGateAttempts: Int = 0,
     val gateCooldownUntilMs: Long = 0L,
-    val createdAtMs: Long = System.currentTimeMillis()
+    val createdAtMs: Long = System.currentTimeMillis(),
+    // Dynamic Team Verification Badge & Public Publishing flags (server-only / jlns-admin controlled)
+    val isTeamVerified: Boolean = false,
+    val teamVerifiedBadgeStyle: String = TeamVerifiedBadgeStyle.SHIELD_ORANGE_GOLD.key,
+    val teamVerifiedReason: String = "",
+    val teamVerifiedAtMs: Long = 0L,
+    val teamVerifiedBy: String = "",
+    val allowPublicPosts: Boolean = true,
+    val allowPublicStories: Boolean = true
 )
 
 @Keep
@@ -977,6 +985,10 @@ object TeamsStoreCodec {
                 put("jl", t.teamTreasuryJL); put("apex", t.teamTreasuryApexTkn)
                 put("hash", t.picodeHash); put("salt", t.picodeSalt); put("preview", t.picodeVaultPreview)
                 put("ver", t.picodeVersion); put("fails", t.failedGateAttempts); put("cool", t.gateCooldownUntilMs)
+                put("tVer", t.isTeamVerified); put("tBadge", t.teamVerifiedBadgeStyle)
+                put("tVerReason", t.teamVerifiedReason); put("tVerAt", t.teamVerifiedAtMs)
+                put("tVerBy", t.teamVerifiedBy); put("pubPosts", t.allowPublicPosts)
+                put("pubStories", t.allowPublicStories)
             })
         }
         root.put("teams", teamsArr)
@@ -1048,7 +1060,14 @@ object TeamsStoreCodec {
                     teamTreasuryJL = o.optLong("jl", 10_000L), teamTreasuryApexTkn = o.optLong("apex", 0L),
                     picodeHash = o.optString("hash"), picodeSalt = o.optString("salt"),
                     picodeVaultPreview = o.optString("preview"), picodeVersion = o.optInt("ver", 1),
-                    failedGateAttempts = o.optInt("fails", 0), gateCooldownUntilMs = o.optLong("cool", 0L)
+                    failedGateAttempts = o.optInt("fails", 0), gateCooldownUntilMs = o.optLong("cool", 0L),
+                    isTeamVerified = o.optBoolean("tVer", false),
+                    teamVerifiedBadgeStyle = o.optString("tBadge", TeamVerifiedBadgeStyle.SHIELD_ORANGE_GOLD.key),
+                    teamVerifiedReason = o.optString("tVerReason", ""),
+                    teamVerifiedAtMs = o.optLong("tVerAt", 0L),
+                    teamVerifiedBy = o.optString("tVerBy", ""),
+                    allowPublicPosts = o.optBoolean("pubPosts", true),
+                    allowPublicStories = o.optBoolean("pubStories", true)
                 ))
             }
             val pkgs = mutableListOf<TeamPackageItem>()

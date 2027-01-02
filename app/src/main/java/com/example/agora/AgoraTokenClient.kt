@@ -82,8 +82,18 @@ object AgoraTokenClient {
             }
 
             val parsedJson = runCatching { JSONObject(body) }.getOrNull()
-            val ok = code in 200..299 && (parsedJson?.optBoolean("ok", true) ?: true)
-            val status = if (ok) "worker=UP (HTTP $code)" else "worker=DOWN (HTTP $code)"
+            val trimmedBody = body.trim()
+            val ok = when {
+                code !in 200..299 -> false
+                parsedJson != null -> parsedJson.optBoolean("ok", true)
+                trimmedBody.isEmpty() || trimmedBody.equals("ok", ignoreCase = true) -> true
+                else -> false
+            }
+            val status = when {
+                ok -> "worker=UP (HTTP $code)"
+                code in 200..299 && parsedJson == null -> "worker=NON_JSON (HTTP $code)"
+                else -> "worker=DOWN (HTTP $code)"
+            }
             if (!ok) safeLogWarn("Worker health check failed: $status")
             WorkerHealthStatus(reachable = code in 200..499, ok = ok, detail = status)
         } catch (e: IOException) {
@@ -209,7 +219,7 @@ object AgoraTokenClient {
         val tok = user.getIdToken(forceRefresh).await().token?.trim()?.takeIf { it.isNotBlank() }
         tok to if (tok == null) "EMPTY_ID_TOKEN" else null
     } catch (e: Exception) {
-        null to "${e::class.java.simpleName}: ${e.message.orEmpty().take(80)}"
+        null to "${e::class.java.simpleName}: ${sanitizeDiagText(e.message.orEmpty(), 80)}"
     }
 
     private fun executeTokenRequest(
@@ -270,10 +280,10 @@ object AgoraTokenClient {
                 )
             }
         } catch (e: IOException) {
-            val reason = e.message?.take(90)?.takeIf { it.isNotBlank() } ?: e::class.java.simpleName
+            val reason = sanitizeDiagText(e.message.orEmpty(), 90).ifBlank { e::class.java.simpleName }
             TokenFetchResult.Failure(TokenFetchError.NETWORK_ERROR, "${e::class.java.simpleName}: $reason")
         } catch (e: Exception) {
-            val reason = e.message?.take(90)?.takeIf { it.isNotBlank() } ?: e::class.java.simpleName
+            val reason = sanitizeDiagText(e.message.orEmpty(), 90).ifBlank { e::class.java.simpleName }
             TokenFetchResult.Failure(TokenFetchError.INVALID_RESPONSE, "${e::class.java.simpleName}: $reason")
         } finally {
             conn?.disconnect()
@@ -329,11 +339,14 @@ object AgoraTokenClient {
         } catch (_: Exception) {
             rawBody.trim().replace(Regex("\\s+"), " ").take(80)
         }
-        val sanitized = parsed
-            .replace(Regex("Bearer\\s+\\S+", RegexOption.IGNORE_CASE), "Bearer [redacted]")
-            .filter { it.isLetterOrDigit() || it in " _-.:/()[]" }
-            .trim()
-            .take(100)
+        val sanitized = sanitizeDiagText(parsed, 100)
         return if (sanitized.isNotBlank()) "HTTP $statusCode • $sanitized" else "HTTP $statusCode"
     }
+
+    private fun sanitizeDiagText(raw: String, maxLen: Int): String = raw
+        .replace(Regex("Bearer\\s+\\S+", RegexOption.IGNORE_CASE), "Bearer [redacted]")
+        .replace(Regex("eyJ[a-zA-Z0-9_-]+\\.[a-zA-Z0-9_-]+\\.[a-zA-Z0-9_-]*"), "[jwt-redacted]")
+        .filter { it.isLetterOrDigit() || it in " _-.:/()[]" }
+        .trim()
+        .take(maxLen)
 }

@@ -53,6 +53,56 @@ data class CloudPurchaseResponse(
     val isJlnsPlus: Boolean
 )
 
+data class CloudTaskClaimResponse(
+    val awarded: Long,
+    val claimId: String,
+    val dateKey: String,
+    val referenceId: String,
+    val balance: Long,
+    val dailyEarned: Long
+)
+
+data class CloudTransferResponse(
+    val recipientUid: String,
+    val amountJl: Long,
+    val remainingBalance: Long,
+    val dailyUsed: Long,
+    val weeklyUsed: Long,
+    val remainingDaily: Long,
+    val remainingWeekly: Long,
+    val dayKey: String,
+    val weekKey: String,
+    val referenceId: String,
+    val idempotencyKey: String
+)
+
+enum class CloudEconomyErrorType {
+    NETWORK,
+    FUNCTION_NOT_DEPLOYED,
+    UNAUTHENTICATED,
+    PERMISSION_DENIED,
+    FOLLOW_REQUIRED,
+    INVALID_RECIPIENT,
+    INVALID_AMOUNT,
+    DAILY_CAP_EXCEEDED,
+    WEEKLY_CAP_EXCEEDED,
+    INSUFFICIENT_JL,
+    ALREADY_CLAIMED,
+    REST_DAY_ALGIERS,
+    PENDING_COACH,
+    PENDING_CONTENT,
+    PENDING_INTERACTION,
+    STREAK_NOT_REACHED,
+    FROZEN,
+    DUPLICATE_TX,
+    UNKNOWN
+}
+
+class CloudEconomyException(
+    val type: CloudEconomyErrorType,
+    override val message: String
+) : Exception(message)
+
 /**
  * Firestore repository for JL Economy, Subscriptions, System Feature Flags,
  * Reels pagination, Coach Inbox, and Group Chats.
@@ -122,6 +172,38 @@ class EconomyRepository(private val db: FirebaseFirestore) {
                 val done = snap?.documents?.mapNotNull { it.getString("taskId") }?.toSet().orEmpty()
                 trySend(done)
             }
+        awaitClose { reg.remove() }
+    }
+
+    /** Observes sender outgoing JL transfer totals (400/day, 1600/week in Africa/Algiers). */
+    fun observeTransferLimits(uid: String): Flow<JlTransferLimitsState> = callbackFlow {
+        val reg = db.collection("jl_transfer_limits").document(uid).addSnapshotListener { snap, err ->
+            if (err != null) {
+                trySend(JlTransferLimitsState(userId = uid))
+                return@addSnapshotListener
+            }
+            trySend(snap?.toObject(JlTransferLimitsState::class.java) ?: JlTransferLimitsState(userId = uid))
+        }
+        awaitClose { reg.remove() }
+    }
+
+    suspend fun fetchTransferLimitsOnce(uid: String): JlTransferLimitsState? =
+        runCatching {
+            db.collection("jl_transfer_limits").document(uid).get().await()
+                .toObject(JlTransferLimitsState::class.java)
+        }.getOrNull()
+
+    /** Observes coach-logged attendance status (PRESENT/LATE/ABSENT) for a specific Africa/Algiers dateKey. */
+    fun observeTodayAttendanceStatus(uid: String, dateKey: String): Flow<String?> = callbackFlow {
+        val reg = db.collection("attendance").document(dateKey).addSnapshotListener { snap, err ->
+            if (err != null || snap == null || !snap.exists()) {
+                trySend(null)
+                return@addSnapshotListener
+            }
+            @Suppress("UNCHECKED_CAST")
+            val records = snap.get("records") as? Map<String, Any?>
+            trySend(records?.get(uid)?.toString()?.uppercase())
+        }
         awaitClose { reg.remove() }
     }
 
@@ -460,6 +542,393 @@ class EconomyRepository(private val db: FirebaseFirestore) {
         } finally {
             conn.disconnect()
         }
+    }
+
+    private suspend fun postCallableJson(
+        projectId: String,
+        functionName: String,
+        dataObj: JSONObject
+    ): Result<JSONObject> = withContext(Dispatchers.IO) {
+        val cleanProjectId = projectId.trim()
+        if (cleanProjectId.isBlank()) {
+            return@withContext Result.failure(
+                CloudEconomyException(CloudEconomyErrorType.FUNCTION_NOT_DEPLOYED, "Missing Firebase projectId")
+            )
+        }
+        val user = FirebaseAuth.getInstance().currentUser
+            ?: return@withContext Result.failure(
+                CloudEconomyException(CloudEconomyErrorType.UNAUTHENTICATED, "Authentication required")
+            )
+        val idToken = try {
+            user.getIdToken(false).await().token.orEmpty()
+        } catch (t: Throwable) {
+            return@withContext Result.failure(
+                CloudEconomyException(CloudEconomyErrorType.UNAUTHENTICATED, t.localizedMessage ?: "Token error")
+            )
+        }
+        if (idToken.isBlank()) {
+            return@withContext Result.failure(
+                CloudEconomyException(CloudEconomyErrorType.UNAUTHENTICATED, "Missing auth token")
+            )
+        }
+
+        val endpoint = "https://$CLOUD_FUNCTIONS_REGION-$cleanProjectId.cloudfunctions.net/$functionName"
+        val conn = try {
+            (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 10_000
+                readTimeout = 15_000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                setRequestProperty("Authorization", "Bearer $idToken")
+            }
+        } catch (e: IOException) {
+            return@withContext Result.failure(
+                CloudEconomyException(CloudEconomyErrorType.NETWORK, e.localizedMessage ?: "Network error")
+            )
+        }
+
+        try {
+            val bodyJson = JSONObject().put("data", dataObj).toString()
+            conn.outputStream.use { it.write(bodyJson.toByteArray(Charsets.UTF_8)) }
+
+            val statusCode = conn.responseCode
+            val stream = if (statusCode in 200..299) conn.inputStream else conn.errorStream
+            val rawResponse = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+
+            if (statusCode !in 200..299) {
+                val parsedErr = runCatching { JSONObject(rawResponse).optJSONObject("error") }.getOrNull()
+                val errStatus = parsedErr?.optString("status").orEmpty().uppercase()
+                val errMsg = parsedErr?.optString("message").orEmpty()
+                val type = when {
+                    statusCode == 404 || statusCode == 503 || errStatus == "NOT_FOUND" || errStatus == "UNAVAILABLE" ->
+                        CloudEconomyErrorType.FUNCTION_NOT_DEPLOYED
+                    statusCode == 401 || errStatus == "UNAUTHENTICATED" ->
+                        CloudEconomyErrorType.UNAUTHENTICATED
+                    errMsg.contains("FOLLOW_REQUIRED", true) -> CloudEconomyErrorType.FOLLOW_REQUIRED
+                    errMsg.contains("INVALID_RECIPIENT", true) -> CloudEconomyErrorType.INVALID_RECIPIENT
+                    errMsg.contains("INVALID_AMOUNT", true) -> CloudEconomyErrorType.INVALID_AMOUNT
+                    errMsg.contains("WEEKLY_TRANSFER_CAP_EXCEEDED", true) -> CloudEconomyErrorType.WEEKLY_CAP_EXCEEDED
+                    errMsg.contains("DAILY_TRANSFER_CAP_EXCEEDED", true) || errMsg.contains("DAILY_CAP_REACHED", true) ->
+                        CloudEconomyErrorType.DAILY_CAP_EXCEEDED
+                    errMsg.contains("INSUFFICIENT_JL", true) -> CloudEconomyErrorType.INSUFFICIENT_JL
+                    errMsg.contains("ALREADY_CLAIMED", true) -> CloudEconomyErrorType.ALREADY_CLAIMED
+                    errMsg.contains("REST_DAY_ALGIERS", true) -> CloudEconomyErrorType.REST_DAY_ALGIERS
+                    errMsg.contains("PENDING_COACH", true) -> CloudEconomyErrorType.PENDING_COACH
+                    errMsg.contains("PENDING_CONTENT", true) -> CloudEconomyErrorType.PENDING_CONTENT
+                    errMsg.contains("PENDING_INTERACTION", true) -> CloudEconomyErrorType.PENDING_INTERACTION
+                    errMsg.contains("STREAK_NOT_REACHED", true) -> CloudEconomyErrorType.STREAK_NOT_REACHED
+                    errMsg.contains("FROZEN", true) -> CloudEconomyErrorType.FROZEN
+                    errStatus == "ALREADY_EXISTS" || errMsg.contains("DUPLICATE_TX", true) ->
+                        CloudEconomyErrorType.DUPLICATE_TX
+                    statusCode == 403 || errStatus == "PERMISSION_DENIED" ->
+                        CloudEconomyErrorType.PERMISSION_DENIED
+                    else -> CloudEconomyErrorType.UNKNOWN
+                }
+                return@withContext Result.failure(
+                    CloudEconomyException(type, errMsg.ifBlank { "HTTP $statusCode ($errStatus)" })
+                )
+            }
+
+            val result = JSONObject(rawResponse).optJSONObject("result")
+                ?: return@withContext Result.failure(
+                    CloudEconomyException(CloudEconomyErrorType.UNKNOWN, "Malformed server response")
+                )
+            Result.success(result)
+        } catch (e: UnknownHostException) {
+            Result.failure(CloudEconomyException(CloudEconomyErrorType.NETWORK, e.localizedMessage ?: "No internet"))
+        } catch (e: SocketTimeoutException) {
+            Result.failure(CloudEconomyException(CloudEconomyErrorType.NETWORK, e.localizedMessage ?: "Timeout"))
+        } catch (e: IOException) {
+            Result.failure(CloudEconomyException(CloudEconomyErrorType.NETWORK, e.localizedMessage ?: "Network I/O error"))
+        } catch (t: Throwable) {
+            Result.failure(CloudEconomyException(CloudEconomyErrorType.UNKNOWN, t.localizedMessage ?: "Server error"))
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /**
+     * Calls the server-side `claimDailyTask` Cloud Function (`us-central1`) for ALL 5 roles
+     * with Africa/Algiers date enforcement and deterministic idempotency.
+     */
+    suspend fun callClaimDailyTaskFunction(
+        projectId: String,
+        taskId: String,
+        hasInteractedToday: Boolean,
+        idempotencyKey: String
+    ): Result<CloudTaskClaimResponse> {
+        val data = JSONObject().apply {
+            put("taskId", taskId)
+            put("hasInteractedToday", hasInteractedToday)
+            put("idempotencyKey", idempotencyKey)
+        }
+        return postCallableJson(projectId, CLAIM_TASK_FUNCTION_NAME, data).map { res ->
+            CloudTaskClaimResponse(
+                awarded = res.optLong("awarded", 0L),
+                claimId = res.optString("claimId", idempotencyKey),
+                dateKey = res.optString("dateKey", JlTaskId.algiersDateKey()),
+                referenceId = res.optString("referenceId", ""),
+                balance = res.optLong("balance", 0L),
+                dailyEarned = res.optLong("dailyEarned", 0L)
+            )
+        }
+    }
+
+    /**
+     * Calls the server-side `transferJlToFollower` Cloud Function (`us-central1`).
+     * Enforces follow relation, 400 JL/day & 1600 JL/week caps, non-negative personal balance,
+     * and zero mixing with `teamTreasuryJL` / `teamTreasuryApexTkn`.
+     */
+    suspend fun callTransferJlToFollowerFunction(
+        projectId: String,
+        recipientUid: String,
+        amountJl: Long,
+        giftNote: String,
+        recipientName: String,
+        idempotencyKey: String
+    ): Result<CloudTransferResponse> {
+        val data = JSONObject().apply {
+            put("recipientUid", recipientUid.trim())
+            put("amountJl", amountJl)
+            put("giftNote", giftNote.trim().take(120))
+            put("recipientName", recipientName.trim().take(50))
+            put("idempotencyKey", idempotencyKey.trim())
+        }
+        return postCallableJson(projectId, TRANSFER_JL_FUNCTION_NAME, data).map { res ->
+            CloudTransferResponse(
+                recipientUid = res.optString("recipientUid", recipientUid),
+                amountJl = res.optLong("amountJl", amountJl),
+                remainingBalance = res.optLong("remainingBalance", 0L),
+                dailyUsed = res.optLong("dailyUsed", 0L),
+                weeklyUsed = res.optLong("weeklyUsed", 0L),
+                remainingDaily = res.optLong("remainingDaily", 0L),
+                remainingWeekly = res.optLong("remainingWeekly", 0L),
+                dayKey = res.optString("dayKey", JlTaskId.algiersDateKey()),
+                weekKey = res.optString("weekKey", JlTaskId.algiersWeekKey()),
+                referenceId = res.optString("referenceId", ""),
+                idempotencyKey = res.optString("idempotencyKey", idempotencyKey)
+            )
+        }
+    }
+
+    /**
+     * Admin-only atomic Firestore fallback for daily task claims when Cloud Functions are not deployed.
+     * Non-admin writes to `jl_wallets` and `jl_transactions` are strictly blocked by firestore.rules.
+     */
+    suspend fun adminClaimDailyTaskTransaction(
+        uid: String,
+        task: JlTaskId,
+        dateKey: String,
+        rewardJl: Long
+    ): Result<CloudTaskClaimResponse> = runCatching {
+        val claimId = JlTaskId.claimDocId(uid, task, dateKey)
+        val claimRef = db.collection("jl_task_claims").document(claimId)
+        val walletRef = db.collection("jl_wallets").document(uid)
+        val txRef = db.collection("jl_transactions").document()
+        val refId = txRef.id.take(10).uppercase()
+        db.runTransaction { tx ->
+            val claimSnap = tx.get(claimRef)
+            if (claimSnap.exists()) throw CloudEconomyException(CloudEconomyErrorType.ALREADY_CLAIMED, "ALREADY_CLAIMED")
+            val walletSnap = tx.get(walletRef)
+            val prevBalance = (walletSnap.getLong("balance") ?: 0L).coerceAtLeast(0L)
+            val prevDate = walletSnap.getString("lastTaskDate").orEmpty()
+            val prevEarned = if (prevDate == dateKey) (walletSnap.getLong("dailyEarned") ?: 0L).coerceAtLeast(0L) else 0L
+            val nextEarned = if (task.countsTowardDailyCap) prevEarned + rewardJl else prevEarned
+            val prevStreak = walletSnap.getLong("streakDays") ?: 0L
+            val nextBalance = prevBalance + rewardJl
+            tx.set(
+                claimRef,
+                mapOf(
+                    "team" to "JLSN",
+                    "userId" to uid,
+                    "taskId" to task.key,
+                    "dateKey" to dateKey,
+                    "amount" to rewardJl,
+                    "claimedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            tx.set(
+                walletRef,
+                mapOf(
+                    "team" to "JLSN",
+                    "userId" to uid,
+                    "balance" to nextBalance,
+                    "dailyEarned" to nextEarned,
+                    "lastTaskDate" to dateKey,
+                    "streakDays" to if (task == JlTaskId.DAILY_LOGIN) prevStreak + 1L else prevStreak,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ),
+                com.google.firebase.firestore.SetOptions.merge()
+            )
+            tx.set(
+                txRef,
+                mapOf(
+                    "team" to "JLSN",
+                    "userId" to uid,
+                    "actorUid" to uid,
+                    "type" to "TASK_REWARD",
+                    "delta" to rewardJl,
+                    "reason" to "Task ${task.key} ($dateKey)",
+                    "idempotencyKey" to claimId,
+                    "referenceId" to refId,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            CloudTaskClaimResponse(
+                awarded = rewardJl,
+                claimId = claimId,
+                dateKey = dateKey,
+                referenceId = refId,
+                balance = nextBalance,
+                dailyEarned = nextEarned
+            )
+        }.await()
+    }
+
+    /**
+     * Admin-only atomic Firestore fallback for follower JL transfer when Cloud Functions are not deployed.
+     * Strictly mirrors server caps (400 JL/day, 1600 JL/week, follow link, personal wallet isolation).
+     */
+    suspend fun adminTransferJlTransaction(
+        senderUid: String,
+        senderName: String,
+        recipientUid: String,
+        recipientName: String,
+        amountJl: Long,
+        giftNote: String,
+        idempotencyKey: String
+    ): Result<CloudTransferResponse> = runCatching {
+        if (recipientUid.isBlank() || recipientUid == senderUid) {
+            throw CloudEconomyException(CloudEconomyErrorType.INVALID_RECIPIENT, "INVALID_RECIPIENT")
+        }
+        if (amountJl <= 0L) {
+            throw CloudEconomyException(CloudEconomyErrorType.INVALID_AMOUNT, "INVALID_AMOUNT")
+        }
+        val nowMs = System.currentTimeMillis()
+        val dayKey = JlTaskId.algiersDateKey(nowMs)
+        val weekKey = JlTaskId.algiersWeekKey(nowMs)
+        val cleanNote = giftNote.trim().take(120)
+        val senderWalletRef = db.collection("jl_wallets").document(senderUid)
+        val recipientWalletRef = db.collection("jl_wallets").document(recipientUid)
+        val limitsRef = db.collection("jl_transfer_limits").document(senderUid)
+        val outTxRef = db.collection("jl_transactions").document()
+        val inTxRef = db.collection("jl_transactions").document()
+        val refId = outTxRef.id.take(10).uppercase()
+        val followA = db.collection("users").document(senderUid).collection("following").document(recipientUid)
+        val followB = db.collection("users").document(recipientUid).collection("following").document(senderUid)
+        val followerA = db.collection("users").document(senderUid).collection("followers").document(recipientUid)
+        val followerB = db.collection("users").document(recipientUid).collection("followers").document(senderUid)
+
+        db.runTransaction { tx ->
+            val fA = tx.get(followA).exists()
+            val fB = tx.get(followB).exists()
+            val frA = tx.get(followerA).exists()
+            val frB = tx.get(followerB).exists()
+            if (!(fA || fB || frA || frB)) {
+                throw CloudEconomyException(CloudEconomyErrorType.FOLLOW_REQUIRED, "FOLLOW_REQUIRED")
+            }
+            val limitsSnap = tx.get(limitsRef)
+            val prevDay = limitsSnap.getString("dayKey").orEmpty()
+            val prevWeek = limitsSnap.getString("weekKey").orEmpty()
+            val dailyUsed = if (prevDay == dayKey) (limitsSnap.getLong("dailyUsed") ?: 0L).coerceAtLeast(0L) else 0L
+            val weeklyUsed = if (prevWeek == weekKey) (limitsSnap.getLong("weeklyUsed") ?: 0L).coerceAtLeast(0L) else 0L
+            if (dailyUsed + amountJl > JlTaskId.DAILY_TRANSFER_CAP_JL) {
+                throw CloudEconomyException(CloudEconomyErrorType.DAILY_CAP_EXCEEDED, "DAILY_TRANSFER_CAP_EXCEEDED")
+            }
+            if (weeklyUsed + amountJl > JlTaskId.WEEKLY_TRANSFER_CAP_JL) {
+                throw CloudEconomyException(CloudEconomyErrorType.WEEKLY_CAP_EXCEEDED, "WEEKLY_TRANSFER_CAP_EXCEEDED")
+            }
+            val senderBal = (tx.get(senderWalletRef).getLong("balance") ?: 0L).coerceAtLeast(0L)
+            val recipientBal = (tx.get(recipientWalletRef).getLong("balance") ?: 0L).coerceAtLeast(0L)
+            if (senderBal < amountJl) {
+                throw CloudEconomyException(CloudEconomyErrorType.INSUFFICIENT_JL, "INSUFFICIENT_JL")
+            }
+            val nextSenderBal = senderBal - amountJl
+            val nextDailyUsed = dailyUsed + amountJl
+            val nextWeeklyUsed = weeklyUsed + amountJl
+            val noteSuffix = if (cleanNote.isNotBlank()) " — \"$cleanNote\"" else ""
+
+            tx.set(
+                senderWalletRef,
+                mapOf("team" to "JLSN", "userId" to senderUid, "balance" to nextSenderBal, "updatedAt" to FieldValue.serverTimestamp()),
+                com.google.firebase.firestore.SetOptions.merge()
+            )
+            tx.set(
+                recipientWalletRef,
+                mapOf("team" to "JLSN", "userId" to recipientUid, "balance" to (recipientBal + amountJl), "updatedAt" to FieldValue.serverTimestamp()),
+                com.google.firebase.firestore.SetOptions.merge()
+            )
+            tx.set(
+                limitsRef,
+                mapOf(
+                    "team" to "JLSN",
+                    "userId" to senderUid,
+                    "dayKey" to dayKey,
+                    "dailyUsed" to nextDailyUsed,
+                    "weekKey" to weekKey,
+                    "weeklyUsed" to nextWeeklyUsed,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ),
+                com.google.firebase.firestore.SetOptions.merge()
+            )
+            tx.set(
+                outTxRef,
+                mapOf(
+                    "team" to "JLSN",
+                    "userId" to senderUid,
+                    "actorUid" to senderUid,
+                    "counterpartyUid" to recipientUid,
+                    "type" to "GIFT_SENT",
+                    "delta" to -amountJl,
+                    "reason" to "تحويل/إهداء إلى $recipientName$noteSuffix",
+                    "note" to cleanNote,
+                    "referenceId" to refId,
+                    "idempotencyKey" to "${idempotencyKey}_out",
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            tx.set(
+                inTxRef,
+                mapOf(
+                    "team" to "JLSN",
+                    "userId" to recipientUid,
+                    "actorUid" to senderUid,
+                    "counterpartyUid" to senderUid,
+                    "type" to "GIFT_RECEIVED",
+                    "delta" to amountJl,
+                    "reason" to "إهداء/تحويل من $senderName$noteSuffix",
+                    "note" to cleanNote,
+                    "referenceId" to refId,
+                    "idempotencyKey" to "${idempotencyKey}_in",
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            tx.set(
+                db.collection("users").document(recipientUid).collection("coach_inbox").document(inTxRef.id),
+                mapOf(
+                    "fromUid" to senderUid,
+                    "fromName" to senderName,
+                    "title" to "+$amountJl JL",
+                    "body" to if (cleanNote.isNotBlank()) "$senderName: $cleanNote (#$refId)" else "$senderName (#$refId)",
+                    "read" to false,
+                    "createdAt" to FieldValue.serverTimestamp()
+                )
+            )
+            CloudTransferResponse(
+                recipientUid = recipientUid,
+                amountJl = amountJl,
+                remainingBalance = nextSenderBal,
+                dailyUsed = nextDailyUsed,
+                weeklyUsed = nextWeeklyUsed,
+                remainingDaily = (JlTaskId.DAILY_TRANSFER_CAP_JL - nextDailyUsed).coerceAtLeast(0L),
+                remainingWeekly = (JlTaskId.WEEKLY_TRANSFER_CAP_JL - nextWeeklyUsed).coerceAtLeast(0L),
+                dayKey = dayKey,
+                weekKey = weekKey,
+                referenceId = refId,
+                idempotencyKey = idempotencyKey
+            )
+        }.await()
     }
 
     suspend fun updateSystemConfig(config: SystemConfig): Result<Unit> = runCatching {
@@ -1241,6 +1710,8 @@ class EconomyRepository(private val db: FirebaseFirestore) {
 
     companion object {
         const val PURCHASE_PLAN_FUNCTION_NAME = "purchasePlanWithJl"
+        const val CLAIM_TASK_FUNCTION_NAME = "claimDailyTask"
+        const val TRANSFER_JL_FUNCTION_NAME = "transferJlToFollower"
         const val CLOUD_FUNCTIONS_REGION = "us-central1"
         val ALLOWED_APEX_DURATION_DAYS = listOf(7, 15, 30, 90, 120, 365)
     }

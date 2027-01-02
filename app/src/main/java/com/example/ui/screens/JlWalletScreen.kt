@@ -28,32 +28,41 @@ import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CardGiftcard
 import androidx.compose.material.icons.filled.Casino
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Diamond
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Stars
 import androidx.compose.material.icons.filled.TaskAlt
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.clickable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -136,10 +145,24 @@ fun JlWalletScreen(
     onJlnsPlusBioFontChange: (String) -> Unit = {},
     onJlnsPlusChatFontChange: (String) -> Unit = {},
     onJlnsPlusAppIconChange: (com.example.data.JlnsPlusAppIcon) -> Unit = {},
+    kairoBadgeIconKey: String = "NONE",
+    kairoTextColorKey: String = "DEFAULT",
+    onKairoBadgeIconChange: (com.example.data.KairoIconPreset) -> Unit = {},
+    onKairoTextColorChange: (com.example.data.KairoTextColorPreset) -> Unit = {},
     expiredStickyNotice: Boolean = false,
     vipActive: Boolean = false,
     subscriptionState: com.example.data.EffectiveSubscriptionState? = null,
     isPurchasing: Boolean = false,
+    taskStatusProvider: (JlTaskId) -> com.example.data.TaskClaimStatus = {
+        if (claimedTaskKeys.contains(it.key)) com.example.data.TaskClaimStatus.COMPLETED_TODAY
+        else com.example.data.TaskClaimStatus.AVAILABLE
+    },
+    claimingTaskKey: String? = null,
+    transferCandidates: List<com.example.data.TransferEligibleUser> = emptyList(),
+    remainingDailyTransferJl: Long = JlTaskId.DAILY_TRANSFER_CAP_JL,
+    remainingWeeklyTransferJl: Long = JlTaskId.WEEKLY_TRANSFER_CAP_JL,
+    isTransferring: Boolean = false,
+    onTransferJl: (recipientUid: String, recipientName: String, amountJl: Long, giftNote: String, onComplete: (Boolean) -> Unit) -> Unit = { _, _, _, _, _ -> },
     onDismiss: () -> Unit
 ) {
     BackHandler(onBack = onDismiss)
@@ -150,6 +173,13 @@ fun JlWalletScreen(
     val jpStrings = remember(language) { com.example.localization.jlnsPlusStringsFor(language) }
     var activeTab by remember { mutableIntStateOf(0) }
     var pendingPurchaseTier by remember { mutableStateOf<PlanTier?>(null) }
+    var transferSearchQuery by remember { mutableStateOf("") }
+    var selectedRecipientUid by remember { mutableStateOf<String?>(null) }
+    var transferAmountInput by remember { mutableStateOf("") }
+    var transferGiftNote by remember { mutableStateOf("") }
+    var pendingTransferConfirm by remember {
+        mutableStateOf<Triple<com.example.data.TransferEligibleUser, Long, String>?>(null)
+    }
 
     val effectiveSub = remember(subscriptionState, currentTier, expiresAtMs, jlnsPlusExpiresAtMs, jlnsPlusFrozen, nowMs) {
         subscriptionState ?: com.example.data.resolveEffectiveSubscriptionState(
@@ -166,8 +196,8 @@ fun JlWalletScreen(
     val countdown = remember(resolvedHeroExpiry, nowMs) { RemainingCountdown.fromExpiryMs(resolvedHeroExpiry, nowMs) }
     val heroPlanLabel = remember(resolvedTier, effectiveSub.isJlnsPlusActive, economyStrings) {
         when {
-            effectiveSub.isJlnsPlusActive && resolvedTier == PlanTier.FREE -> "JLNS ++"
-            effectiveSub.isJlnsPlusActive && resolvedTier != PlanTier.FREE -> "${economyStrings.planName(resolvedTier)} + JLNS ++"
+            effectiveSub.isJlnsPlusActive && resolvedTier == PlanTier.FREE -> "Kairo++"
+            effectiveSub.isJlnsPlusActive && resolvedTier != PlanTier.FREE -> "${economyStrings.planName(resolvedTier)} + Kairo++"
             else -> economyStrings.planName(resolvedTier)
         }
     }
@@ -366,6 +396,7 @@ fun JlWalletScreen(
             val tabs = listOf(
                 economyStrings.tabTasks to Icons.Filled.TaskAlt,
                 economyStrings.tabPlans to Icons.Filled.Stars,
+                economyStrings.tabTransfer to Icons.Filled.CardGiftcard,
                 economyStrings.tabReceipts to Icons.Filled.ReceiptLong,
                 economyStrings.tabShop to Icons.Filled.Palette,
                 economyStrings.tabLoot to Icons.Filled.Casino
@@ -399,41 +430,100 @@ fun JlWalletScreen(
                 ) {
                     when (activeTab) {
                         0 -> {
+                            item(key = "tasks_all_roles_notice") {
+                                Surface(
+                                    color = LaneTeal.copy(alpha = 0.12f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = economyStrings.transferRoleAllAllowedHint,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = LaneTeal,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                    )
+                                }
+                            }
                             items(JlTaskId.entries, key = { it.key }) { task ->
-                                val done = claimedTaskKeys.contains(task.key)
+                                val status = taskStatusProvider(task)
+                                val done = status == com.example.data.TaskClaimStatus.COMPLETED_TODAY
+                                val available = status == com.example.data.TaskClaimStatus.AVAILABLE
+                                val isClaimingThis = claimingTaskKey == task.key
                                 val reward = taskRewardProvider(task)
+                                val statusLabel = when (status) {
+                                    com.example.data.TaskClaimStatus.AVAILABLE -> economyStrings.taskStatusAvailable
+                                    com.example.data.TaskClaimStatus.COMPLETED_TODAY -> economyStrings.completedToday
+                                    com.example.data.TaskClaimStatus.PENDING_COACH -> economyStrings.taskStatusPendingCoach
+                                    com.example.data.TaskClaimStatus.PENDING_CONTENT -> economyStrings.taskStatusPendingContent
+                                    com.example.data.TaskClaimStatus.PENDING_INTERACTION -> economyStrings.taskStatusPendingInteraction
+                                    com.example.data.TaskClaimStatus.PENDING_STREAK -> economyStrings.taskStatusPendingStreak
+                                    com.example.data.TaskClaimStatus.REST_DAY -> economyStrings.taskStatusRestDay
+                                    com.example.data.TaskClaimStatus.ECONOMY_FROZEN -> economyStrings.economyFrozenBanner
+                                }
+                                val statusAccent = when (status) {
+                                    com.example.data.TaskClaimStatus.AVAILABLE,
+                                    com.example.data.TaskClaimStatus.COMPLETED_TODAY -> LaneTeal
+                                    com.example.data.TaskClaimStatus.ECONOMY_FROZEN -> HeartRed
+                                    else -> StadiumGoldBright
+                                }
                                 Surface(
                                     color = MaterialTheme.colorScheme.surface,
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .border(1.dp, if (done) LaneTeal.copy(alpha = 0.4f) else MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
+                                        .border(
+                                            1.dp,
+                                            when {
+                                                done -> LaneTeal.copy(alpha = 0.45f)
+                                                available -> StadiumGold.copy(alpha = 0.45f)
+                                                else -> MaterialTheme.colorScheme.outlineVariant
+                                            },
+                                            RoundedCornerShape(14.dp)
+                                        )
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(12.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
-                                        Column(modifier = Modifier.weight(1f)) {
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
                                             Text(economyStrings.taskTitle(task), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                            Text("+$reward JL", style = MaterialTheme.typography.labelMedium, color = StadiumGoldBright, fontWeight = FontWeight.Bold)
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Text("+$reward JL", style = MaterialTheme.typography.labelMedium, color = StadiumGoldBright, fontWeight = FontWeight.Bold)
+                                                TinyPill(statusLabel, statusAccent)
+                                            }
                                         }
                                         Spacer(Modifier.width(8.dp))
                                         if (done) {
-                                            TinyPill(economyStrings.completedToday, LaneTeal)
+                                            Icon(Icons.Filled.CheckCircle, contentDescription = economyStrings.completedToday, tint = LaneTeal, modifier = Modifier.size(28.dp))
                                         } else {
                                             Button(
                                                 onClick = {
                                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                                     onClaimTask(task)
                                                 },
-                                                enabled = !systemConfig.economyFrozen && isOnline,
+                                                enabled = available && !systemConfig.economyFrozen && isOnline && claimingTaskKey == null,
                                                 shape = RoundedCornerShape(10.dp),
                                                 modifier = Modifier
                                                     .height(48.dp)
                                                     .testTag("claim_task_${task.key}")
                                             ) {
-                                                Text(economyStrings.claimReward)
+                                                if (isClaimingThis) {
+                                                    CircularProgressIndicator(
+                                                        modifier = Modifier.size(18.dp),
+                                                        strokeWidth = 2.dp,
+                                                        color = MaterialTheme.colorScheme.onPrimary
+                                                    )
+                                                } else {
+                                                    Text(economyStrings.claimReward)
+                                                }
                                             }
                                         }
                                     }
@@ -441,24 +531,29 @@ fun JlWalletScreen(
                             }
                             item(key = "gift_card_policy") {
                                 Surface(
-                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
                                     shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(1.dp, StadiumGold.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+                                        .clickable { activeTab = 2 }
+                                        .testTag("tasks_open_transfer_tab_card")
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(12.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
-                                        Icon(Icons.Filled.CardGiftcard, contentDescription = null, tint = if (currentRole == JlsnRole.COACH) HeartRed else StadiumGold)
+                                        Icon(Icons.Filled.CardGiftcard, contentDescription = null, tint = StadiumGoldBright)
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(economyStrings.giftTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
                                             Text(
-                                                text = if (currentRole == JlsnRole.COACH) economyStrings.giftCoachBlocked else economyStrings.giftHint,
+                                                text = economyStrings.giftHint,
                                                 style = MaterialTheme.typography.bodySmall,
-                                                color = if (currentRole == JlsnRole.COACH) HeartRed else MaterialTheme.colorScheme.onSurfaceVariant
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
+                                        TinyPill(economyStrings.tabTransfer, StadiumGoldBright)
                                     }
                                 }
                             }
@@ -541,6 +636,11 @@ fun JlWalletScreen(
                                     onChatFontChange = onJlnsPlusChatFontChange,
                                     onAppIconChange = onJlnsPlusAppIconChange,
                                     lockReason = effectiveSub.jlnsPlusLockReason,
+                                    language = language,
+                                    kairoBadgeIconKey = kairoBadgeIconKey,
+                                    kairoTextColorKey = kairoTextColorKey,
+                                    onKairoBadgeIconChange = onKairoBadgeIconChange,
+                                    onKairoTextColorChange = onKairoTextColorChange,
                                     onOpenPlans = {
                                         activeTab = 1
                                         scope.launch { listState.animateScrollToItem(2) }
@@ -647,6 +747,255 @@ fun JlWalletScreen(
                         }
 
                         2 -> {
+                            item(key = "transfer_limits_card") {
+                                val dailyProgress = (remainingDailyTransferJl.toFloat() / JlTaskId.DAILY_TRANSFER_CAP_JL.toFloat()).coerceIn(0f, 1f)
+                                val weeklyProgress = (remainingWeeklyTransferJl.toFloat() / JlTaskId.WEEKLY_TRANSFER_CAP_JL.toFloat()).coerceIn(0f, 1f)
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surface,
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(1.dp, StadiumGold.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                                        .testTag("transfer_limits_card")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(Icons.Filled.CardGiftcard, contentDescription = null, tint = StadiumGoldBright)
+                                            Text(economyStrings.transferTitle, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                        }
+                                        Text(
+                                            text = economyStrings.transferIsolationNote,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Text(
+                                                text = String.format(economyStrings.transferDailyRemainingFormat, remainingDailyTransferJl),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (remainingDailyTransferJl > 0L) StadiumGoldBright else HeartRed
+                                            )
+                                            LinearProgressIndicator(
+                                                progress = { dailyProgress },
+                                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp)),
+                                                color = if (remainingDailyTransferJl > 0L) StadiumGoldBright else HeartRed
+                                            )
+                                        }
+                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Text(
+                                                text = String.format(economyStrings.transferWeeklyRemainingFormat, remainingWeeklyTransferJl),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (remainingWeeklyTransferJl > 0L) LaneTeal else HeartRed
+                                            )
+                                            LinearProgressIndicator(
+                                                progress = { weeklyProgress },
+                                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp)),
+                                                color = if (remainingWeeklyTransferJl > 0L) LaneTeal else HeartRed
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            item(key = "transfer_search_field") {
+                                OutlinedTextField(
+                                    value = transferSearchQuery,
+                                    onValueChange = { transferSearchQuery = it },
+                                    label = { Text(economyStrings.transferSearchHint) },
+                                    leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                                    trailingIcon = {
+                                        if (transferSearchQuery.isNotBlank()) {
+                                            IconButton(onClick = { transferSearchQuery = "" }) {
+                                                Icon(Icons.Filled.Close, contentDescription = economyStrings.cancelBtn)
+                                            }
+                                        }
+                                    },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth().testTag("transfer_search_input")
+                                )
+                            }
+                            val filteredCandidates = transferCandidates.filter { candidate ->
+                                val q = transferSearchQuery.trim()
+                                q.isBlank() ||
+                                    candidate.displayName.contains(q, ignoreCase = true) ||
+                                    candidate.handle.contains(q, ignoreCase = true)
+                            }
+                            if (filteredCandidates.isEmpty()) {
+                                item(key = "transfer_empty_followers") {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = economyStrings.transferNoFollowers,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(16.dp)
+                                        )
+                                    }
+                                }
+                            } else {
+                                items(filteredCandidates, key = { "tr_user_${it.uid}" }) { user ->
+                                    val selected = selectedRecipientUid == user.uid
+                                    Surface(
+                                        color = if (selected) StadiumGold.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surface,
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .border(
+                                                width = if (selected) 1.5.dp else 1.dp,
+                                                color = if (selected) StadiumGoldBright else MaterialTheme.colorScheme.outlineVariant,
+                                                shape = RoundedCornerShape(14.dp)
+                                            )
+                                            .clickable { selectedRecipientUid = user.uid }
+                                            .testTag("transfer_user_${user.uid}")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(40.dp)
+                                                    .clip(CircleShape)
+                                                    .background(if (selected) StadiumGold.copy(alpha = 0.3f) else MaterialTheme.colorScheme.surfaceVariant),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    Icons.Filled.Person,
+                                                    contentDescription = user.displayName,
+                                                    tint = if (selected) StadiumGoldBright else MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(user.displayName.ifBlank { user.handle }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                                                if (user.handle.isNotBlank()) {
+                                                    Text("@${user.handle.removePrefix("@")}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                }
+                                            }
+                                            TinyPill(
+                                                text = if (user.isMutual) economyStrings.transferMutualBadge else economyStrings.transferFollowBadge,
+                                                accent = if (user.isMutual) LaneTeal else StadiumGoldBright
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            item(key = "transfer_form_card") {
+                                val selectedUser = transferCandidates.firstOrNull { it.uid == selectedRecipientUid }
+                                val parsedAmount = transferAmountInput.trim().toLongOrNull() ?: 0L
+                                val maxAllowed = minOf(balanceJl, remainingDailyTransferJl, remainingWeeklyTransferJl).coerceAtLeast(0L)
+                                val inlineError = when {
+                                    selectedUser != null && transferAmountInput.isNotBlank() && parsedAmount <= 0L -> economyStrings.transferErrInvalidAmount
+                                    parsedAmount > remainingDailyTransferJl -> economyStrings.transferErrDailyCap
+                                    parsedAmount > remainingWeeklyTransferJl -> economyStrings.transferErrWeeklyCap
+                                    parsedAmount > balanceJl -> economyStrings.transferErrInsufficient
+                                    else -> null
+                                }
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surface,
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp))
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        OutlinedTextField(
+                                            value = transferAmountInput,
+                                            onValueChange = { raw -> transferAmountInput = raw.filter { it.isDigit() }.take(4) },
+                                            label = { Text(economyStrings.transferAmountLabel) },
+                                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                            singleLine = true,
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.fillMaxWidth().testTag("transfer_amount_input")
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            listOf(25L, 50L, 100L, 200L).forEach { preset ->
+                                                OutlinedButton(
+                                                    onClick = { transferAmountInput = preset.toString() },
+                                                    enabled = preset <= maxAllowed && !isTransferring,
+                                                    contentPadding = PaddingValues(horizontal = 4.dp),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .height(48.dp)
+                                                        .testTag("transfer_preset_$preset")
+                                                ) {
+                                                    Text("$preset", maxLines = 1, style = MaterialTheme.typography.labelLarge)
+                                                }
+                                            }
+                                        }
+                                        OutlinedTextField(
+                                            value = transferGiftNote,
+                                            onValueChange = { if (it.length <= 120) transferGiftNote = it },
+                                            label = { Text(economyStrings.transferNoteLabel) },
+                                            placeholder = { Text(economyStrings.transferNotePlaceholder) },
+                                            maxLines = 2,
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.fillMaxWidth().testTag("transfer_note_input")
+                                        )
+                                        if (inlineError != null) {
+                                            Text(
+                                                text = inlineError,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = HeartRed,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                        Button(
+                                            onClick = {
+                                                if (selectedUser != null && parsedAmount > 0L && inlineError == null) {
+                                                    pendingTransferConfirm = Triple(selectedUser, parsedAmount, transferGiftNote.trim())
+                                                }
+                                            },
+                                            enabled = selectedUser != null &&
+                                                parsedAmount > 0L &&
+                                                inlineError == null &&
+                                                isOnline &&
+                                                !systemConfig.economyFrozen &&
+                                                !isTransferring,
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = StadiumGold,
+                                                contentColor = Color(0xFF1A1405)
+                                            ),
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(48.dp)
+                                                .testTag("transfer_send_btn")
+                                        ) {
+                                            if (isTransferring) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(18.dp),
+                                                    strokeWidth = 2.dp,
+                                                    color = Color(0xFF1A1405)
+                                                )
+                                            } else {
+                                                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                                                Spacer(Modifier.width(8.dp))
+                                                Text(economyStrings.transferSendBtn, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        3 -> {
                             if (receipts.isEmpty()) {
                                 item(key = "receipts_empty") {
                                     Text(economyStrings.receiptsEmpty, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(16.dp))
@@ -656,16 +1005,30 @@ fun JlWalletScreen(
                                     val timeLabel = tx.createdAt?.toDate()?.let {
                                         SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(it)
                                     } ?: "—"
+                                    val badgeLabel = when (tx.type) {
+                                        "GIFT_SENT" -> economyStrings.receiptGiftSentBadge
+                                        "GIFT_RECEIVED" -> economyStrings.receiptGiftReceivedBadge
+                                        else -> null
+                                    }
                                     Surface(
                                         color = MaterialTheme.colorScheme.surface,
                                         shape = RoundedCornerShape(12.dp),
                                         modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
                                     ) {
                                         Row(modifier = Modifier.padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(tx.reason, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    if (badgeLabel != null) {
+                                                        TinyPill(badgeLabel, if (tx.delta >= 0) LaneTeal else HeartRed)
+                                                    }
+                                                    Text(tx.reason, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                                }
+                                                if (!tx.note.isNullOrBlank()) {
+                                                    Text("“${tx.note}”", style = MaterialTheme.typography.labelSmall, color = StadiumGoldBright)
+                                                }
                                                 Text("#${tx.referenceId.ifBlank { tx.id.take(6) }} • $timeLabel", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                             }
+                                            Spacer(Modifier.width(8.dp))
                                             Text(
                                                 text = (if (tx.delta >= 0) "+" else "") + "${tx.delta} JL",
                                                 style = MaterialTheme.typography.titleSmall,
@@ -678,7 +1041,7 @@ fun JlWalletScreen(
                             }
                         }
 
-                        3 -> {
+                        4 -> {
                             item(key = "apex_preset_editor") {
                                 val updStrings = remember(language) { com.example.localization.updatePackageStringsFor(language) }
                                 com.example.ui.components.ApexPresetCustomizationCard(
@@ -888,6 +1251,93 @@ fun JlWalletScreen(
                 OutlinedButton(
                     onClick = { pendingPurchaseTier = null },
                     modifier = Modifier.height(48.dp).testTag("cancel_purchase_jl_btn")
+                ) {
+                    Text(economyStrings.cancelBtn)
+                }
+            }
+        )
+    }
+
+    // Confirmation Dialog before any follower-to-follower personal JL transfer
+    val confirmTransfer = pendingTransferConfirm
+    if (confirmTransfer != null) {
+        val (targetUser, amountJl, giftNote) = confirmTransfer
+        val nextPersonalBalance = (balanceJl - amountJl).coerceAtLeast(0L)
+        val nextDailyRemaining = (remainingDailyTransferJl - amountJl).coerceAtLeast(0L)
+        val nextWeeklyRemaining = (remainingWeeklyTransferJl - amountJl).coerceAtLeast(0L)
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { pendingTransferConfirm = null },
+            title = { Text(economyStrings.transferConfirmTitle, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "${economyStrings.transferRecipientLabel}: ${targetUser.displayName.ifBlank { targetUser.handle }}",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = StadiumGoldBright
+                    )
+                    Text(
+                        text = "${economyStrings.transferAmountLabel}: -$amountJl JL",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = HeartRed
+                    )
+                    if (giftNote.isNotBlank()) {
+                        Text(
+                            text = "${economyStrings.transferNoteLabel}: “$giftNote”",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    Text(
+                        text = "${economyStrings.remainingAfterPurchaseLabel}: $nextPersonalBalance JL",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        text = String.format(economyStrings.transferDailyRemainingFormat, nextDailyRemaining),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StadiumGoldBright
+                    )
+                    Text(
+                        text = String.format(economyStrings.transferWeeklyRemainingFormat, nextWeeklyRemaining),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = LaneTeal
+                    )
+                    Text(
+                        text = economyStrings.transferIsolationNote,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        pendingTransferConfirm = null
+                        onTransferJl(
+                            targetUser.uid,
+                            targetUser.displayName.ifBlank { targetUser.handle },
+                            amountJl,
+                            giftNote
+                        ) { ok ->
+                            if (ok) {
+                                transferAmountInput = ""
+                                transferGiftNote = ""
+                            }
+                        }
+                    },
+                    enabled = !isTransferring && isOnline && !systemConfig.economyFrozen,
+                    colors = ButtonDefaults.buttonColors(containerColor = StadiumGold, contentColor = Color(0xFF1A1405)),
+                    modifier = Modifier.height(48.dp).testTag("confirm_transfer_jl_btn")
+                ) {
+                    Text(economyStrings.transferConfirmBtn, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = { pendingTransferConfirm = null },
+                    modifier = Modifier.height(48.dp).testTag("cancel_transfer_jl_btn")
                 ) {
                     Text(economyStrings.cancelBtn)
                 }

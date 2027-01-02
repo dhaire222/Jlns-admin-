@@ -242,7 +242,7 @@ object NotificationHelper {
         ensureChannels(appCtx, language)
 
         val snippet = formatMessageSnippet(messageText, messageType, language)
-        val title = senderName.trim().ifBlank { "JLSN Track" }
+        val title = senderName.trim().ifBlank { "Kairo" }
         val openIntent = Intent(appCtx, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_OPEN_CHAT_PEER_UID, senderUid)
@@ -309,7 +309,7 @@ object NotificationHelper {
         val builder = NotificationCompat.Builder(appCtx, CHANNEL_INCOMING_CALLS)
             .setSmallIcon(R.drawable.ic_stat_jlsn)
             .setLargeIcon(brandLargeIcon(appCtx))
-            .setContentTitle(callerName.ifBlank { "JLSN Track" })
+            .setContentTitle(callerName.ifBlank { "Kairo" })
             .setContentText(subtitle)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
